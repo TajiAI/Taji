@@ -83,9 +83,12 @@ export function plusAt(f: Follow, scale: Scale, inPrice: (y: number) => boolean,
 }
 
 /** A limit key's price: the + or crosshair price where the pointer is on the price pane, else the side's natural price (a buy's
- *  ask, a sell's bid, else the last trade), the last close only with no quote at all. */
-export const limitAt = (plus: ReturnType<typeof plusAt>, quote: Quoted, side: "Buy" | "Sell"): number =>
-  plus.off ? (sidePrice(quote, side === "Buy" ? "buy" : "sell") ?? plus.px) : plus.px;
+ *  ask, a sell's bid, else the last trade), the last close only with no quote at all; null where that is not known (`last`). */
+export const limitAt = (plus: ReturnType<typeof plusAt>, quote: Quoted, side: "Buy" | "Sell", last: number | null): number | null =>
+  plus.off ? (sidePrice(quote, side === "Buy" ? "buy" : "sell") ?? (last === null ? null : plus.px)) : plus.px;
+
+/** Why nothing takes its side or price from the last close: the chart draws a left series' bars until its load lands. */
+const PRICE_LOADING = "The last price is still loading";
 
 /** Above the last a limit sells and a stop buys; at or below it, the other way round. */
 const sides = (px: number, last: number) =>
@@ -93,9 +96,10 @@ const sides = (px: number, last: number) =>
 
 /**
  * The chart's order rows at a price: which kinds `item` offers, each row's
- * words, and the stage each posts, which answers a refusal line or null.
+ * words, and the stage each posts, which answers a refusal line or null. `last`
+ * answers null while the last close is not known.
  */
-export function useChartOrders(item: string, spec: Spec, digits: number, last: () => number) {
+export function useChartOrders(item: string, spec: Spec, digits: number, last: () => number | null) {
   const symbol = textOf(item);
   const stage = useStage();
   const pick = useBookPick();
@@ -115,19 +119,29 @@ export function useChartOrders(item: string, spec: Spec, digits: number, last: (
   const lot = ordered !== item ? `${size} ${textOf(ordered)}` : contracts ? `${size} contract${size === "1" ? "" : "s"}` : `${size} ${unit}`;
   const live = stage === "live";
   const on = pick === "all" ? null : (rows.find((row) => row.id === pick) ?? null);
-  /** Why no order row acts: the stage, and so the book, is not known yet. */
-  const wait = stage === null ? STAGE_LOADING : null;
+  /** Why no order row acts: the stage, and so the book, is not known yet, or the last, and so the side. */
+  const wait = stage === null ? STAGE_LOADING : last() === null ? PRICE_LOADING : null;
   const down = useRefused("Orders");
 
-  const word = (kind: OrderRow, px: number) => `${sides(px, last())[kind]} ${lot} @ ${fmtPrice(px, spec, digits)} ${kind}`;
+  /** The side of a row at `px`, by the last; null while that is not known. */
+  const sideOf = (kind: OrderRow, px: number) => {
+    const now = last();
+    return now === null ? null : sides(px, now)[kind];
+  };
+  const word = (kind: OrderRow, px: number) => {
+    const side = sideOf(kind, px);
+    return `${side === null ? "" : `${side} `}${lot} @ ${fmtPrice(px, spec, digits)} ${kind}`;
+  };
 
   /**
-   * `kind` at `px` on its side by the last, or on `side`, through One-click trading (`trade`): the ticket opens on
-   * the draft, or with `place` (the setting's by default) places it.
+   * `kind` at `px` on its side by the last, or on `by`, through One-click trading (`trade`): the ticket opens on
+   * the draft, or with `place` (the setting's by default) places it. A null `px`, or no `by` and no last, sends nothing.
    */
-  const order = async (kind: OrderRow | "market", px: number, side: "Buy" | "Sell" = sides(px, last())[kind === "market" ? "limit" : kind], place?: Place): Promise<string | null> => {
+  const order = async (kind: OrderRow | "market", px: number | null, by?: "Buy" | "Sell", place?: Place): Promise<string | null> => {
     if (inst === null) return null;
-    if (wait !== null) return `Not sent: ${wait}`;
+    if (stage === null) return `Not sent: ${STAGE_LOADING}`;
+    const side = by ?? (px === null ? null : sideOf(kind === "market" ? "limit" : kind, px));
+    if (px === null || side === null) return `Not sent: ${PRICE_LOADING}`;
     if (down.words !== null) return down.words;
     const text = px.toFixed(digits);
     let account = on?.id ?? null;
@@ -136,8 +150,8 @@ export function useChartOrders(item: string, spec: Spec, digits: number, last: (
       account = (routed.body as { account?: string } | null)?.account ?? null;
       if (routed.status !== 200 || account === null) return refusalLine(routed.status, routed.body);
     }
-    // A market's reference is the quote it goes at, which the ticket's cost reads; a resting order's side is by the last.
-    const spot = kind === "market" ? text : last().toFixed(digits);
+    // A market's reference is the quote it goes at, which the ticket's cost reads; a resting order's the last, or its own price while that is not known.
+    const spot = kind === "market" ? text : (last() ?? px).toFixed(digits);
     const said = await trade(account, { symbol: ordered, price: text, spot, side: side === "Buy" ? "buy" : "sell", order_type: kind, live, qty: size }, place);
     if (said === null) chooseBook(account, stage);
     return said;
@@ -146,7 +160,7 @@ export function useChartOrders(item: string, spec: Spec, digits: number, last: (
   /** The ticket shut: the rule's draft cleared. */
   const shut = async () => void (rule && (await verb(`trading/${rule.id}/draft/clear`, {})));
 
-  return { inst, rule, on, live, wait, kinds, word, order, draft, open, shut };
+  return { inst, rule, on, live, wait, kinds, sideOf, word, order, draft, open, shut };
 }
 
 export default function AxisMenu({
@@ -171,8 +185,8 @@ export default function AxisMenu({
   /** What to follow, read on each of `cursor`'s frames. */
   follow: () => Follow;
   cursor: Signal;
-  /** The last close now: a tick moves it without rendering the pane. */
-  last: () => number;
+  /** The last close now: a tick moves it without rendering the pane. Null while it is not known. */
+  last: () => number | null;
   scale: Scale;
   /** Whether a y is on the price pane. */
   inPrice: (y: number) => boolean;
@@ -199,19 +213,20 @@ export default function AxisMenu({
     const f = follow();
     return plusAt(open ? { ...f, py: null, held: at } : f, scale, inPrice, chartOn, spec, digits);
   };
-  const px = at === null ? last() : orderPrice(at.price, spec, digits);
+  const px = at === null ? (last() ?? 0) : orderPrice(at.price, spec, digits);
   const shown = fmtPrice(px, spec, digits);
   const cross = useRef<HTMLDivElement>(null);
   const tag = useRef<HTMLSpanElement>(null);
   const paint = useRef(() => {});
   paint.current = () => {
     const { y, px, off } = riding();
-    const words = fmtPrice(px, spec, digits);
+    // Off, it stands at the last.
+    const words = off && last() === null ? null : fmtPrice(px, spec, digits);
     cross.current!.style.top = `${y}px`;
     cross.current!.classList.toggle("off", off);
     flag(cross.current!, "data-plus", !off);
     tag.current!.textContent = words;
-    plus.current!.ariaLabel = `Alert, order or line at ${words}`;
+    plus.current!.ariaLabel = `Alert, order or line${words === null ? "" : ` at ${words}`}`;
   };
   useLayoutEffect(() => paint.current());
   useLayoutEffect(() => {
@@ -242,7 +257,9 @@ export default function AxisMenu({
       <Menu.Root
         open={open}
         onOpenChange={(next) => {
-          if (next) setAt({ price: riding().price, on: chartOn });
+          const { price, off } = riding();
+          if (next && off && last() === null) return setSaid(PRICE_LOADING);
+          if (next) setAt({ price, on: chartOn });
           setOpen(next);
         }}
       >
@@ -267,12 +284,11 @@ export default function AxisMenu({
                   <>
                     <Sep />
                     {orders.kinds.map((kind) => {
-                      const word = orders.word(kind, px);
-                      const buy = word.startsWith("Buy");
+                      const side = orders.sideOf(kind, px);
                       return (
                         // Only the limit row is keyed.
-                        <Item key={kind} icon={buy ? BuyRow : SellRow} keys={kind === "limit" ? (buy ? "buyLimit" : "sellLimit") : undefined} eid={`ch.axis.menu.${kind}`} disabled={wait !== null} title={wait ?? undefined} onClick={() => void run(() => orders.order(kind, px))}>
-                          {word}
+                        <Item key={kind} icon={side === null ? OrderAdd : side === "Buy" ? BuyRow : SellRow} keys={kind === "limit" && side ? (side === "Buy" ? "buyLimit" : "sellLimit") : undefined} eid={`ch.axis.menu.${kind}`} disabled={wait !== null} title={wait ?? undefined} onClick={() => void run(() => orders.order(kind, px))}>
+                          {orders.word(kind, px)}
                         </Item>
                       );
                     })}

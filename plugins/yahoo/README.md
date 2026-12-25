@@ -8,9 +8,9 @@ What it serves, down to each field it fills: [Yahoo Finance coverage](../../docs
 
 ## Behaviour and limits
 
-Measured 2026-10-26 to 2026-11-07, each entry with its own date, on yfinance 1.7.0, the lock's pin until 2026-11-17: 1.8.0 reached PyPI on 2026-11-03 and was not measured. Against 1.7.0 its `history` rounds price columns only (not dividends, splits or capital gains) and repairs level shifts in non-forex bars; no figure here was re-measured on it.
+Measured 2026-10-26 to 2026-11-07, each entry with its own date, on yfinance 1.7.0, the lock's pin until 2026-11-17; no figure here was re-measured on 1.8.0 or 1.9.0. Since 1.8.0 `history` rounds price columns only (not dividends, splits or capital gains) and repairs level shifts in non-forex bars; since 1.9.0 it bins 30m bars from each day's session open, statements fill lines Yahoo's older codes leave empty, and calendar dates are read in UTC.
 
-Keyless, through yfinance on a confined CPython 3.15.2 worker: 1.8.0, pinned `yfinance==1.8.0` in `substrate/taji-python/requirements.lock` and never updated by Taji. No request carries a user's email or name. The source is on by default. `data.yahoo: false` turns it off, and the worker never starts.
+Keyless, through yfinance on a confined CPython 3.15.3 worker: 1.9.0, pinned `yfinance==1.9.0` in `substrate/taji-python/requirements.lock` and never updated by Taji. No request carries a user's email or name. The source is on by default. `data.yahoo: false` turns it off, and the worker never starts.
 
 ### What Taji calls
 
@@ -18,9 +18,9 @@ Each read is a function of `plugins/yahoo/src/yahoo.py`; its classes are `READS`
 
 Idle close, 2026-10-31 (yfinance's `curl_cffi` chrome session, GET, idle, GET, by local port): reused at 90 s, re-dialled from 120 s (libcurl's 118 s idle age). Not warmed: the session's curl handle is the calling Python thread's, so a warm on another thread holds a socket no read reuses, and one on the read's thread queues a read behind it.
 
-Rank: last in every read (`hub/source.rs` `rank`), except `details` (last vendor, then `listings`), `search` (after `listings`), `fundamentals` after EDGAR, Massive and Robinhood, `quotes` and `chains` last linked. `economic` (class-less) takes Yahoo's rows, FRED valuing the headline ones; `provider=` pins one side alone.
+Rank: last in every read (`hub/source.rs` `rank`), except `details` (last vendor, then `listings`), `search` (after `listings`), `fundamentals` after EDGAR, Massive, FMP and Robinhood, `quotes` and `chains` last linked. `economic` (class-less) takes FMP's rows where its key's plan has the calendar, else Yahoo's, FRED valuing the headline ones; `provider=` pins one source alone.
 
-Every read answers now: Yahoo dates only a bar's close, an ex-date and an earnings date.
+Every read answers now: Yahoo dates only a bar's close, an ex-date, an earnings date and a rating change.
 
 ### Bars
 
@@ -28,7 +28,7 @@ Every read answers now: Yahoo dates only a bar's close, an ex-date and an earnin
 
 A currency pair is `EURUSD=X` (`EUR=X` is USD per EUR and unspelled), volume 0 on every bar. Read through `hub::serve` over 2026-10-26's week and daily back to 2010 (`yahoo_forex_live.rs`, measured 2026-10-31): 1m 7,035 bars over 2026-10-26 to 30, 5m 1,410, 30m 235, D 4,381 from 2010-01-01, each asked at its own size.
 
-1m reaches 30 days back, asked 7 days a request (`PIECE`; yfinance's own 1m window is 8 days, `scrapers/history.py:238`); 5m and 30m are asked native.
+1m reaches 30 days back, asked 7 days a request (`PIECE`; yfinance's own 1m window is 8 days, `scrapers/history.py:320`); 5m and 30m are asked native.
 
 Native `5m` and `30m` do not equal the `1m` fold (SPY, 2026-10-29 and 30, regular and `prepost`, probed 2026-10-31): start-labelled, the same bars and equal OHLC, but 46 of 156 regular 5m bars differ in volume, 40 by under 1,000 shares (native lower) and 6 by millions, where one 1m minute reads tens of millions of shares (6 on those days); the fold totals 2.2 times the native. Served as given. They reach 60 days (61 refuses), one request; 30 days is 1 request of 0.1 s against 5 for 1m; yfinance builds 30m from 15m.
 
@@ -42,7 +42,7 @@ A dividend at its ex-date, a split as new shares per old, each knowable at the e
 
 ### Earnings
 
-At most the 100 newest releases off Yahoo's calendar page, each at the page's rounded New York hour: `bmo` before 09:00, `amc` from 16:00. Yahoo divides EPS by every later split, rounded to cents; EPS is as given, flagged `split_restated`; no surprise is read. The next report's revenue estimate is `Ticker.calendar`'s `Revenue Average`; past rows carry none.
+At most the 100 newest releases off Yahoo's calendar page, each at the page's rounded New York hour: `bmo` before 09:00, `amc` from 16:00. Yahoo divides EPS by every later split, rounded to cents; EPS is as given, flagged `split_restated`; `eps_surprise_pct` is the page's `Surprise(%)`, in percent, and the surprise in dollars Taji's difference of the two. The next report's revenue estimate is `Ticker.calendar`'s `Revenue Average`; past rows carry none.
 
 ### Calendars
 
@@ -60,13 +60,13 @@ An option's `history` runs from its first trade, 1m for 30 days, only the minute
 
 ### Quotes
 
-One `v7/finance/quote` request quotes up to 500 symbols (503 asked, 502 answered in 0.2 s, 2026-12-03); `last` is its `regularMarketPrice`. AAPL's bid and ask read stale against Alpaca and Schwab. `bidSize`, `askSize` state no unit: sizes null. An option's quote is its `option_chain` row; `impliedVolatility` is a fraction. A chain row's `last_ts` is its `lastTradeDate` and its `ts` null, Yahoo stating no quote time, and a bid or ask of 0 is null; the chain's `feed` is `delayed`, and an option's quote off it `delayed`, Yahoo's OPRA data being 15 minutes late ([SLN2310](https://help.yahoo.com/kb/SLN2310.html)).
+One `v7/finance/quote` request quotes up to 500 symbols (503 asked, 502 answered in 0.2 s, 2026-12-03); `last` is its `regularMarketPrice`, and `prev_close`, `change` and `change_pct` its `regularMarketPreviousClose`, `regularMarketChange` and `regularMarketChangePercent`, but a future's ([below](#options-and-futures)) and a coin's: its change is over the last 24 hours (its base was the price a day earlier to the minute, 2026-12-23), where its stream and bars count the UTC day. AAPL's bid and ask read stale against Alpaca and Schwab. `bidSize`, `askSize` state no unit: sizes null. An option's quote is its `option_chain` row; `impliedVolatility` is a fraction. A chain row's `last_ts` is its `lastTradeDate` and its `ts` null, Yahoo stating no quote time, and a bid or ask of 0 is null; the chain's `feed` is `delayed`, and an option's quote off it `delayed`, Yahoo's OPRA data being 15 minutes late ([SLN2310](https://help.yahoo.com/kb/SLN2310.html)).
 
 The quote holds the forming day, `regularMarket{Open,DayHigh,DayLow,Price,Volume}` at `regularMarketTime`, yesterday's before the open; volume is the regular session's (SPY after hours reads the 1d bar's).
 
 ### Stream
 
-yfinance 1.8.0 `live.py`: the async client resends the subscribed set every 15 s (`:23`, `:76-83`), the sync one never; a frame is a base64 protobuf `PricingData` (`:308-310`). Measured 2026-10-27 14:04-14:14 ET, no resubscribe.
+yfinance 1.9.0 `live.py`: the async client resends the subscribed set every 15 s (`:23`, `:76-83`), the sync one never; a frame is a base64 protobuf `PricingData` (`:317-319`). Measured 2026-10-27 14:04-14:14 ET, no resubscribe.
 
 No frame holds a bid or ask: prints only, equities too. Continuous futures (`ES=F`, `NQ=F`, `GC=F`, `CL=F`) and an option sent nothing; the dated `ESZ26.CME` did, so `@ES` streams the contract `ES=F` states, under `@ES` (`hub::contracts::traded`). A frame is not a print: 165 of AAPL's 583 repeat an earlier (`time`, `price`); `last_size` is absent on 183 (proto3 omits 0).
 
@@ -84,17 +84,23 @@ No frame holds a bid or ask: prints only, equities too. Continuous futures (`ES=
 
 Annual and quarterly periods, Yahoo's month ends (four years, five quarters), as the lines EDGAR's rows carry, signed as EDGAR's (a cost and capex negative). Yahoo states no liabilities-and-equity total nor a sign for `MinorityInterests`: neither is served. A balance or cash-flow key maps only where it was the face line on every one of AAPL, COST, NVDA, WMT and JPM's latest 10-Ks stating it (2026-10-28); off on one: `NetPPE` and the non-current totals (leases folded in), `OtherCurrentLiabilities`, `CurrentDeferredRevenue`, `IncomeTaxPayable`, `MinorityInterest`, the investment and debt flows, `RepurchaseOfCapitalStock`, `PurchaseOfBusiness`. Money in `info['financialCurrency']` (TM `jpy`), never converted; none stated, null. No filing date is stated: a row is known when fetched; no `ratios`.
 
+### Estimates and ratings
+
+Measured 2026-12-22. `estimates` is the quote summary's `earningsTrend`: this quarter, the next, this year and the next, EPS and revenue, each figure in its own currency (TM's EPS in USD, its revenue in JPY), with no fiscal year or quarter stated; known when fetched, no earlier one held. A stock no analyst covers answers nothing, or zeros of 0 analysts, their period end missing or years past (SIEB, CVR): no row.
+
+`ratings` is `upgradeDowngradeHistory`, every change Yahoo lists (AAPL's 970), each knowable at its own instant. A target of 0 and a blank grade are null. Per symbol alone, no market-wide feed; a fund has neither product.
+
 ### Instrument, screens and snapshots
 
 `yf.screen` runs nine predefined equity queries (`SCANS`). No filter word maps.
 
-`short_interest` is known 14 days after its settlement day, as Massive's. `analyst`'s `target_price` row per grade change is known the day after its grade date, as Massive's Benzinga rows; a target of 0 (a reiteration's) is no row.
+`short_interest` is known 14 days after its settlement day, as Massive's. `analyst` is the mean, low and high target and this month's buy, hold and sell counts, a strong view counted with its side's, known when fetched; its `target_price` row per grade change is known the day after its grade date, as Massive's Benzinga rows; a target of 0 (a reiteration's) is no row.
 
 Market-wide news: none (`yf.Market` states status and summary; `Search` no story for empty text).
 
 ### Economic
 
-Measured 2026-10-27, POST `v1/finance/visualization`, `entityIdType: economic_event`, read by column id: yfinance's frame turns a stated 0 to NaN and renames an empty answer's columns. 679 rows, 68 countries; `country_code` filters on Yahoo's side. `consensus_estimate` is null throughout. History is thin, about one occurrence per name, the latest or next: a past headline release comes on FRED's date. The Fed decision's `actual` is the top of the target range and its `prior_release_actual` the effective rate, so its `prior` is the `actual` of the decision before it in the answer, else empty.
+Measured 2026-10-27, POST `v1/finance/visualization`, `entityIdType: economic_event`, read by column id: yfinance's frame turns a stated 0 to NaN and renames an empty answer's columns. 679 rows, 68 countries; `country_code` filters on Yahoo's side. `consensus_estimate` is null throughout. History is thin, about one occurrence per name, the latest or next: a past headline release comes on FRED's date. The Fed decision's `actual` is the top of the target range and its `prior_release_actual` the effective rate, so its `prior` is the `actual` of the decision before it in the answer, else empty. No column names a unit, and a level is on a scale of its own (measured 2026-12-22): payrolls and initial claims in thousands, continuing claims, housing starts, permits and new home sales in millions, the trade balance in billions; `LEVELS` puts those seven in ones. JOLTS was in no answer seen, so its figure goes out with no unit.
 
 ### Fields
 

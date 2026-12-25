@@ -28,11 +28,11 @@
 # `$TMPDIR/fork-shots.<pid>`, when not), a real click on a row's Bid (its `[ui] trades`) stages a draft on a paper (not
 # live) account whose ticket's `actor` is `{pane: {plugin: "gatechain", …}}` and the pane says "Staged in your ticket",
 # and its row reads not diverged; it needs `.python` (`TAJI_PYTHON`, whose standard library a plugin's sandbox can read).
-# The order rows (`ui/walk/frame/order.ts`) boot that kernel again on its dirs, on the wall's clock and a new desk, and
+# The order rows (`ui/walk/frame/order.ts`) boot that kernel again on its dirs, on the test clock and a new desk, and
 # run in the window it starts (`ui/window`), keyed, the one holding the by-hand token: the walk drives it through its
 # main process's inspector (`SIGUSR1`) and stops it by its PID. `gateorder` (`ui/walk/frame/written/gateorder/`,
 # `[ui] trades`) is written, and a real click on its Place stages then places on its picked paper account, approvals
-# off, parking an approval naming the pane (`pane` set, `agent` null, D6's `why`); Place again is 429 `approvals_full`;
+# off, parking an approval naming the pane (`pane` set, `agent` null, D6's `why`); Place again is that approval;
 # `approvals/<id>/approve` from its frame is refused 403, nothing leaving the window; the window's Approve sends it, the
 # order's source `Human`. Caller must build `@taji/ui` (before `taji-open`) and `taji-open`. The temp dir is removed on exit.
 # Exit code = FAIL count.
@@ -149,14 +149,14 @@ FORK_SHOTS=${FORK_SHOTS:-${TMPDIR:-/tmp}/fork-shots.$$}
 verdicts "$OUT/fork.log" fork.ts
 
 # The window's close quit the kernel; it boots again on the fork's dirs for the order rows, which run in the window that
-# kernel starts, keyed (`order.ts` stops it by its PID). Its clock is the wall's: the window judges an approval's
-# `expires_at` by its own, so one parked under a clock standing days back would never show its card.
+# kernel starts, keyed (`order.ts` stops it by its PID). It flows on the test clock, days off the window's own, by which
+# an approval's card shows all the same.
 wait "$PID" 2>/dev/null
 PID=""
 say "order"
 taji_boot "$FORK/state" "$OUT/boot-order.log" env TAJI_STORE_DIR="$FORK/store" TAJI_HOME="$FORK/home" TAJI_PLUGINS="$FORK/plugins" \
   TAJI_PYTHON="$TAJI_PYTHON" "$KERNEL"
-[ -n "$TOKEN" ]; check $? "the fork's kernel answers again on its port, on the wall's clock"
+[ -n "$TOKEN" ]; check $? "the fork's kernel answers again on its port, on the test clock"
 [ -n "$TOKEN" ] || verdict
 code=$(post desk-order desks/new '{"name": "Order"}')
 ORDER_DESK=$(field "$OUT/desk-order.json" 'j.desk')

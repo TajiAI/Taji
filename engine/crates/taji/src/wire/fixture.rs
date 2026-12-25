@@ -333,6 +333,7 @@ pub(crate) fn composed() -> crate::plugin::Registry {
         &wake,
         None,
     );
+    registry.add(std::sync::Arc::new(taji_fmp::Plugin), &wake, None);
     registry.add(std::sync::Arc::new(taji_databento::Plugin), &wake, None);
     registry.add(std::sync::Arc::new(taji_schwab::Plugin), &wake, None);
     registry.add(std::sync::Arc::new(taji_robinhood::Plugin), &wake, None);
@@ -812,6 +813,7 @@ pub(super) fn options_read(tail: &str) -> Value {
         chat: None,
         client: None,
         by: None,
+        asked: None,
         pane: None,
     };
     let reply =
@@ -902,6 +904,7 @@ fn get_reply(
         chat: None,
         client: None,
         by: None,
+        asked: None,
         pane: None,
     };
     let hub: std::sync::Arc<dyn taji_trading::hub::HistoryPlane> = std::sync::Arc::new(hub);
@@ -1651,6 +1654,7 @@ fn watchlist(id: taji_types::DeskId) -> Value {
                 last: Some(d(231.5)),
                 last_at: Some(1_800_000_001),
                 prev_close: Some(d(228.25)),
+                stated_volume: None,
                 volume: Some(d(41_250_118.0)),
                 session_close: Some(d(230.75)),
                 extended_from: Some(1_800_000_000),
@@ -1857,6 +1861,7 @@ fn read_examples() -> Vec<(&'static str, &'static str, Value)> {
     };
     let quote = |symbol: &str, provider, last: i64, ts_init: i64| QuoteTick {
         volume: None,
+        day: None,
         symbol: symbol.into(),
         class: Equity,
         provider,
@@ -2082,7 +2087,7 @@ fn write_the_wire_fixture() {
     write(wire_ts(), &super::typescript::render(&document));
     println!("wrote {}", wire_ts().display());
     let held = std::fs::read_to_string(taji_schema()).expect("schema/taji.json reads");
-    write(taji_schema(), &with_the_lane(&held));
+    write(taji_schema(), &with_the_kernels(&held));
     println!("wrote {}", taji_schema().display());
 }
 
@@ -2090,14 +2095,19 @@ fn taji_schema() -> PathBuf {
     Path::new(env!("TAJI_CHECKOUT")).join("schema/taji.json")
 }
 
-/// `held`, `schema/taji.json`'s text, its last `$defs` the kernel's `Strategy*`:
-/// spliced as text, for the rest is written by hand in its own order.
-fn with_the_lane(held: &str) -> String {
+/// `held`, `schema/taji.json`'s text, its last `$defs` the kernel's: an
+/// expected answer's file and `Strategy*`, spliced as text, for the rest is
+/// written by hand in its own order.
+fn with_the_kernels(held: &str) -> String {
     const END: &str = "\n  }\n}\n";
-    let at = (held.find("\n    \"Strategy"))
+    let mut defs = crate::expected::defs();
+    defs.extend(contract::DEFS.clone());
+    let at = (defs.keys())
+        .filter_map(|name| held.find(&format!("\n    \"{name}\": ")))
+        .min()
         .or_else(|| held.rfind(END))
         .expect("`$defs` ends the file");
-    let defs = serde_json::to_string_pretty(&*contract::DEFS).expect("the defs print");
+    let defs = serde_json::to_string_pretty(&defs).expect("the defs print");
     let defs = (defs.strip_prefix('{')).and_then(|defs| defs.strip_suffix("\n}"));
     let defs = defs.expect("an object").replace('\n', "\n  ");
     format!("{},{defs}{END}", held[..at].trim_end_matches(','))
@@ -2170,6 +2180,7 @@ fn the_four_tick_products_answer_two_symbols() {
             chat: None,
             client: None,
             by: None,
+            asked: None,
             pane: None,
         };
         let store = Store::new(cache.path().to_path_buf());
@@ -2417,8 +2428,8 @@ fn the_wire_fixture_is_the_kernels() {
     );
     let held = std::fs::read_to_string(taji_schema()).unwrap_or_default();
     assert!(
-        held == with_the_lane(&held),
-        "schema/taji.json's Strategy* $defs are stale: the strategy lane changed. Rerun cargo test -p taji --lib wire::fixture::write_the_wire_fixture -- --ignored, read git diff schema/taji.json, and declare each change (CONTRIBUTING.md, \"API changes\")"
+        held == with_the_kernels(&held),
+        "schema/taji.json's last $defs are stale: the strategy lane or an expected answer's file changed. Rerun cargo test -p taji --lib wire::fixture::write_the_wire_fixture -- --ignored, read git diff schema/taji.json, and declare each change (CONTRIBUTING.md, \"API changes\")"
     );
 }
 

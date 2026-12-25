@@ -182,6 +182,9 @@ pub struct Indicator {
 pub struct Authored {
     /// The script's Rust source, a playbook's file text.
     pub source: String,
+    /// The expected answers this version of an indicator was held to; absent with none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub expected: Vec<crate::expected::IndicatorAnswer>,
 }
 
 /// Where an indicator draws.
@@ -801,6 +804,7 @@ pub fn saved_playbook(dir: &Path, id: &str, world: &World) -> Option<CatalogRow>
     Some(CatalogRow {
         authored: Some(Authored {
             source: p.written().text(),
+            expected: Vec::new(),
         }),
         ..playbook_row(&p, world, Origin::Yours)
     })
@@ -902,6 +906,11 @@ const fn about(product: DataProduct) -> &'static str {
         DataProduct::OwnershipStakes => "Stakes of 5% or more, from Schedule 13D and 13G filings.",
         DataProduct::ExecutiveComp => "What a company paid its top executives each year.",
         DataProduct::PoliticalTrades => "Trades members of Congress disclosed.",
+        DataProduct::Estimates => {
+            "Analysts' revenue, profit and EPS estimates for the quarters and years ahead."
+        }
+        DataProduct::Ratings => "Analysts' upgrades, downgrades and price target changes.",
+        DataProduct::Transcripts => "A company's earnings calls, and what was said on each.",
         DataProduct::Search => "Find symbols by name, ticker or exchange.",
         DataProduct::Statistics => {
             "Open interest, settlement prices and other figures an exchange publishes."
@@ -916,7 +925,7 @@ const fn about(product: DataProduct) -> &'static str {
         DataProduct::Economic => "Economic releases like CPI and jobs, by date.",
         DataProduct::Ipos => "Upcoming and recent IPOs by listing day.",
         DataProduct::IndexDaily => "Daily history of SPX, VIX, VIX1D and VVIX.",
-        DataProduct::Constituents => "An index's members and their weights.",
+        DataProduct::Constituents => "An index's or a fund's members and their weights.",
         DataProduct::OptionFlow => {
             "Option trades on an underlying, each with the quote at the time."
         }
@@ -1084,7 +1093,7 @@ pub fn core_pane(kind: &PaneKindRecord) -> Option<CorePane> {
             &["corporate_actions", "earnings", "news", "search"],
             &["quotes"],
         ),
-        K::Chain => (&["statistics"], &[]),
+        K::Chain => (&["statistics"], &["quotes"]),
         K::Ladder => (&["bars"], &["depth", "trades"]),
         K::Details => (&["quotes"], &[]),
         K::Ticket => (&["bars"], &["depth"]),

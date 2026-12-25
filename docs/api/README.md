@@ -94,7 +94,7 @@ A keyless Taji placed a paper limit order on `taji_sim`, then read what the run 
       "kind": "placed",
       "title": "Limit order placed on SPY",
       "words": null,
-      "order": "01a241ad-34c0-7053-986f-9c8e00000002",
+      "order": "01a241ad-34c0-7000-8000-000000000001",
       "side": "buy",
       "qty": "10",
       "price": "140",
@@ -108,7 +108,7 @@ A keyless Taji placed a paper limit order on `taji_sim`, then read what the run 
       "source": "Human",
       "who": "you",
       "sent_by": "you",
-      "draft_rev": "01a241ad-34c0-7053-986f-9c8e00000001",
+      "draft_rev": null,
       "account": {
         "id": "taji_sim",
         "alias": "sim",
@@ -120,11 +120,15 @@ A keyless Taji placed a paper limit order on `taji_sim`, then read what the run 
       "venue": null,
       "agent": null,
       "call": null,
+      "request": null,
       "node": null,
       "undo": null,
       "desk": null,
       "client": null,
-      "session": null
+      "session": null,
+      "plugin": null,
+      "notice": false,
+      "strategy": null
     }
   ]
 }
@@ -157,7 +161,13 @@ The `agent` routes that need no model: `GET /read/agent/adapters` is every agent
 
 Each row also says what it `needs` and, per class, its `readiness`: a sentence saying whether a linked provider serves it now, or which to link, and the same in a list's few words, `short` (`Ready · Yahoo Finance`). `kind=<kinds>` keeps those kinds and `q=<words>` the rows whose words match; `GET /read/catalog/<kind>/<id>` is one row.
 
-The core products are `bars`, `trades`, `quotes`, `depth`, `chains`, `corporate_actions`, `news`, `screener`, `fundamentals`, `earnings`, `filings`, `filing_sections`, `insider_trades`, `holdings`, `ownership_stakes`, `executive_comp`, `political_trades`, `search`, `statistics`, `imbalance`, `status`, `instrument`, `details`, `index_daily`, `constituents`, `option_flow`, `economic`, `series`, `ipos`, `taji.sessions` and `taji.paths`; an enabled plugin's follow them as `<plugin>.<name>`.
+The core products are `bars`, `trades`, `quotes`, `depth`, `chains`, `corporate_actions`, `news`, `screener`, `fundamentals`, `earnings`, `filings`, `filing_sections`, `insider_trades`, `holdings`, `ownership_stakes`, `executive_comp`, `political_trades`, `estimates`, `ratings`, `transcripts`, `search`, `statistics`, `imbalance`, `status`, `instrument`, `details`, `index_daily`, `constituents`, `option_flow`, `economic`, `series`, `ipos`, `taji.sessions` and `taji.paths`; an enabled plugin's follow them as `<plugin>.<name>`.
+
+- `estimates` is analysts' consensus as it stands: a low, mean and high per fiscal period and line, for `period=annual`, `period=quarterly` or both.
+- `ratings` is analysts' upgrades, downgrades and price target changes, newest first: a symbol's, or the market's latest without `symbols`.
+- `transcripts` is one company's earnings calls: the list of them, or, with `call=2025Q3`, what each speaker said on that one.
+
+`constituents` reads one item: an index's members (`index:$SPX`) or a fund's US-listed holdings (`equity:XLK`), largest weight first, `limit` the largest. Where the source states no weight (`index:$NDX`, `index:$DJI`), `weight` is null and the rows, and so `limit`, go by symbol. A stock that is no fund is `not_served`.
 
 ### Each kind, read
 
@@ -311,14 +321,15 @@ The layer row: `taji.session_levels` draws over `bars`, ready on equities here, 
             "databento",
             "ibkr",
             "massive",
+            "robinhood-agentic",
             "schwab",
             "tradestation",
             "yahoo"
           ]
         }
       ],
-      "sentence": "Needs bars on futures: link Databento, Interactive Brokers, Massive, Schwab or TradeStation or turn on Yahoo Finance",
-      "short": "Needs a source · Databento, Interactive Brokers +4"
+      "sentence": "Needs bars on futures: link Databento, Interactive Brokers, Massive, Robinhood, Schwab or TradeStation or turn on Yahoo Finance",
+      "short": "Needs a source · Databento, Interactive Brokers +5"
     }
   ],
   "schema": {

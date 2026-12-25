@@ -24,6 +24,7 @@ const ROWS: [name: string, unbuilt: string | null, on: boolean][] = [
   ["Pricing model", NOT_YET, false],
   ["Earnings", null, false],
   ["Dividends", null, true],
+  ["Holdings", null, true],
   ["Financials", null, true],
   ["Performance", null, true],
   ["Seasonals", null, true],
@@ -162,15 +163,17 @@ const Expand = ({ open, onToggle }: { open: boolean; onToggle: () => void }) => 
   </button>
 );
 
-/** The Key stats: the first four rows, a chevron showing the rest. */
-export function KeyRows({ rows }: { rows: [string, string][] }) {
+/** The Key stats: the first four rows, a chevron showing the rest; `tips` a figure's own source, by its label. */
+export function KeyRows({ rows, tips }: { rows: [string, string][]; tips: Record<string, string> }) {
   const [all, setAll] = useState(false);
   return (
     <>
       {(all ? rows : rows.slice(0, 4)).map(([k, v]) => (
         <div key={k} className="ds-row">
           <span className="ds-k">{k}</span>
-          <span className="ds-v">{v}</span>
+          <span className="ds-v" data-tip={tips[k]} data-eid={tips[k] && "details.stat"}>
+            {v}
+          </span>
         </div>
       ))}
       {rows.length > 4 && <Expand open={all} onToggle={() => setAll(!all)} />}

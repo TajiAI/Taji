@@ -3,27 +3,29 @@
 // hand's chat, followed by subscription alone: no `agent/start`, so none of a start's side effects.
 import { settle } from "@taji/kit/shell/motion";
 import type { LayoutNode } from "@taji/kit/shell/layout";
-import { agentFrames } from "@taji/plugin/host";
 import { invalidate, useNode } from "@taji/plugin";
+import { replaceEqualDeep } from "@tanstack/react-query";
 import { Check } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
 import { type CSSProperties, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Hand } from "../../link/flows";
-import { useChat } from "../Chat";
+import { useChat, useTranscript } from "../Chat";
 import { type Chat as ChatRow, chatsOf, joined } from "../chats";
 import { Dots } from "../Dots";
-import { EMPTY, fold, type Transcript } from "../transcript";
+import { followChat } from "../stream";
+import { EMPTY, type Transcript } from "../transcript";
 import type { components } from "@taji/wire";
 import { show } from "./working";
-import { atOf, HUSH_MS, IDLE, panesOf, postedIn, type Row, rowOf, type Turn, turnOf, waitingOf } from "./turn";
+import { atOf, HUSH_MS, IDLE, panesOf, postedIn, type Row, rowOf, type Turn, turnOf, waitingOf, wroteOf } from "./turn";
 
 type Followed = { session: string; agent: string };
 type Approval = components["schemas"]["Approval"];
 type ToolSource = components["schemas"]["ToolSource"];
 
-/** The shown desk's turn: `useChat()`'s chat while it is on a session, else the desk's working hand's chat through its own `agentFrames`. */
+/** The shown desk's turn, one object until some of it moves: `<Chat>`'s while it is on a session, else the desk's working hand's chat, followed on its own. */
 export function useTurn(deskId: string): Turn {
-  const { chat, session, phase } = useChat();
+  const { session, phase } = useChat();
+  const chat = useTranscript();
   const chats = useNode<ChatRow[]>(chatsOf(deskId)).data;
   const hands = useNode<{ hands?: Hand[] }>("agent").data?.hands ?? [];
   const layout = useNode<LayoutNode>(`desk/${deskId}/layout`).data?.panes ?? [];
@@ -45,7 +47,7 @@ export function useTurn(deskId: string): Turn {
     setOwn(EMPTY);
     if (!followed) return;
     const stop = new AbortController();
-    agentFrames(followed.session, (event, data) => setOwn((at) => fold(at, event, data)), stop.signal);
+    followChat(followed.session, setOwn, stop.signal);
     return () => stop.abort();
   }, [followed?.session]);
 
@@ -74,20 +76,22 @@ export function useTurn(deskId: string): Turn {
     return () => clearTimeout(timer);
   }, [tail]);
 
+  const last = useRef(IDLE);
   if (!source) return IDLE;
   const { ask, images, items } = turnOf(source.chat);
   const waiting = running ? waitingOf(hand, approvals) : null;
-  return {
+  return (last.current = replaceEqualDeep(last.current, {
     live: running || tail,
     ask,
     row: waiting !== null ? { text: waiting, running: false, waiting: true } : rowOf(items, hand?.last?.text ?? null),
     lit: panesOf(items, source.agent, deskId, panes, chart),
+    wrote: wroteOf(items, source.agent, deskId, chart),
     at: atOf(items, source.agent, deskId, panes, chart),
     answered: postedIn(items, source.agent, "ui/takeaway"),
     sourced: postedIn(items, source.agent, "ui/sources"),
     images,
     chat: source.agent !== null ? { session: source.session, agent: source.agent } : null,
-  };
+  }));
 }
 
 /** The working card; `turn.row` non-null. `sources` the tools its turn read, drawn between its head and its row. */

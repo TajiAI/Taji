@@ -427,7 +427,7 @@ test("a close whose fetch never answers, is rejected, or meets a 503 HTML page e
     const stop = watchAccount("taji_sim");
     const { reads, posts } = orderWire(answer);
     try {
-      expect(await send(CLOSE, 20)).toEqual(UNKNOWN);
+      expect(await send(CLOSE, { answerMs: 20 })).toEqual(UNKNOWN);
       expect(posts).toEqual(["trading/taji_sim/positions/AAPL/close"]);
       expect(reads).toContain("trading/taji_sim/orders");
       expect(reads).toContain("trading/taji_sim/orders?working=1");

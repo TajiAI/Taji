@@ -1,5 +1,5 @@
-import QRCode from "qrcode";
 import { useMemo } from "react";
+import { encode } from "uqr";
 
 const QUIET = 4;
 
@@ -7,12 +7,14 @@ const QUIET = 4;
  *  `label` its name where the place can say what it opens. */
 export default function QrStep({ qr, how, label = "QR code to scan with your phone" }: { qr: string; how?: string; label?: string }) {
   const { n, d } = useMemo(() => {
-    const { size, data } = QRCode.create(qr, { errorCorrectionLevel: "M" }).modules;
+    const { size, data } = encode(qr, { ecc: "M", border: QUIET });
     let d = "";
-    for (let i = 0; i < data.length; i++) {
-      if (data[i]) d += `M${(i % size) + QUIET} ${Math.floor(i / size) + QUIET}h1v1h-1z`;
-    }
-    return { n: size + 2 * QUIET, d };
+    data.forEach((row, y) =>
+      row.forEach((dark, x) => {
+        if (dark) d += `M${x} ${y}h1v1h-1z`;
+      }),
+    );
+    return { n: size, d };
   }, [qr]);
   return (
     <>

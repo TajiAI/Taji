@@ -41,7 +41,7 @@ pub fn imbalance(batch: &Batch<Books>) -> Option<BookImbalance> {
         let ask: f64 = resting.iter().filter(|r| r.1 < 0.0).map(|r| -r.1).sum();
         row.bid = Some(bid);
         row.ask = Some(ask);
-        row.imbalance = (bid + ask > 0.0).then(|| (bid - ask) / (bid + ask));
+        row.imbalance = (bid + ask > 0.0).then_some((bid - ask) / (bid + ask));
     }
     Some(row)
 }

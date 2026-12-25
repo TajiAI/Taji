@@ -33,7 +33,8 @@
       "future",
       "option",
       "crypto",
-      "future_option"
+      "future_option",
+      "forex"
     ],
     "product": "trades",
     "requires": [
@@ -349,6 +350,48 @@
   },
   {
     "classes": [
+      "equity"
+    ],
+    "product": "estimates",
+    "requires": [
+      "symbols"
+    ],
+    "takes": [
+      "symbols",
+      "period",
+      "at"
+    ]
+  },
+  {
+    "classes": [
+      "equity"
+    ],
+    "product": "ratings",
+    "requires": [],
+    "takes": [
+      "symbols",
+      "from",
+      "to",
+      "limit",
+      "at"
+    ]
+  },
+  {
+    "classes": [
+      "equity"
+    ],
+    "product": "transcripts",
+    "requires": [
+      "symbols"
+    ],
+    "takes": [
+      "symbols",
+      "call",
+      "at"
+    ]
+  },
+  {
+    "classes": [
       "equity",
       "index",
       "future",
@@ -509,6 +552,7 @@
   },
   {
     "classes": [
+      "equity",
       "index"
     ],
     "product": "constituents",
@@ -516,7 +560,8 @@
       "symbols"
     ],
     "takes": [
-      "symbols"
+      "symbols",
+      "limit"
     ]
   },
   {

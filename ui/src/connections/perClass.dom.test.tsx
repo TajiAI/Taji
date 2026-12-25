@@ -23,7 +23,7 @@ const { default: ProviderPage } = await import("./Provider");
 const find = (eid: string) => document.querySelector<HTMLElement>(`[data-eid="${eid}"]`);
 const ACCOUNT = linked.accounts.find((row) => row.brokerage === "alpaca")!.id;
 const ROUTED = ["equity", "option", "crypto"];
-const SERVED = ["equity", "option"];
+const SERVED = ["equity", "option", "crypto"];
 
 /** Alpaca's prefer with `orders` and `data` patched. */
 const preferring = (orders: Record<string, string> = {}, data: Record<string, string[]> = {}) =>

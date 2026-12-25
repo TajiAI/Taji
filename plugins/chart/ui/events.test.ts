@@ -23,6 +23,8 @@ const earning = (date: string, epsEstimate: number | null, epsActual: number | n
   item: "equity:AAPL",
   name: null,
   primary: true,
+  fiscalYear: null,
+  fiscalPeriod: null,
   epsEstimate,
   epsActual,
   epsSurprise: epsEstimate !== null && epsActual !== null ? epsActual - epsEstimate : null,

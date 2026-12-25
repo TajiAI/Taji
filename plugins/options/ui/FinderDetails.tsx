@@ -5,7 +5,7 @@
 // as a strategy, which Taji does not.
 import { useState } from "react";
 import { percent, spell, useScoped } from "@taji/plugin/kit";
-import { Act, draft, itemOf, refusalLine, Refused, STAGE_LOADING, trackTerms, useNode, usePickedAccount, useStage } from "@taji/plugin";
+import { Act, draft, itemOf, refusalLine, Refused, STAGE_LOADING, trackTerms, usePickedAccount, usePinnedNode, useStage } from "@taji/plugin";
 import { draftRefusal } from "./door";
 import { dollars, loss, signedPrice, type Candidate, type Found } from "./FinderMode";
 import { occOf, optionOf, payoffPath, type Pair, type PayoffAnswer } from "./legs";
@@ -91,7 +91,7 @@ export function Chart({ answer, spot, range }: { answer: PayoffAnswer; spot: num
 }
 
 export default function FinderDetails({ underlying, found, c, onEdited }: { underlying: string; found: Found; c: Candidate; onEdited: () => void }) {
-  const read = useNode<PayoffAnswer>(payoffPath(c.legs, new Set(), null, null, [], null));
+  const read = usePinnedNode<PayoffAnswer>("chains", payoffPath(c.legs, new Set(), null, null, [], null));
   const answer = read.data ?? null;
   const rule = usePickedAccount("option");
   const stage = useStage();

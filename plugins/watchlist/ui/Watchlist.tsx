@@ -37,8 +37,8 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { DASH, percent } from "@taji/kit/book/rows";
-import { setSymbol, setView, type DockProps, type LinkNode, act as actOn, getProduct, getRows, keep, onSettings, QUOTED, Refused, setting, useDayQuote, useDisplayTz, useNode, useProductEach, useQuotes, verb, type DayQuote, type DetailsRow } from "@taji/plugin";
-import { SymbolSearch, send } from "@taji/plugin/window";
+import { setSymbol, setView, type DockProps, type LinkNode, act as actOn, detailsOf, getProduct, getRows, keep, onSettings, QUOTED, providerName, Refused, setting, SourceMark, TAJI, useDayQuote, useDisplayTz, useNode, useQuotes, useRowsEach, type DayQuote } from "@taji/plugin";
+import { queryClient, SymbolSearch, send } from "@taji/plugin/window";
 import {
   fmtPrice,
   occOption,
@@ -55,10 +55,11 @@ import { useHeld } from "@taji/kit/table/held";
 import { decimalNumber } from "@taji/kit/state/arrow";
 import { priceOf } from "@taji/kit/state/quote";
 import { asOfIn } from "@taji/kit/state/time";
-import { symbolsWord, textOf } from "@taji/kit/state/item";
+import { classOf, symbolsWord, textOf } from "@taji/kit/state/item";
 import { refusalLine } from "@taji/kit/trade/refusal";
 import DelayedChip, { OffChip } from "@taji/kit/ui/DelayedChip";
 import { feedLines } from "@taji/kit/chart/feed";
+import { useProviders } from "@taji/kit/link/forms";
 import Act from "@taji/kit/ui/Act";
 import Logo from "@taji/kit/ui/Logo";
 import Tick from "@taji/kit/ui/Tick";
@@ -93,7 +94,7 @@ export type Row = WatchRow | SectionRow;
 /** The figures the kernel sends as exact decimal strings. */
 type Figure = "last" | "prev_close" | "change" | "change_pct" | "volume" | "session_close" | "ext_change" | "ext_change_pct";
 type WireRow =
-  | (Omit<WatchRow, "instrument" | Figure> & { instrument: WireSpec } & Record<Figure, string | null>)
+  | (Omit<WatchRow, "instrument" | Figure> & { instrument: WireSpec | null } & Record<Figure, string | null>)
   | SectionRow;
 export type WatchNode = {
   name: string;
@@ -106,6 +107,8 @@ export type WatchNode = {
   logo: boolean;
   show: "symbol" | "name";
   rows: Row[];
+  /** Set by a pick this window holds no rows of: the kernel's answer brings them. */
+  loading?: true;
 };
 /** `col` is `symbol` or a drawn column's `id`. */
 export type Sort = { col: string; dir: 1 | -1 } | null;
@@ -352,7 +355,7 @@ function addedDrawn(column: Added, at: number, asOf: (t: number) => string): Dra
     cell: (row) => {
       const cell = row.added[at] ?? null;
       const refused = cell ? null : (row.added_refused?.[at] ?? null);
-      const stamps = cell ? [cell.provider ? `From ${cell.provider}` : "Computed by Taji", `Known at ${asOf(cell.at_utc)}`] : [refused];
+      const stamps = cell ? [cell.provider && cell.provider !== TAJI ? `From ${providerName(cell.provider)}` : "Worked out by Taji", `Known at ${asOf(cell.at_utc)}`] : [refused];
       const tip = [label, table, ...stamps].filter(Boolean).join("\n");
       return refused ? { text: "Unavailable", hue: "refused", tip } : { text: cell ? ADDED.format(cell.value) : "", tip };
     },
@@ -471,6 +474,72 @@ const listPatch = <K extends keyof WatchNode>(node: string, field: K, next: (nod
 /** Removes `symbol`'s row from the list `node` before the kernel answers; a refusal puts the rows back. */
 export const removeRow = (node: string, symbol: string) =>
   actOn(`${node}/remove`, { symbol }, [listPatch(node, "rows", (was) => was.rows.filter((row) => row.symbol !== symbol))]);
+
+/** The row a symbol just added shows until the kernel's: its name and class, and no figure but what its own stream brings. */
+const pendingRow = (symbol: string, added: number) => ({
+  symbol,
+  class: classOf(symbol),
+  instrument: null,
+  last: null,
+  prev_close: null,
+  change: null,
+  change_pct: null,
+  volume: null,
+  session_close: null,
+  ext_change: null,
+  ext_change_pct: null,
+  source: null,
+  refused: null,
+  added: Array<null>(added).fill(null),
+});
+
+/** Lists `symbol` (or a `###` section) at `at`, else the end, of the list `list`, else the active one, shown there before the kernel answers. */
+export const addRow = (node: string, symbol: string, { at, list }: { at?: number; list?: string } = {}) =>
+  actOn(`${node}/add`, { symbol, at, list }, [
+    listPatch(node, "rows", (was) => {
+      if ((list !== undefined && list !== was.name) || was.rows.some((row) => row.symbol === symbol)) return was.rows;
+      const row = symbol.startsWith("###") ? { symbol, section: symbol.slice(3) } : pendingRow(symbol, was.columns.filter((one) => !isFigure(one)).length);
+      return was.rows.toSpliced(at ?? was.rows.length, 0, row as unknown as Row);
+    }),
+  ]);
+
+/** Each list's rows as this window last left it, with the columns their added cells stand under. */
+const left = new Map<string, Pick<WatchNode, "columns" | "rows">>();
+
+/** Makes the list `name` active before the kernel answers: its rows as last left here, else none and `loading`, never the old list's. */
+export function pickList(node: string, name: string) {
+  const shown = queryClient.getQueryData<WatchNode>(["read", node]);
+  if (shown?.rows && !shown.loading) left.set(`${node}/${shown.name}`, { columns: shown.columns, rows: shown.rows });
+  const kept = left.get(`${node}/${name}`);
+  const rows = kept && same(kept.columns, shown?.columns) ? kept.rows : null;
+  return actOn(`${node}/pick`, { name }, [
+    // `name` last: the others tell the list left by it.
+    listPatch(node, "rows", (was) => (was.name === name ? was.rows : (rows ?? []))),
+    listPatch(node, "loading", (was) => (was.name === name ? was.loading : rows ? undefined : true)),
+    listPatch(node, "lists", (was) => {
+      const [from, to] = [was.name, name].map((one) => was.lists.filter((list) => list.name === one));
+      return was.name === name ? was.lists : [...to!, ...was.lists.filter((list) => list.name !== was.name && list.name !== name), ...from!];
+    }),
+    listPatch(node, "name", () => name),
+  ]);
+}
+
+/** Shows `columns` before the kernel answers, each row's added cells moved with their columns, so none stands under another's head. */
+export const setColumns = (node: string, columns: WatchColumn[]) =>
+  actOn(`${node}/set`, { columns }, [
+    listPatch(node, "rows", (was) => {
+      const ids = (on: WatchColumn[]) => on.filter((one) => !isFigure(one)).map(columnId);
+      const [from, to] = [ids(was.columns), ids(columns)];
+      if (same(from, to)) return was.rows;
+      const moved = <T,>(cells: (T | null)[]) => to.map((id) => cells[from.indexOf(id)] ?? null);
+      return was.rows.map((row) => (isSection(row) ? row : { ...row, added: moved(row.added), ...(row.added_refused && { added_refused: moved(row.added_refused) }) }));
+    }),
+    listPatch(node, "columns", () => columns),
+  ]);
+
+/** Shows the logos, or each row by its name, before the kernel answers. */
+export const setDisplay = (node: string, patch: Partial<Pick<WatchNode, "logo" | "show">>) =>
+  actOn(`${node}/set`, patch, (Object.keys(patch) as ("logo" | "show")[]).map((field) => listPatch(node, field, () => patch[field]!)));
 
 /** Clears every flag of the Desk before the kernel answers. */
 export const unflagAll = (node: string) => actOn(`${node}/unflag_all`, {}, [listPatch(node, "flags", () => ({}))]);
@@ -599,8 +668,8 @@ export default function Watchlist({
     enabled: hotQuery !== null,
     refetchInterval: HOT_MS,
   });
-  // A failed refetch shows none.
-  const hotList = useMemo(() => (hot && !hotRead.error ? hotRows(hotRead.data, hot.list) : null), [hot, hotRead.data, hotRead.error]);
+  // A failed poll keeps the last answer's rows (`hotStale` says so).
+  const hotList = useMemo(() => (hot ? hotRows(hotRead.data, hot.list) : null), [hot, hotRead.data]);
   const file = useRef<HTMLInputElement>(null);
   const grid = useRef<HTMLDivElement>(null);
   const room = symbolRoom((hotList ?? list?.rows ?? []).flatMap((row) => (isSection(row) ? [] : [label(row)])));
@@ -625,13 +694,9 @@ export default function Watchlist({
   useEffect(() => {
     if (deskId && list) use(deskId, list.name);
   }, [deskId, list?.name]);
-  const names = useProductEach<DetailsRow | null>(
-    list && (compact || list.show === "name")
-      ? list.rows
-          .filter((row): row is WatchRow => !isSection(row))
-          .map((row) => ({ product: "details", query: symbolsWord(row.symbol) }))
-      : [],
-  );
+  const asked = list && (compact || list.show === "name") ? list.rows.filter((row): row is WatchRow => !isSection(row)) : [];
+  const details = useRowsEach(asked.map((row) => ({ product: "details", query: symbolsWord(row.symbol) })));
+  const names = new Map(asked.map((row, i) => [row.symbol, detailsOf(details[i]?.data)?.name ?? null]));
 
   const order = useMemo(
     () => (hot ? arranged(hotList ?? [], sort, list?.columns) : list ? arranged(list.rows, sort, list.columns) : []),
@@ -685,13 +750,13 @@ export default function Watchlist({
     setEdge(null);
     pickOne(deskId, chart, symbol, shown);
     if (!chart || symbol === shown) return;
-    void send(setSymbol(chart, symbol)).then((answer) => answer.status === 200 && arrived(deskId, chart, symbol));
+    void send(setSymbol(chart, symbol), { worded: true }).then((answer) => (answer.status === 200 ? arrived(deskId, chart, symbol) : setSaid(refusal(answer))));
   };
-  const edit = (name: string, body: object) => verb(`${node}/${name}`, body);
   /** An answer's refusal line, null on a 200. */
   const refusal = (answer: { status: number; body: unknown }) => (answer.status === 200 ? null : refusalLine(answer.status, answer.body));
-  /** Posts `watchlist/<name>`; a refusal comes back as its line. */
-  const act = async (name: string, body: object) => refusal(await edit(name, body));
+  /** Posts `watchlist/<name>`, an act that shows once the kernel answers; a refusal comes back as its line. */
+  const post = async (name: "create" | "copy" | "delete", body: object) => refusal(await send({ path: `${node}/${name}`, body }, { worded: true }));
+  const picking = (name: string) => pickList(node, name).then(refusal);
   const say = (refused: Promise<string | null>) => void refused.then(setSaid);
   const starred = allFavorites[deskId] ?? [];
   const favorites = starred.filter((name) => list.lists.some((one) => one.name === name));
@@ -720,31 +785,26 @@ export default function Watchlist({
   /** The active Desk list's symbols, a hotlist shown over it or not. */
   const inList = new Set(list.rows.flatMap((row) => (isSection(row) ? [] : [row.symbol])));
   const flagAll = (targets: string[], flag: Flag | null) =>
-    targets.forEach((symbol) => void flagRow(node, symbol, flag));
+    say(Promise.all(targets.map((symbol) => flagRow(node, symbol, flag).then(refusal))).then((all) => all.find(Boolean) ?? null));
   const toggleFlag = (targets: string[]) =>
     flagAll(targets, toggled(targets.map(flagOf), lastFlag));
   /** Adds `targets` to the list `name`, the active one staying; each refusal (a symbol already there) is said. */
   const addTo = async (name: string, targets: string[]) => {
     const refused: string[] = [];
     for (const symbol of targets) {
-      const why = await act("add", { symbol, list: name });
+      const why = refusal(await addRow(node, symbol, { list: name }));
       if (why) refused.push(`${textOf(symbol)}: ${why}`);
     }
     setSaid(refused.join("; ") || null);
   };
-  const set = (patch: Partial<Pick<WatchNode, "columns" | "logo" | "show">>) =>
-    void edit("set", patch);
-  const toggle = (col: Column) =>
-    set({
-      columns: list.columns.includes(col)
-        ? list.columns.filter((one) => one !== col)
-        : [...list.columns, col],
-    });
+  const set = (patch: Parameters<typeof setDisplay>[1]) => say(setDisplay(node, patch).then(refusal));
+  const show = (columns: WatchColumn[]) => say(setColumns(node, columns).then(refusal));
+  const toggle = (col: Column) => show(list.columns.includes(col) ? list.columns.filter((one) => one !== col) : [...list.columns, col]);
   const addedColumns = list.columns.filter((one): one is Added => !isFigure(one));
   /** Posts the served columns less `column`; a sort on it ends. */
   const unadd = (column: Added) => {
     if (sort?.col === columnId(column)) setSort(null);
-    say(act("set", { columns: list.columns.filter((one) => one !== column) }));
+    show(list.columns.filter((one) => one !== column));
   };
   const compare = (targets: string[]) => {
     if (!chart) return;
@@ -767,14 +827,14 @@ export default function Watchlist({
     if (name && naming)
       say(
         naming.kind === "section"
-          ? act("add", { symbol: `###${name}`, at: naming.at ?? 0 })
+          ? addRow(node, `###${name}`, { at: naming.at ?? 0 }).then(refusal)
           : naming.kind === "hotcopy"
             ? copyHot(name)
             : naming.kind === "create"
-              ? act("create", { name }).then((refused) => (refused || leaveHot(), refused))
+              ? post("create", { name }).then((refused) => (refused || leaveHot(), refused))
               : naming.kind === "rename"
                 ? renamed(naming.list, name)
-                : act(naming.kind, { name, list: naming.list }),
+                : post(naming.kind, { name, list: naming.list }),
       );
     setNaming(null);
   };
@@ -788,12 +848,12 @@ export default function Watchlist({
   /** Make a copy… of a hotlist: a Desk list of its rows in their rank (`create` makes it active, then an `add` each). */
   const copyHot = async (name: string) => {
     const rows = hotList ?? [];
-    const refused = await act("create", { name });
+    const refused = await post("create", { name });
     if (refused) return refused;
     leaveHot();
     const skipped: string[] = [];
     for (const row of rows) {
-      const why = await act("add", { symbol: row.symbol, list: name });
+      const why = refusal(await addRow(node, row.symbol, { list: name }));
       if (why) skipped.push(`${textOf(row.symbol)}: ${why}`);
     }
     return skipped.join("; ") || null;
@@ -807,11 +867,11 @@ export default function Watchlist({
     const skipped = [...read.skipped];
     let landed = 0;
     try {
-      const refused = await act("create", { name });
+      const refused = await post("create", { name });
       if (refused) return setSaid(`${name}: ${refused}`);
       leaveHot();
       for (const symbol of read.items) {
-        const why = await act("add", { symbol, list: name });
+        const why = refusal(await addRow(node, symbol, { list: name }));
         if (why) skipped.push(`${textOf(symbol)}: ${why}`);
         else landed += 1;
       }
@@ -847,7 +907,7 @@ export default function Watchlist({
   };
   // A figure's sort reads the days here; a row is still handed its plain row and reads its own.
   const plainOf = list === plain ? null : new Map(plain!.rows.map((row) => [row.symbol, row]));
-  const nameOf = (row: WatchRow) => names[symbols.findIndex((one) => one.symbol === row.symbol)]?.data?.name ?? null;
+  const nameOf = (row: WatchRow) => names.get(row.symbol) ?? null;
 
   // The Watchlist keys (its shortcuts dialog): ↓/Space and ↑/⇧Space step, ⇧↓/⇧↑ widen, ⌘A all, Esc none,
   // ⌥↵ flag, ⇧W the Watchlists dialog.
@@ -1062,17 +1122,15 @@ export default function Watchlist({
     ));
   };
 
-  const hotSaid = !hot
+  const hotWhy = !hot || !hotRead.error
     ? null
-    : hotRead.error
-      ? hotRead.error instanceof Refused
-        ? (hotRead.error.body as { error?: unknown } | null)?.error === "not_served"
-          ? unservedLine(link)
-          : refusalLine(hotRead.error.status, hotRead.error.body)
-        : hotRead.error.message
-      : hotRead.data !== undefined && !hotList
-        ? "The provider listed no symbols"
-        : null;
+    : hotRead.error instanceof Refused
+      ? (hotRead.error.body as { error?: unknown } | null)?.error === "not_served"
+        ? unservedLine(link)
+        : refusalLine(hotRead.error.status, hotRead.error.body)
+      : hotRead.error.message;
+  const hotSaid = !hot || hotList ? null : (hotWhy ?? (hotRead.data === undefined ? null : "The provider listed no symbols"));
+  const hotStale = hotList && hotWhy ? `Not refreshed since ${asOfIn(zone)(hotRead.dataUpdatedAt / 1000)}. ${hotWhy}` : null;
   const title = hot ? `${hot.pill}, ${hot.list}` : list.name;
   const head = (
     <div className="wl-head" data-eid="watchlist.head">
@@ -1202,7 +1260,7 @@ export default function Watchlist({
                           setHot(null);
                           setSort(null);
                         }
-                        if (name !== list.name) say(act("pick", { name }));
+                        if (name !== list.name) say(picking(name));
                       }}
                     >
                       <span className="lb wl-ml">{name}</span>
@@ -1374,7 +1432,7 @@ export default function Watchlist({
           data-tip={name}
           onClick={() => {
             if (hot) leaveHot();
-            if (name !== list.name) say(act("pick", { name }));
+            if (name !== list.name) say(picking(name));
           }}
         >
           <i>{[...name][0]!.toUpperCase()}</i>
@@ -1392,11 +1450,14 @@ export default function Watchlist({
         item={null}
         open={adding ? { key: "", n: 1 } : null}
         onClose={() => setAdding(false)}
-        onPick={(item) => edit("add", { symbol: item })}
+        onPick={(item) => addRow(node, item)}
         add={symbols.map((row) => row.symbol)}
         onRemove={remove}
         onGo={pick}
       />
+      <Said as="p" className="wl-said" data-eid="watchlist.hot.stale">
+        {hotStale}
+      </Said>
       <div
         className="wl-grid"
         role="grid"
@@ -1417,7 +1478,16 @@ export default function Watchlist({
               </div>
             </div>
           )}
-          {!hot && rows.length === 0 && (
+          {!hot && list.loading && (
+            <div role="row">
+              <div role="gridcell">
+                <p className="pending-line" role="status" data-eid="watchlist.loading">
+                  Loading {list.name}
+                </p>
+              </div>
+            </div>
+          )}
+          {!hot && rows.length === 0 && !list.loading && (
             <div className="wl-empty" role="row" data-eid="watchlist.empty">
               <div role="gridcell">
                 <p>Add a symbol to follow it.</p>
@@ -1470,6 +1540,7 @@ export default function Watchlist({
           )}
         </div>
       </div>
+      <Foot product={hot ? "screener" : "quotes"} by={hot ? [hotList && hotRead.data?.provider] : list.rows.map((row) => (isSection(row) ? null : row.source))} />
       <Menu.Root
         open={menu !== null}
         onOpenChange={(open) => !open && setMenu(null)}
@@ -1520,7 +1591,7 @@ export default function Watchlist({
         <Advanced
           list={list}
           chart={chart}
-          onPick={(name) => say(act("pick", { name }))}
+          onPick={(name) => say(picking(name))}
           onDownload={save}
           onClose={() => setAdvanced(false)}
         />
@@ -1533,7 +1604,7 @@ export default function Watchlist({
           onFavorite={favor}
           onPick={async (name) => {
             setHot(null);
-            return name === list.name ? null : act("pick", { name });
+            return name === list.name ? null : picking(name);
           }}
           onHot={(next) => {
             setHot(next);
@@ -1548,7 +1619,7 @@ export default function Watchlist({
             setNaming({ kind: "copy", list: name });
           }}
           onRemove={(name) =>
-            act("delete", { name }).then((refused) => {
+            post("delete", { name }).then((refused) => {
               if (!refused) keepFavorites((names) => unstarred(names, name));
               return refused;
             })
@@ -1556,6 +1627,18 @@ export default function Watchlist({
           onClose={() => setOpening(false)}
         />
       )}
+    </div>
+  );
+}
+
+/** Under the list, each provider `by` names; its names whole in a tip where the pane cuts them. */
+function Foot({ product, by }: { product: string; by: (string | null | undefined)[] }) {
+  useProviders();
+  const names = [...new Set(by.flatMap((one) => (one ? [providerName(one)] : [])))];
+  if (names.length === 0) return null;
+  return (
+    <div className="wl-foot" data-eid="watchlist.foot" data-tip={names.join(", ")} data-tip-cut>
+      <SourceMark eid="watchlist.source" product={product} by={by} />
     </div>
   );
 }
@@ -1714,6 +1797,7 @@ const SymbolRow = memo(function SymbolRow({
   columns: Drawn[];
   acts: RowActs;
 }) {
+  useProviders();
   const day = useDayQuote(live && QUOTED.has(plain.class) ? plain.symbol : null);
   const row = useMemo(() => (live ? withDay(plain, day) : plain), [plain, live, day]);
   const chip =
@@ -1722,7 +1806,7 @@ const SymbolRow = memo(function SymbolRow({
     ) : row.delayed ? (
       <DelayedChip eid="watchlist.delayed" delay={row.delay} short />
     ) : (
-      row.source && <i className="wl-live" data-tip={`Live from ${row.source}`} role="img" aria-label={`Live from ${row.source}`} />
+      row.source && <i className="wl-live" data-tip={`Live from ${providerName(row.source)}`} role="img" aria-label={`Live from ${providerName(row.source)}`} />
     );
   if (compact) {
     const last = figure("last").cell(row);

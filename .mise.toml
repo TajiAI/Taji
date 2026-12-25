@@ -3,7 +3,7 @@
 # Override locally via `mise.local.toml` (gitignored).
 
 [tools]
-bun = "1.4.5"
-node = "26.13.1"    # LTS
+bun = "1.5.0"
+node = "26.15.1"    # LTS
 go = "1.27.5"       # The Tailscale sidecar; matches plugins/tailscale/sidecar/go.mod
-pnpm = "12.23.0"
+pnpm = "12.30.1"

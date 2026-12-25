@@ -97,7 +97,7 @@ The pin's answer names the view node it changed. The chip atop the chart in the 
 ```json file="examples/python-csv-source/pin.json"
 {
   "node": "desk/01a241ad-34c0-75ea-b767-427c00000002/chart/1/view",
-  "seq": 1796398200000023
+  "seq": 1796398200000029
 }
 ```
 

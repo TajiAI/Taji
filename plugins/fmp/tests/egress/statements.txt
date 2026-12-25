@@ -1,0 +1,45 @@
+http GET /stable/income-statement?symbol=BRK-B&period=annual&limit=30
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/income-statement?symbol=BRK-B&period=quarter&limit=120
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/balance-sheet-statement?symbol=BRK-B&period=annual&limit=30
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/balance-sheet-statement?symbol=BRK-B&period=quarter&limit=120
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/cash-flow-statement?symbol=BRK-B&period=annual&limit=30
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/cash-flow-statement?symbol=BRK-B&period=quarter&limit=120
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/shares-float?symbol=BRK-B
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/price-target-consensus?symbol=BRK-B
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/grades-consensus?symbol=BRK-B
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+

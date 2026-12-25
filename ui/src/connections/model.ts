@@ -4,7 +4,7 @@
 // never `no`.
 import { formOf, type LinkForm } from "../link/forms";
 import { named, type Form } from "@taji/kit/link/forms";
-import type { Feature } from "@taji/kit/connections/readiness";
+import { productWord, type Feature } from "@taji/kit/connections/readiness";
 import type { AccountRow, LinkNode } from "@taji/plugin";
 import type { components } from "@taji/wire";
 
@@ -22,18 +22,6 @@ export type PanelsNode = Schemas["Panels"];
 
 /** `after` on a row is the one ranking every product shares; else each product carries its own. */
 export type PanelRow = { panel: string; title: string; products: { word: string; after: string | null }[]; scope: string; after: string | null };
-
-const PRODUCT_WORDS: Record<string, string> = {
-  bars: "bars", quotes: "quotes", trades: "trades", depth: "order book", chains: "chains",
-  corporate_actions: "dividends and splits", earnings: "earnings", news: "news", fundamentals: "statements",
-  search: "search", details: "profile and stats", screener: "screener", economic: "economic releases",
-  option_flow: "option flow", imbalance: "auction imbalances", statistics: "daily statistics", status: "trading status", instrument: "contract specs",
-  filings: "filings", filing_sections: "filing sections", insider_trades: "insider trades", holdings: "institutional holdings",
-  ownership_stakes: "ownership stakes", executive_comp: "executive pay", political_trades: "politicians' trades", ipos: "IPOs",
-  constituents: "index members", index_daily: "index history",
-};
-/** A product in the user's words; one with none of its own (a plugin's) by its name, spaced. */
-const productWord = (product: string): string => PRODUCT_WORDS[product] ?? product.replaceAll("_", " ");
 
 /** `provider`'s About line off `data/panels`; empty when the node does not list it. */
 export const aboutOf = (panels: PanelsNode, provider: string): string => panels.providers.find((row) => row.provider === provider)?.about ?? "";

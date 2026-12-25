@@ -26,6 +26,7 @@ The project's own, binary:
 - `plugins/imessage/ui/mark.svg`: a generic speech bubble drawn for Taji; the service is named in words only.
 - `plugins/fred/ui/mark.svg`: a generic line chart drawn for Taji; the service is named in words only.
 - `plugins/edgar/ui/mark.svg`: a generic document drawn for Taji; the service is named in words only.
+- `plugins/fmp/ui/mark.svg`: a generic bar chart drawn for Taji; the service is named in words only.
 - `plugins/gemini/ui/mark.svg`: a generic sound wave drawn for Taji; the service is named in words only.
 - `plugins/taji-gex/ui/mark.svg`, `plugins/taji-orderflow/ui/mark.svg`, `plugins/taji-darkpool/ui/mark.svg`, `plugins/taji-sectors/ui/mark.svg`: drawn for Taji.
 

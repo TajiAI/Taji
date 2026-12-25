@@ -1,76 +1,190 @@
-/* The Plugins sheet (Apps.tsx): Taji glass inset 48px over a dimmed frame, at most 1040px wide and centred, equal cards
-   in Connections' material in a grid in its scrolling body, or one card's detail in the grid's place, a screenshot of it
-   pressed to full size over it. */
+/* The Plugins sheet (Apps.tsx, apps/): Taji glass inset 48px over a dimmed frame, at most 1040px wide and centred: its head,
+   which stays, over a scrolling body of tiles and Connections' rows, or one tool's detail, a screenshot of it pressed to full
+   size over all. */
 .pl-scrim{position:fixed;inset:0;z-index:40;background:var(--scrim)}
-.apps.float{position:fixed;inset:var(--sp-48);z-index:41;display:flex;flex-direction:column;max-width:1040px;margin-inline:auto;box-shadow:var(--menu-shadow)}
-.pl-top{flex:none;display:flex;align-items:flex-start;justify-content:space-between;gap:var(--sp-12);padding:var(--sp-16) var(--sp-24);border-bottom:1px solid var(--hair-glass)}
+.apps.float{position:fixed;inset:var(--sp-48);z-index:41;display:flex;flex-direction:column;max-width:1040px;margin-inline:auto;outline:none;box-shadow:var(--menu-shadow)}
+.pl-tabs{flex:1;display:flex;flex-direction:column;min-height:0}
+.pl-top{flex:none;display:flex;align-items:center;gap:var(--sp-24);padding:var(--sp-16) var(--sp-24) var(--sp-12)}
 .pl-title{margin:0;font-size:var(--fs-dialog);font-weight:600;color:var(--ink)}
-.pl-sub{margin:var(--sp-4) 0 0;font-size:var(--fs-ui);color:var(--ink-2)}
-.pl-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:0 var(--sp-24) var(--sp-24)}
+/* Discover and Yours, a pill over the categories' underline: the bar fills behind the picked word */
+.pl-top .seg{height:32px;gap:0;padding:2px;border-radius:var(--r-pill);background:var(--well);box-shadow:var(--rim-well)}
+.pl-top .seg-btn{z-index:1;padding:0 var(--sp-12)}
+.pl-top .seg-bar{top:2px;bottom:2px;height:auto;border-radius:var(--r-pill);background:var(--search-pill)}
+.pl-find{display:flex;flex:0 1 400px;align-items:center;gap:var(--sp-8);min-width:0;height:36px;margin-left:auto;padding:0 var(--sp-12);border-radius:var(--r-control);background:var(--well);box-shadow:var(--rim-well);color:var(--ink-2)}
+.pl-find:hover{background:var(--well-hover);box-shadow:var(--rim-well-hover)}
+.pl-find:focus-within{background:var(--well-hover);box-shadow:var(--rim-focus)}
+.pl-find svg{flex:none}
+.pl-find input{flex:1;min-width:0;height:100%;padding:0;border:0;background:none;color:var(--ink);font:inherit;font-size:var(--fs-ui);outline:none}
+.pl-find input::placeholder{color:var(--ink-2)}
+/* the categories, or a detail's Back: one row's height, so the body never moves under it */
+.pl-sub{flex:none;display:flex;align-items:flex-end;height:36px;padding:0 var(--sp-24);border-bottom:1px solid var(--hair-glass)}
+.pl-cats .seg{box-shadow:none}
+.pl-cats .seg-btn:first-child{margin-left:calc(-1 * var(--sp-4))}
+.pl-back{display:inline-flex;align-items:center;gap:var(--sp-4);height:28px;margin:0 0 var(--sp-4) calc(-1 * var(--sp-4));padding:0 var(--sp-8) 0 var(--sp-2);border:0;border-radius:var(--r-control);background:none;color:var(--ink-2);font:inherit;font-size:var(--fs-ui);cursor:pointer}
+.pl-back:hover{color:var(--ink)}
+.pl-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:0 var(--sp-24) var(--sp-24);outline:none}
 .pl-sec{margin-top:var(--sp-24)}
-.pl-sec-head{display:flex;align-items:baseline;gap:var(--sp-8);margin-bottom:var(--sp-8)}
-.pl-sec-name{margin:0;font-size:var(--fs-ui);font-weight:500;color:var(--ink)}
-.pl-sec-say,.pl-line,.pl-say{font-size:var(--fs-ui);color:var(--ink-2)}
-.pl-foot{margin:var(--sp-24) 0 0;font-size:var(--fs-ui);color:var(--ink-2)}
-.pl-grid,.pl-hosts{list-style:none;margin:0;padding:0}
-.pl-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:var(--sp-16)}
-.pl-card{position:relative;display:flex;flex-direction:column;gap:var(--sp-8);min-width:0;padding:20px;border:1px solid var(--line);border-radius:var(--r-page-card);background:var(--surface-card)}
-.pl-head{display:grid;grid-template-columns:40px minmax(0,1fr) auto;align-items:center;gap:var(--sp-12);min-width:0}
-.pl-mark{display:flex;align-items:center;justify-content:center;width:40px;height:40px;border-radius:var(--r-control);background:var(--surface-2);box-shadow:var(--rim-well);color:var(--ink-2)}
-.pl-mark img{max-width:22px;max-height:22px;object-fit:contain}
-.pl-who{min-width:0}
-.pl-name{display:flex;align-items:center;gap:var(--sp-8);min-width:0;margin:0;font-size:var(--fs-ui);font-weight:500;color:var(--ink)}
-.pl-name-text,.pl-by,.pl-adds{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.pl-by,.pl-adds{font-size:var(--fs-body);color:var(--ink-2)}
-/* On wears `.st.yours` (base.css), its dot kept in forced colours; Off is its word alone */
-.pl-state{color:var(--ink-2)}
-.pl-head .pl-state{font-size:var(--fs-body)}
-.pl-say{display:-webkit-box;margin:0;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2}
-.pl-adds{padding-top:var(--sp-8);border-top:1px solid var(--hair-glass)}
-/* the hosts a written plugin's seated version reaches, as the kernel lists them, one per line in the code face */
-.pl-host{overflow-wrap:anywhere;font-family:var(--mono);font-size:var(--fs-table-3);color:var(--ink-2)}
-.pl-acts{display:flex;flex-wrap:wrap;gap:var(--sp-8);margin-top:auto;padding-top:var(--sp-4)}
-/* a card's name opens its detail, its hit area stretched over the card; the acts and the adds line's tip stay above it */
-.pl-open{appearance:none;margin:0;padding:0;border:0;background:none;font:inherit;color:inherit;text-align:left;cursor:pointer}
-.pl-open::after{content:"";position:absolute;inset:0;border-radius:inherit}
-.pl-card .pl-acts,.pl-card .pl-adds{position:relative;z-index:1}
-/* the detail, in the grid's place: its head (Back, tile, name, state, acts), screenshots, sections, facts */
-.pl-detail{display:flex;flex-direction:column;gap:var(--sp-24);padding-top:var(--sp-24)}
-.pl-detail-head{display:grid;grid-template-columns:auto 40px minmax(0,1fr) auto auto;align-items:center;gap:var(--sp-12)}
-.pl-detail-head .pl-acts{margin:0;padding:0}
-.pl-detail-head .pl-state{font-size:var(--fs-body)}
-.pl-detail>.pl-line{margin:0}
-.pl-shots{display:flex;gap:var(--sp-16);margin:0;padding:0 0 var(--sp-8);list-style:none;overflow-x:auto;scroll-snap-type:x mandatory;overscroll-behavior-x:contain}
-.pl-shot{flex:none;width:min(560px,85%);scroll-snap-align:start}
-.pl-shot figure{margin:0}
-.pl-shot-open{display:block;width:100%;margin:0;padding:0;border:0;border-radius:var(--r-page-card);background:none;cursor:zoom-in}
+.pl-sec-head{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-12);min-height:24px;margin-bottom:var(--sp-12)}
+.pl-sec-name{margin:0;font-size:var(--fs-title);font-weight:600;color:var(--ink)}
+.pl-more{display:inline-flex;align-items:center;gap:var(--sp-2);min-height:24px;padding:0;border:0;background:none;color:var(--ink-2);font:inherit;font-size:var(--fs-ui);cursor:pointer}
+.pl-more:hover{color:var(--ink)}
+.pl-refused,.pl-none{margin:var(--sp-12) 0 0;font-size:var(--fs-ui);color:var(--ink-2)}
+.pl-body>:is(.pl-refused,.pl-none),.pl-tiles+:is(.pl-refused,.pl-none){margin-top:var(--sp-24)}
+.pl-cut{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pl-off{color:var(--ink-2)}
+
+/* a tool's tile: its screenshot, or its mark on the same ground, over its name and one line; the picture rests dimmed */
+.pl-tiles,.pl-trio,.pl-list,.pl-items{margin:0;padding:0;list-style:none}
+.pl-tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--sp-24) var(--sp-16)}
+.pl-tile{display:flex;flex-direction:column;gap:var(--sp-8);width:100%;min-width:0;padding:0;border:0;border-radius:var(--r-page-card);background:none;color:var(--ink);font:inherit;text-align:start;cursor:pointer}
+.pl-pic{display:grid;flex:none;place-items:center;width:100%;aspect-ratio:16/10;overflow:hidden;border:1px solid var(--line);border-radius:var(--r-page-card);background:var(--surface-2);color:var(--ink-2)}
+/* a screenshot of a whole window is drawn closer, off its bars, so its chart reads at a tile's size */
+.pl-pic>img[loading]{width:100%;height:100%;object-fit:cover;transform:scale(1.4);transform-origin:80% 45%;filter:brightness(.78) saturate(.85)}
+.pl-tile:is(:hover,:focus-visible) .pl-pic{border-color:var(--line-strong)}
+.pl-tile:is(:hover,:focus-visible) .pl-pic>img[loading]{filter:none}
+@media (prefers-reduced-motion:no-preference){.pl-pic,.pl-pic>img{transition:border-color var(--dur-1),filter var(--dur-1)}}
+.pl-tile-words{display:flex;flex-direction:column;gap:var(--sp-2);min-width:0}
+.pl-tile-name{display:flex;align-items:baseline;justify-content:space-between;gap:var(--sp-8);font-size:var(--fs-ui);font-weight:500}
+.pl-tile-name .pl-off{flex:none;font-size:var(--fs-body);font-weight:400}
+.pl-tile-line{font-size:var(--fs-body);color:var(--ink-2)}
+.pl-trio{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--sp-16)}
+.pl-tile[data-small]{flex-direction:row;align-items:center;gap:var(--sp-12)}
+.pl-tile[data-small] .pl-pic{width:104px;border-radius:var(--r-control)}
+.pl-tile[data-small] .pl-tile-words{flex:1}
+.pl-tile[data-small] .pl-tile-name{justify-content:flex-start}
+
+/* Connections' rows in two columns, each list's own box out of the way: a 40px mark, the words, the act. The hairline above
+   each row starts at its words, in the 1px between rows; the clip takes the first line's, and leaves a pressed lens its room. */
+.pl-rows{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px var(--sp-32);clip-path:inset(1px calc(-1 * var(--sp-16)) calc(-1 * var(--sp-16)))}
+.pl-rows .cx-rows{display:contents}
+.apps .cx-row{position:relative;display:grid;grid-template-columns:40px minmax(0,1fr) auto;align-items:center;gap:var(--sp-12);min-height:64px;padding-block:var(--sp-8)}
+.apps .cx-row::before{content:"";position:absolute;top:-1px;left:calc(40px + var(--sp-12));right:0;height:1px;background:var(--hair-glass)}
+.apps .cx-logo,.pl-mark{display:grid;place-items:center;width:40px;height:40px;border-radius:var(--r-control);background:var(--surface-2);box-shadow:var(--rim-well);color:var(--ink-2)}
+.apps .cx-logo img{width:22px;max-height:22px;object-fit:contain}
+.apps .cx-logo .app-mono{width:22px;height:22px}
+.apps .cx-what{display:flex;flex-direction:column;gap:var(--sp-2);min-width:0}
+.apps .cx-line{display:flex;align-items:center;gap:var(--sp-8);min-width:0}
+.apps .cx-name{flex:none;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fs-ui);font-weight:500;color:var(--ink)}
+.apps .cx-chips{position:relative;z-index:1;display:inline-flex;gap:var(--sp-4);min-width:0;overflow:clip;overflow-clip-margin:var(--sp-4);white-space:nowrap;pointer-events:none}
+.apps .cx-chips [data-tip]{pointer-events:auto}
+.apps .cx-chips>.acc-chip{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;line-height:19px}
+.apps .cx-sub{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fs-body);color:var(--ink-2)}
+.apps .cx-sub .mark.failed{align-items:flex-start;white-space:normal}
+.apps .cx-trail{display:inline-flex;align-items:center;justify-content:flex-end;gap:var(--sp-8);font-size:var(--fs-body)}
+/* the acts sit above the row's open, so a press on one is its own */
+.apps .cx-trail>*{position:relative;z-index:1}
+.apps .cx-chev{display:none}
+.apps .cx-open{position:absolute;inset:0 calc(-1 * var(--sp-8));padding:0;border:0;border-radius:var(--r-control);background:none;cursor:pointer}
+.apps .cx-open:hover{background:var(--search-lit)}
+.apps .cx-open:focus-visible{outline:1.5px solid var(--focus-ring);outline-offset:-1.5px}
+.apps .cx-off{color:var(--ink-2)}
+.apps .cx-refused{margin:0;font-size:var(--fs-ui);color:var(--ink-2)}
+.apps .linked{display:inline-flex;align-items:center;gap:var(--sp-6);font-size:var(--fs-body);color:var(--yours);white-space:nowrap}
+.apps .linked.connecting{color:var(--ink-2)}
+.apps .linked .dot{background:currentColor}
+.apps .mark{display:inline-flex;align-items:center;gap:var(--sp-6)}
+.apps .mark.failed svg{flex:none;color:var(--over)}
+.apps .glyph.ring{display:inline-block;width:8px;height:8px;border:1px solid var(--ink-3);border-radius:50%}
+.apps .rc-acts{display:inline-flex;align-items:center;gap:var(--sp-8)}
+.pl-run{display:inline-flex;align-items:center;gap:var(--sp-6)}
+:is(.pl-run,.pl-from)>*+*::before{content:"·";margin-right:var(--sp-6)}
+.pl-run .st{font-size:inherit;font-weight:inherit;line-height:inherit}
+/* the keyless sources on one quiet line */
+.pl-free{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-4) var(--sp-16);margin-top:var(--sp-12);font-size:var(--fs-body);color:var(--ink-2)}
+.pl-free-one{display:inline-flex;align-items:center;gap:var(--sp-6);min-height:28px;padding:0;border:0;background:none;color:var(--ink);font:inherit;cursor:pointer}
+.pl-free-one:hover{text-decoration:underline}
+.pl-free-one img{max-width:16px;max-height:16px;object-fit:contain}
+/* while the reads pend, the tiles' and rows' places */
+.pl-ghost-tile{aspect-ratio:16/10;margin-bottom:46px;border-radius:var(--r-page-card);background:var(--surface-2)}
+.pl-ghost-row{height:64px}
+.pl-ghost-row::before{content:"";display:block;width:40px;height:40px;margin-top:var(--sp-12);border-radius:var(--r-control);background:var(--surface-2)}
+/* the ask of the user's agent, a search's last row; alone, the page's one act */
+.pl-ask{grid-template-columns:minmax(0,1fr);margin-top:var(--sp-24)}
+.pl-ask:not([data-lone]){padding-top:var(--sp-12);border-top:1px solid var(--hair-glass)}
+.pl-ask .cx-row::before{content:none}
+.pl-ask[data-lone]{padding-inline:var(--sp-12);border-radius:var(--r-page-card);background:var(--search-lit)}
+.pl-key{padding:2px var(--sp-6);border-radius:var(--r-chip);background:var(--tag);color:var(--ink-2);font:var(--fs-dense) var(--sans)}
+
+/* a tool's detail: its picture beside its name, its acts and what it adds; its words under the picture */
+.pl-detail{display:grid;grid-template-columns:minmax(0,1.9fr) minmax(0,1fr);grid-template-areas:"shots side" "words side" "others others";grid-template-rows:auto 1fr;gap:var(--sp-24) var(--sp-32);padding-top:var(--sp-24)}
+.pl-detail[data-bare]{grid-template-columns:minmax(0,1fr) minmax(0,1.9fr);grid-template-areas:"side words" "others others";grid-template-rows:1fr}
+.pl-shots{grid-area:shots;display:flex;flex-direction:column;gap:var(--sp-8);min-width:0}
+.pl-shot{display:block;width:100%;padding:0;border:0;border-radius:var(--r-page-card);background:none;cursor:zoom-in}
 .pl-shot img{display:block;width:100%;aspect-ratio:16/10;object-fit:cover;border:1px solid var(--line);border-radius:var(--r-page-card);background:var(--surface-2)}
 .pl-shot img[hidden]{display:none}
-.pl-shot figcaption{margin-top:var(--sp-8);font-size:var(--fs-ui);color:var(--ink-2)}
+.pl-shot[data-small]{flex:none;width:132px}
+.pl-shot[data-small] img{border-radius:var(--r-control)}
+.pl-strip{display:flex;gap:var(--sp-12);overflow-x:auto;overscroll-behavior-x:contain}
+.pl-cap{margin:0;font-size:var(--fs-body);color:var(--ink-2)}
+.pl-side{grid-area:side;display:flex;flex-direction:column;gap:var(--sp-8);min-width:0}
+.pl-mark{width:56px;height:56px;border-radius:var(--r-page-card)}
+.pl-name{display:flex;align-items:center;gap:var(--sp-8);margin:var(--sp-8) 0 0;font-size:var(--fs-dialog);font-weight:600;color:var(--ink);overflow-wrap:anywhere}
+.pl-line,.pl-from{margin:0;font-size:var(--fs-ui);color:var(--ink-2)}
+.pl-from{display:flex;flex-wrap:wrap;gap:var(--sp-2) var(--sp-6);font-size:var(--fs-body)}
+.pl-acts{display:flex;flex-wrap:wrap;gap:var(--sp-8);margin-top:var(--sp-4)}
+.pl-acts:empty{display:none}
+.pl-adds{margin-top:var(--sp-8);padding-top:var(--sp-16);border-top:1px solid var(--hair-glass)}
+.pl-adds-name,.pl-words-name{margin:0 0 var(--sp-4);font-size:var(--fs-body);font-weight:500;color:var(--ink-2)}
+.pl-added{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-12);min-height:40px;padding-block:var(--sp-4);font-size:var(--fs-ui);color:var(--ink)}
+.pl-added-words{display:flex;flex-direction:column;min-width:0}
+.pl-added-say{font-size:var(--fs-body);color:var(--ink-2)}
+.pl-added-act{display:inline-flex;flex:none;gap:var(--sp-8)}
+.pl-words{grid-area:words;display:flex;flex-direction:column;gap:var(--sp-24);min-width:0}
+.pl-words-name{margin-bottom:var(--sp-8);color:var(--ink)}
+.pl-para{max-width:72ch;margin:0 0 var(--sp-8);font-size:var(--fs-ui);color:var(--ink-2)}
+.pl-items{display:flex;flex-direction:column;gap:var(--sp-8)}
+.pl-item{display:flex;flex-direction:column;gap:var(--sp-2);font-size:var(--fs-ui);color:var(--ink-2);overflow-wrap:anywhere;white-space:pre-line}
+.pl-facts{display:flex;flex-wrap:wrap;gap:var(--sp-8) var(--sp-24);margin:0;padding-top:var(--sp-16);border-top:1px solid var(--hair-glass);font-size:var(--fs-body)}
+.pl-fact{display:flex;gap:var(--sp-6)}
+.pl-fact dt{color:var(--ink-2)}
+.pl-fact dd{margin:0;color:var(--ink);overflow-wrap:anywhere}
+.pl-others{grid-area:others;display:flex;flex-direction:column;gap:var(--sp-12);padding-top:var(--sp-16);border-top:1px solid var(--hair-glass)}
+
 /* a screenshot full size over the sheet: its natural size inside the window less 48px a side, its caption and Close under it */
 .pl-view-scrim{position:fixed;inset:0;z-index:42;background:var(--scrim)}
 .pl-view.float{position:fixed;inset:var(--sp-48);z-index:43;display:flex;flex-direction:column;gap:var(--sp-12);width:fit-content;height:fit-content;margin:auto;padding:var(--sp-16);box-shadow:var(--menu-shadow)}
 .pl-view-img{display:block;max-width:calc(100vw - 2 * var(--sp-48) - 2 * var(--sp-16));max-height:calc(100dvh - 2 * var(--sp-48) - 2 * var(--sp-16) - 44px);border-radius:var(--r-page-card)}
 .pl-view-foot{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-12)}
 .pl-view-cap{margin:0;font-size:var(--fs-ui);font-weight:400;color:var(--ink-2)}
-.pl-part-name{margin:0 0 var(--sp-8);font-size:var(--fs-ui);font-weight:500;color:var(--ink)}
-.pl-para{max-width:72ch;margin:0 0 var(--sp-8);font-size:var(--fs-ui);color:var(--ink)}
-.pl-items{display:flex;flex-direction:column;gap:var(--sp-8);margin:0;padding:0;list-style:none}
-.pl-item{display:flex;flex-direction:column;gap:var(--sp-2);font-size:var(--fs-ui)}
-.pl-item-head{color:var(--ink)}
-.pl-item-say{color:var(--ink-2)}
-.pl-facts{display:flex;flex-wrap:wrap;gap:var(--sp-8) var(--sp-24);margin:0;padding-top:var(--sp-16);border-top:1px solid var(--hair-glass);font-size:var(--fs-body)}
-.pl-fact{display:flex;gap:var(--sp-6)}
-.pl-fact dt{color:var(--ink-2)}
-.pl-fact dd{margin:0;color:var(--ink);overflow-wrap:anywhere}
-/* on the phone (compact.ts's queries) each act a 44px target */
+
+/* a narrow window: three tiles to a row, the rows and the detail in one column, its picture first */
+@media (max-width:899.98px){
+  .pl-tiles{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .pl-rows{grid-template-columns:minmax(0,1fr)}
+  .pl-detail{grid-template-columns:minmax(0,1fr);grid-template-areas:"shots" "side" "words" "others";grid-template-rows:none}
+  .pl-detail[data-bare]{grid-template-columns:minmax(0,1fr);grid-template-areas:"side" "words" "others";grid-template-rows:none}
+}
+/* the phone (compact.ts's queries): the whole screen, the search on a row of its own, two tiles to a row, the categories
+   scrolling sideways, each act a 44px target */
 @media (max-width:699.98px) and (pointer:coarse),(pointer:coarse) and (max-height:499.98px){
-  .pl-acts .glass-ui-button,.pl-detail-head>.glass-ui-button{min-height:44px;min-width:44px}
+  .apps.float{inset:max(var(--sp-8),env(safe-area-inset-top)) 0 0;max-width:none;padding-bottom:env(safe-area-inset-bottom)}
+  .pl-top{flex-wrap:wrap;gap:var(--sp-8) var(--sp-16);padding:var(--sp-8) var(--sp-16)}
+  .pl-top>.glass-ui-button{order:1;margin-left:auto}
+  .pl-find{order:2;flex:1 0 100%;height:44px;margin:0}
+  .pl-top .seg,.pl-cats .seg{height:48px}
+  .apps .seg{gap:var(--sp-8)}
+  .apps .seg-btn{min-width:44px;min-height:44px}
+  .pl-sub{height:48px;padding-inline:var(--sp-16)}
+  .pl-cats{overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none}
+  .pl-back{height:44px;margin-bottom:0}
+  .pl-body{padding-inline:var(--sp-16)}
+  .pl-tiles{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp-16) var(--sp-12)}
+  .pl-tile-line{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal}
+  .pl-trio{grid-template-columns:minmax(0,1fr)}
+  .pl-more,.pl-free-one{min-width:44px;min-height:44px}
+  /* 8px clear of the tiles, its words level with the head's */
+  .pl-more{justify-content:flex-end;margin-block:calc(-1 * var(--sp-16)) calc(-1 * var(--sp-4));padding-top:var(--sp-12)}
+  .pl-free{row-gap:var(--sp-8)}
+  /* a row's press 8px from the next row's, and beside its act rather than under it */
+  .apps .cx-open{inset-block:var(--sp-4)}
+  .apps .cx-row:has(.cx-trail button) .cx-open{grid-column:1/3;right:0}
+  .pl-added{min-height:52px}
+  :is(.apps,.pl-view) .glass-ui-button[data-size] .glass-ui-button__label{min-width:44px;height:44px}
 }
-/* a narrow detail's acts take their own row under its head */
-@media (max-width:699.98px){
-  .pl-detail-head{grid-template-columns:auto 40px minmax(0,1fr) auto}
-  .pl-detail-head .pl-acts{grid-column:1/-1}
+/* forced colours drop the shadows that edge a mark and the field: a CanvasText edge instead */
+@media (forced-colors:active){
+  .pl-mark,.cx-logo{outline:1px solid CanvasText;outline-offset:-1px}
+  :is(.pl-top .seg,.pl-find){border:1px solid CanvasText}
+  .pl-find:focus-within{outline:2px solid Highlight}
+  .pl-top .seg-btn[aria-selected="true"]{color:HighlightText}
 }
-/* forced colours drop the tile's rim: a CanvasText edge instead */
-@media (forced-colors:active){.pl-mark{outline:1px solid CanvasText;outline-offset:-1px}}

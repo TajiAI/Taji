@@ -16,7 +16,7 @@ Every product is `read {route: "get/<product>", query}`; `describe {under: "get"
 - `get/bars` for candles and anything compared with history (`timeframe` `1m` to `M`). A running session's bars are answered but never stored; `knowable` is the instant each bar may be read. A `spread:` item is one item of `symbols`, its legs' net.
 - A chart's bars on `/ws/market` come with `status` frames; `status.gaps` (`[[from_utc, to_utc]]`, absent when none) names the spans inside its history no source vouches for, each asked to fill once per stream span and once its provider holds it. An untraded minute inside a vouched span has no bar and is no gap.
 - An unpinned `get/bars` is composed from every linked provider that serves its class: `meta.segments` and a chart's `status.segments` name each provider's span `{provider, from_utc, to_utc}`; a `provider` pin answers one provider's bars with none. Where two providers' bars cannot be joined the read is 409 `seam` `{providers, at, reason}`: ask again from `at`, or pin one `provider`.
-- `get/quotes` for the state now: the last quote and trade of each symbol as a row `{symbol, provider, ts, ts_init, bid, ask, last, bid_size, ask_size, book_ts, last_ts, last_exchange, last_conditions, delayed, delay_s, halted, session, prev_close, change, change_pct, session_close, session_change, session_change_pct, market_session, next_session, next_at}` (`book_ts` `null` where the vendor dates no book, its age unknown; `last_exchange` and `last_conditions` (a list, empty where none) the last trade's; `halted` and `session` the vendor's own word, `null` where it says none; `delay_s` how many seconds late a `delayed` row runs, `null` where its provider states none; the day figures the kernel's, never computed by you), a figure the vendor lacks `null`. A `from` read answers a row per quote tick on the same columns, a `hold` read a row per frame, its symbol's newest quote beside its newest trade. Today's session and the previous close are bars: the previous close is the close of the bar before the forming `D` bar (`get/bars`). A `spread:` item answers a row per leg: the leg set's net (`net_bid`, `net_ask`, `net_mid`, `net_ts`) and `provider` and `feed` on each, beside the leg (`instrument`, `side`, `ratio`) and its chain row.
+- `get/quotes` for the state now: the last quote and trade of each symbol as a row `{symbol, provider, ts, ts_init, bid, ask, last, bid_size, ask_size, book_ts, last_ts, last_exchange, last_conditions, delayed, delay_s, halted, session, prev_close, change, change_pct, session_close, session_change, session_change_pct, market_session, next_session, next_at, computed}` (`book_ts` `null` where the vendor dates no book, its age unknown; `last_exchange` and `last_conditions` (a list, empty where none) the last trade's; `halted` and `session` the vendor's own word, `null` where it says none; `delay_s` how many seconds late a `delayed` row runs, `null` where its provider states none; the day figures the provider's own where it states them (a previous close with no change beside it, until its session closes), else Taji's, each column Taji worked out named in `computed`, never computed by you), a figure the vendor lacks `null`. A `from` read answers a row per quote tick on the same columns, a `hold` read a row per frame, its symbol's newest quote beside its newest trade. Today's session and the previous close are bars: the previous close is the close of the bar before the forming `D` bar (`get/bars`). A `spread:` item answers a row per leg: the leg set's net (`net_bid`, `net_ask`, `net_mid`, `net_ts`) and `provider` and `feed` on each, beside the leg (`instrument`, `side`, `ratio`) and its chain row.
 
 ## Every product
 
@@ -32,7 +32,7 @@ Each example is its route and query as one URL. `read {route: "read/catalog", qu
 | corporate_actions | splits, dividends and the like | `get/corporate_actions?symbols=equity:AAPL&from=2026-01-01` |
 | news | news stories, by symbol or the market's | `get/news?symbols=equity:AAPL&from=2026-12-01` |
 | screener | a class's movers, lists and scans | `get/screener?class=equity&scan=gainers&limit=10` |
-| fundamentals | one `kind` of table: `income`, `balance`, `cash_flow`, `ratios`, `analyst`, `short_interest`, `short_volume`, `float` | `get/fundamentals?symbols=equity:AAPL&kind=income` |
+| fundamentals | one `kind` of table: `income`, `balance`, `cash_flow`, `ratios`, `analyst`, `short_interest`, `short_volume`, `float`. `ratios` holds `pe`, `pb` and the other price multiples only where a provider serves unadjusted closes, which a free install has not: read `details`' own `pe`, in a table `{fold: "last", product: "details", column: "pe", last: 1}` | `get/fundamentals?symbols=equity:AAPL&kind=income` |
 | earnings | earnings dates, estimates and results | `get/earnings?symbols=equity:AAPL&from=2026-01-01` |
 | filings | a filer's SEC filings, one row per accession | `get/filings?symbols=equity:AAPL&forms=10-K,10-Q` |
 | filing_sections | one filing's sections and what changed from the prior one | `get/filing_sections?accession=<accession>&section=<section>` |
@@ -41,6 +41,9 @@ Each example is its route and query as one URL. `read {route: "read/catalog", qu
 | ownership_stakes | 13D and 13G stakes | `get/ownership_stakes?symbols=equity:AAPL` |
 | executive_comp | the proxy's executive pay table | `get/executive_comp?symbols=equity:AAPL` |
 | political_trades | trades members of Congress disclosed | `get/political_trades?symbols=equity:AAPL&from=2026-01-01` |
+| estimates | analysts' consensus now: low, mean and high of revenue, EPS, EBITDA, EBIT and net income by fiscal period; `period=annual` or `quarterly`, both without it | `get/estimates?symbols=equity:AAPL&period=quarterly` |
+| ratings | analysts' rating and price target changes, newest first; the market's latest without `symbols` | `get/ratings?symbols=equity:AAPL&from=2026-10-01` |
+| transcripts | one company's earnings calls: the list, or with `call` that call by speaker | `get/transcripts?symbols=equity:AAPL&call=2025Q3` |
 | search | symbols by text, a list's members, a root's contracts | `get/search?search=apple` |
 | statistics | a venue's settlement, open interest, session high and low | `get/statistics?symbols=future:ESZ26&from=2026-12-01` |
 | imbalance | the auction imbalance before an open or close | `get/imbalance?symbols=equity:AAPL&from=2026-12-04` |
@@ -48,17 +51,19 @@ Each example is its route and query as one URL. `read {route: "read/catalog", qu
 | instrument | what an order may be: tick, point value, quantity step | `get/instrument?symbols=future:ESZ26` |
 | details | one instrument's identity, profile and key statistics | `get/details?symbols=equity:AAPL` |
 | index_daily | SPX, VIX, VIX1D and VVIX by day | `get/index_daily?symbols=index:$VIX&from=2026-01-01` |
-| constituents | an index's members by weight | `get/constituents?symbols=index:$SPX` |
+| constituents | an index's members or a fund's US-listed holdings by weight, one item an ask; `limit` the largest, or the first by symbol where the source states no `weight` (`$NDX`, `$DJI`) | `get/constituents?symbols=equity:XLK&limit=10` |
 | option_flow | an underlying's option prints with the quote at each, an hour at most | `get/option_flow?symbols=equity:SPY&from=1796398200&to=1796400000` |
 | economic | the economic calendar, 31 days at most | `get/economic?from=2026-12-01&to=2026-12-31` |
 | series | a table registered with `verb/data/register` | `get/series?symbols=series:<name>` |
 | ipos | the market's IPOs, 31 days at most | `get/ipos?from=2026-12-01&to=2026-12-31` |
 | taji.sessions | each session's gap and prior, week, month and swing levels | `get/taji.sessions?symbols=equity:SPY` |
 | taji.paths | a path study's bands and paths | `get/taji.paths?symbols=equity:SPY&study=<id>` |
+| calc | one row of sums Taji works out, on no product's rows; the word `calc` on any other read adds them to its rows (`references/view.md`, Sums) | `get/calc?calc=size = floor(usd(500) / (price(450) - price(440)))` |
 
 ## Before anything is linked
 
-- Yahoo answers on a new install: 1m-and-up `bars` (an option's too), `quotes` and `search`. It ranks after every linked provider, so linking one moves its reads to that provider; `provider` still pins the source, and a `link.prefer.data` list puts its sources first.
+- Yahoo answers on a new install: 1m-and-up `bars` (an option's too), `quotes` and `search`. It ranks after every linked provider, so linking one moves its reads to that provider; `provider` still pins the source.
+- Who answers is the user's to pick and yours to change when asked: `commit verb/desk/<id>/chart/<n>/set_provider {pane_id, provider}` pins one pane or answer (`null` is Auto): a chart, an option chain, the ladder, news, filings, financials, the calendar, the screener, or a view, table, card, profile or levels pane, whose reads that name no `provider` then ask it. Any other (the watchlist, Details, a stored table, a study's card) is 400 `kind`. `commit verb/link/prefer {kind: "data", product | class, value: [providers]}` orders the sources every unpinned read tries, theirs and live ones too, for one kind of data or one class. A figure whose provider reads `taji` is Taji's own arithmetic: say so.
 - It is switched off with the setting `data.yahoo` (false), EDGAR (which serves no tool here) with `data.edgar`: it then answers nothing, as if unlinked.
 - Truth: `read read/data/coverage` on the running kernel: what answers, per class, and what Yahoo gives and its limits.
 

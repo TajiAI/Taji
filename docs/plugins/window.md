@@ -54,7 +54,7 @@ One `MessagePort` joins the frame and the window. The window posts it on load wi
 | `FrameHostCall` | A call of a name the window serves ([below](#calls-the-window-serves)) |
 | `FrameCall` | A call of a name the frame serves ([below](#calls-the-frame-serves)) |
 | `FrameAsk` | A message a frame sends on `/ws/market`: `get`, `stream`, `unsubscribe` |
-| `FrameRefusal` | The window's answer to a `FrameAsk` it does not send: the kernel's error frame under the ask's id, `403` with `error` `grant` or `scope`, no `seq` |
+| `FrameRefusal` | The window's answer to a `FrameAsk` it does not send: the kernel's error frame under the ask's id, `403` `scope`, no `seq` |
 
 `packages/plugin/frame/surface.test.ts` pins each name, its fewest and most arguments, and every message against the schema. A change to any of them raises the schema's `version`, by its minor while it is 0.x. `hello` names the major alone (`API` in `packages/plugin/frame/channel.ts`, `0` today), so it does not tell one 0.x from another.
 
@@ -76,7 +76,7 @@ One `MessagePort` joins the frame and the window. The window posts it on load wi
 | `say` | `note` | One line in the window's note under the plugin's name (a written plugin's id), at most 200 characters |
 | `setChartSymbol` | `symbol` | Sets the symbol of the chart the pane is linked to; `403 scope` from a pane linked to none |
 | `ask` | `{text, rows}` | A draft in the trader's composer: `text` where the draft is empty, `rows` as JSON on a chip `taji://plugin/<id>/ask/<n>`; answers `"drafted"`, `"kept"` (the trader's own draft stood over `text`; the chip is added either way), `"full"` (five mentions already, or over 64 KiB together: nothing added) or `"none"` (no composer); refused only for the pane's own mistakes: `403 scope` without focus, `413 too_large` over 16 KiB of rows, `400 bad_ask` with neither or a `text` that is no string. Nothing is sent without Enter ([Ask the agent from a pane](pane.md#ask-the-agent-from-a-pane)) |
-| `fault` | `{message, stack}` | The frame's fault: before a `hello` it replaces the frame with a fixed sentence, never the frame's words. It is logged, its message cut to 200 characters; a plugin your agent wrote has it posted to `POST /verb/ui/pane_fault`, its stack cut to 8 KiB, and reads it in its health's `window` row |
+| `fault` | `{message, stack}` | The frame's fault: before a `hello` it replaces the frame with a fixed sentence and the frame's own words under it, set apart as the plugin's. It is logged, its message cut to 200 characters; a plugin your agent wrote has it posted to `POST /verb/ui/pane_fault`, its stack cut to 8 KiB, and reads it in its health's `window` row |
 | `picked` | `fn`, `cls?` | Calls `fn` with the book's pick (`{id, alias, live}` or `null`), now and on each change; given a class `cls`, the book's account among those that trade it. Answers a function that stops it |
 | `pointer` | none | A pointer pressed in the frame, pressed on its iframe so the grid focuses the pane and Taji's menus close |
 | `state` | `snapshot?` | With a string, holds it as the pane's declared state in place of the last and answers `null`: `400 bad_state` when it is no string, `413 too_large` over 65,536 characters, the last standing. With none, answers what the pane holds, or `null`. The window never reads it and keeps it while the pane is open, for its next frame alone ([`usePaneState`](written.md#how-does-a-pane-keep-its-state-across-versions)) |
@@ -90,46 +90,51 @@ One `MessagePort` joins the frame and the window. The window posts it on load wi
 | Name | Arguments | Does |
 |---|---|---|
 | `mount` | `region, id, props` | Draws the region's contribution, `id` the pane's `kind`; answers once it has drawn: its first commit in, its reads in or 2 s passed, a kept scroll offset restored |
-| `props` | `props` | Draws it again with new props |
+| `props` | `props` | Draws it again with new props; before the body is first drawn, they take the place of `mount`'s |
 | `closeTopmost` | none | Closes the frame's topmost overlay, on Esc |
 | `item` | `slot, id, payload` | Runs the plugin's item. The payload is a `MenuAt` for `chart.menu@1` and `{arg, at}` for `composer.command@1`; a `chart.menu@1` rejection is said through `say`, any other rejects to the caller |
 | `rendered` | none | Answers `{text, labels, truncated}`: the frame's `innerText`, the `aria-label` of each visible element, and whether either was cut (text at 64 KiB, 2,000 labels of 200 characters). It waits up to 2 s for the frame's reads to land |
 
 ### Asks on `/ws/market`
 
-`FrameAsk`. A `get` or `stream` the window refuses is answered a `FrameRefusal` and never sent.
+`FrameAsk`. A `stream` the window refuses is answered a `FrameRefusal` and never sent; a `get` goes on under your plugin's id, and the kernel refuses it.
 
 | Ask | Fields | Refused when |
 |---|---|---|
-| `get` | `id`, `product`, `query` | The product is neither the plugin's own `[[products]]` nor in `[grants] reads` (`grant`); it is `positions` without `[ui] trades` (with it, `positions` needs no listing), or another chart's `indicators`, or the ask carries `refresh` (`scope`) |
-| `stream` | `id`, `product`, and the product's words | The same |
+| `get` | `id`, `product`, `query` | The product, or one its `calc` reads, is neither the plugin's own `[[products]]` nor in `[grants] reads`, or the ask carries `refresh` |
+| `stream` | `id`, `product`, and the product's words | The same; or it is `positions` without `[ui] trades` (with it, `positions` needs no listing), or another chart's `indicators` |
 | `unsubscribe` | `id` | Never |
 
 ## `@taji/plugin` exports
 
-Frames import `packages/plugin/index.ts`. `packages/plugin/entries.test.ts` lists its names and separates them from `window.ts` (the window's realm: the trade acts, `queryClient`, `market`) and `host.ts` (the shell), which a frame build does not resolve. [While 0.x](../reference/compatibility.md#the-sdks) a name can change in any release.
+Frames import `packages/plugin/index.ts`. `packages/plugin/entries.test.ts` lists its names and separates them from `window.ts` (the window's realm: the trade acts, `queryClient`, `market`) and `host.ts` (the shell), which a frame build does not resolve. [While 0.x](../reference/compatibility.md#the-sdks) a name no written pane may import can change in any release.
 
 | Export | Signature |
 |---|---|
 | `definePlugin` | `(p: Plugin) => Plugin`; the default export of `<dir>/ui/plugin.tsx`. An installed plugin contributes `FramePlugin`, `{id, panes?, items?}`: write `definePlugin({…} satisfies FramePlugin)` to have the compiler hold it there |
 | `useProduct`, `getProduct` | `<T>(product: Product, query: string \| null) => {data, error, pending, at}`, `at` the millisecond the answer or refusal landed; `getProduct<T>(product, query, signal?)` reads once. An own product is `<plugin>.<name>`, e.g. `useProduct<RowsBody>("acme.levels", "symbols=index:%24PULSE&from=…")` |
-| `useTicks` | `(product: TickProduct, item: string \| null, words?: {ticks?: number}) => {rows: ArrowRow[]; lapsed: string \| null}`, e.g. `useTicks("acme.levels", "index:$PULSE")`; `TickProduct` is `depth`, `trades` or an own product; `ticks` folds a depth book to rows of that many ticks. It holds each frame's newest row, `depth` excepted (the book whole); a pane that lists rows as they stream accumulates them itself |
+| `useRows`, `getRows` | `useProduct` and `getProduct` typed to a `RowsBody`: every product of Taji's answers one, however many symbols it is asked for and whether or not a sum is among its columns. `useDetails(item)` reads one symbol's `details` row, `detailsOf(body)` its row in a body held |
+| `useTicks` | `(product: TickProduct, item: string \| null, words?: {ticks?: number}) => {rows: ArrowRow[]; lapsed: string \| null; provider?: string; refused?: Refused}`, `provider` who serves it and `refused` what refused the stream, e.g. `useTicks("acme.levels", "index:$PULSE")`; `TickProduct` is `depth`, `trades` or an own product; `ticks` folds a depth book to rows of that many ticks. It holds each frame's newest row, `depth` excepted (the book whole); a pane that lists rows as they stream accumulates them itself |
 | `useNode`, `useNodes` | `<T>(path: string \| null, select?) => {data, error, pending}`; the same over `paths: string[]` |
-| `read`, `verb`, `verbOnLeave` | `read(path, signal?)`; `verb(path, body, signal?) => Promise<{status, body}>`; `verbOnLeave(path, body?)` posts as the pane closes. `Refused` is the error of a refusal: `path`, `status`, `body` |
+| `read`, `verb`, `verbOnLeave` | `read(path, signal?)`; `verb(path, body, signal?) => Promise<{status, body}>`; `verbOnLeave(path, body?)` posts as the pane closes. `Refused` is the error of a refusal: `path`, `status`, `body`, its `message` the refusal as one sentence |
 | `setting`, `keep`, `onSettings` | `setting<T>(key, fallback): T`; `keep(key, value \| null)` writes through the kernel; `onSettings(listener)` returns its stop |
 | `run` | `<K extends keyof Commands>(id: K, ...args) => Promise<…>`, refused `no_command` where none provides it |
 | `items` | `<K extends keyof Items>(slot: K) => Item[]` of that slot |
-| `pickSymbol`, `say`, `ask`, `mention`, `usePickedAccount` | `() => Promise<string \| null>`, Taji's symbol search, `null` when dismissed; `(note: string) => void`, one line of at most 200 characters; `({text, rows}) => Promise<"drafted" \| "kept" \| "full" \| "none">` drafts a question, as the frame's `ask` above; `(path, name, text) => void` puts `text` on the agent's draft as a chip named `name` under `taji://<path>`, and in a frame does nothing; `(cls?: string) => {id, alias, live} \| null`, the book's picked account, or given a class, the book's account among those that trade it |
+| `pickSymbol`, `say`, `sayRefused`, `ask`, `mention`, `usePickedAccount` | `() => Promise<string \| null>`, Taji's symbol search, `null` when dismissed; `(note: string) => void`, one plain line of at most 200 characters; `(body: unknown) => void`, a refusal's `body` as one sentence, marked refused (in a frame a plain line); `({text, rows}) => Promise<"drafted" \| "kept" \| "full" \| "none">` drafts a question, as the frame's `ask` above; `(path, name, text) => void` puts `text` on the agent's draft as a chip named `name` under `taji://<path>`, and in a frame does nothing; `(cls?: string) => {id, alias, live} \| null`, the book's picked account, or given a class, the book's account among those that trade it |
 | `draft`, `DraftVerb` | `(account, act: DraftVerb, body) => Promise<{status, body}>`, `POST /verb/trading/<account>/draft/<act>`; `DraftVerb` is `stage`, `edit`, `clear` or `place`. A frame's passes only under `[ui] trades` ([orders](#orders-from-a-pane)) |
 | `trackTerms` | `() => {track?: "bid" \| "mid" \| "ask"}`: what a stage or edit of a limit with no price adds to its body, the ticket's kept Bid, Mid or Ask choice (`taji.ticket.track`) |
 | `useStage`, `STAGE_LOADING` | `() => "paper" \| "live" \| null`, the window's stage, `null` until `ui` answers; `STAGE_LOADING`, the sentence to show while it is `null` |
 | `usePaneShown`, `useOverlay` | `() => boolean`, false while a page hides the pane; `(close: () => void, on = true)` takes Esc for `close` |
 | `usePaneState`, `useScrollRegion` | `<T>(key: string, initial: T \| (() => T)) => [T, set]`, a `useState` whose JSON value the pane's next frame starts from; `(label?: string)`, the props of a focusable scroll region, whose offset a `label` keeps for the next frame. Outside a frame, `useState` and the kit's region |
-| `useBars`, `useQuote`, `useRows`, `useChain`, `useBook`, `usePositions`, `useQuotes`, … | Taji's own data hooks, with `*Each` forms. In a frame each reads through the floor, so one whose product or path the manifest does not grant is refused |
+| `SourceMark`, `TAJI` | `({eid, product, item?, by, delay?, plain?}) => ReactElement \| null`: who served a pane's figures, `by` the providers its answers name and `TAJI` what the kernel worked out. In Taji's own panes a press lists who could answer; in a frame it is words alone |
+| `PaneSource`, `SourceRefused` | The pane's pin as a React context, `{deskId, paneId, product, provider, tell}`, `null` outside one; `({error}) => ReactElement \| null`, the line over a pane whose pinned provider refused, with the way back to Auto. Set by the window, `null` in a frame |
+| `useBars`, `useQuote`, `useChain`, `useBook`, `usePositions`, `useQuotes`, … | Taji's own data hooks, with `*Each` forms. In a frame each reads through the floor, so one whose product or path the manifest does not grant is refused |
 
 Three more entries are a frame's: `@taji/plugin/chart` (`Chart`, `treemap`, `stepped`, `Units`, `PlotTokens`: [Draw with `Chart`](#draw-with-chart); [a chart with no backend](pane.md#draw-a-chart-with-no-backend)), `@taji/plugin/kit` and `@taji/plugin/layer` (`defineLayer`, `columnsOf` and the layer contract's types: [a chart layer](layer.md)). `packages/plugin/entries.test.ts` holds the chart entry's names and that it reaches no window module.
 
-`@taji/plugin/kit` (`packages/plugin/kit/index.ts`) is Taji's own parts: `Table`, `Dropdown`, `Float`, `Said`, `Switch`, `Segmented`, `TabBar` and their helpers, Base UI's `Dialog`, `Menu`, `Popover` and `Tabs`, and a set of lucide icons. The frame runtime serves the window's one copy of each, so a kit part and a pane's own Base UI part share one dismiss and focus context. A written pane's checker types it by `packages/plugin/pane/kit.d.ts`, whose props are the subset Taji's option pane passes.
+`@taji/plugin/kit` (`packages/plugin/kit/index.ts`) is Taji's own parts: `Table`, `Dropdown`, `Float`, `Said`, `Switch`, `Segmented`, `TabBar` and their helpers, the layout and trading parts a `taji.view` is drawn with (`Stack`, `Card`, `Stat`, `Slider`, `SymbolInput`, `Words`, `Candles`, `Listing`, `Payoff` and the rest, their props in [`view-kit.md`](../../agent/skills/taji/references/view-kit.md)), Base UI's `Dialog`, `Menu`, `Popover` and `Tabs`, and a set of lucide icons. `SymbolInput` takes `label`, `value`, `onValueChange` and `eid`; `Words` `text` and `figures`; `Candles` `of` and `levels`. The frame runtime serves the window's one copy of each, so a kit part and a pane's own Base UI part share one dismiss and focus context. A written pane's checker types it by `packages/plugin/pane/kit.d.ts`, whose props are the subset Taji's option pane passes.
+
+A pane adds nothing up itself. A part whose `words` hold `calc` draws a sum the kernel worked out ([Sums](../reference/wire.md#sums)): its figure, or its column's head, says the formula on hover, on focus and to a screen reader, its source line reads `Worked out by Taji` before the providers, and it is read again as a quote the sum read moves. A hook takes the word in its `query`. `[grants] reads` lists every product a sum reads beside the one it is asked on, `calc` among them where that is the product; a sum over another is refused (`scope`).
 
 The rest (`act`, `setSymbol`, `setView`, the display-zone helpers) are Taji's own acts and types; the complete list is `INDEX` in `packages/plugin/entries.test.ts`.
 
@@ -142,11 +147,11 @@ The rest (`act`, `setSymbol`, `setView`, the display-zone helpers) are Taji's ow
 - A tile for each rect, in the theme's colours.
 - The `labels` you ask for, boxed in each tile at the largest size that fits and dropped where none does.
 - A tooltip of the `tip` columns of the row under the pointer or the focused tile, printed by each column's unit.
-- Arrow keys that move between tiles, and Enter, Space or a click that calls `onPick(row)`.
-- On a phone, the tooltip docked to the plot's foot, a tap focusing a tile and a tap on the focused one picking.
+- Arrow keys that move between tiles, Home and End that reach the first and the last, and Enter, Space or a click that calls `onPick(row)`.
+- On a phone, the tooltip docked to the plot's foot, a tap focusing a tile, a tap on the focused one picking and a finger drawn across focusing each tile it passes; drawn up or down, it scrolls the page.
 - A place in `GET /read/ui/capture`, since the tiles are DOM.
 
-A `Chart` states what it drew in `data-chart-shapes` as `{"rects", "labels"}`, which `check` reads.
+A `Chart` states what it drew in `data-chart-shapes` as `{"rects", "labels"}`, with `"marks"` where it drew lines, areas, bands or scatter, which `check` reads.
 
 ### `shapes` and when it reruns
 
@@ -170,7 +175,7 @@ A `Chart` states what it drew in `data-chart-shapes` as `{"rects", "labels"}`, w
 
 ### `panes`
 
-`Pane` is `{kind, label, Icon, Body, Preview?, size?, Tools?, link?, bare?, keep?}`.
+`Pane` is `{kind, label, Icon, Body, Preview?, size?, Tools?, link?, bare?, keep?, source?}`.
 
 | Field | Meaning |
 |---|---|
@@ -182,6 +187,7 @@ A `Chart` states what it drew in `data-chart-shapes` as `{"rects", "labels"}`, w
 | `link?` | `true`: the body follows `chart`, and the host's head leads with the link key |
 | `bare?` | `true`: the host draws no `.pane-body`, and on a phone no head |
 | `keep?` | `true`: the body stays mounted under a page, hidden and inert (`usePaneShown` false); any other renders nothing there |
+| `source?` | The one product the kind is about: the provider pinned to the pane answers the body's reads of it (`PaneSource`) |
 
 An installed pane's entry in the window is `kind`, `label`, `Icon` and `Body` (`ui/src/shell/installed.tsx`); the other fields apply to a compiled-in pane's.
 
@@ -258,7 +264,7 @@ The window holds every frame to its manifest and denies by default (`packages/pl
 |---|---|---|
 | `verb`, `verbOnLeave` | Its pane's chart's `set_symbol`; its own `plugin.<id>.*` settings; a route of its own `[[kernel.verbs]]`, none under `trading/`, `link/`, `agent/`, `ui/` or `plugins/`, and the verb's `scopes` must hold `page`; under `[ui] trades`, `trading/<acct>/draft/{stage,edit,clear,place}` of any account, only while the frame has focus | `403 scope` |
 | `read` | Every root but the private ones (`DENIED_ROOTS`: `agent`, `approvals`, `strategies`, `busy`, `channels`, `desk`, `desks`, `events`, `flows`, `link`, `plugins`, `recorder`, `remote`, `reports`, `trading`, `ui`, `voice`), so what Taji computes from market data reads as the agent reads it. Under a private root it reads `ui` itself, its chart and under it, and its claimed nodes directly or after `desk/<word>/`. `ui/settings` is answered with its own `plugin.<id>.*` keys and `taji.ticket.track`. Under `[ui] trades`, `trading/book` and `trading/<acct>/<read>` of any account, `<read>` one of `draft`, `ticket`, `account`, `capability`, `orders`, `fills`, `trades`, `groups`, `analytics`, `awaiting` (`TRADING_READS`); no other `trading/` read | `403 scope` |
-| `/ws/market` | `get` and `stream` of its own `[[products]]` and `[grants] reads`, and `positions` under `[ui] trades`; never with `refresh` | `403` `scope`, or `grant` for a product |
+| `/ws/market` | `get` and `stream` of its own `[[products]]` and `[grants] reads`, and a `stream` of `positions` under `[ui] trades`; never with `refresh` | `403` `scope` |
 | `/ws/live` | Headers naming only paths it may read; any other change arrives as the paths of its own reads it makes stale | none |
 | `run` | The six commands above | `403 scope` |
 | Rate | 50 calls a second, burst 100, of `read`, `verb`, `verbOnLeave`, `run`, `key`, `overlay`, `say`, `ask`, `setChartSymbol`, `state` and `fault` together | `429 rate` |
@@ -277,7 +283,7 @@ Each draft verb needs the frame's focus, so only the pane you are using acts. `u
 
 ## Kit tokens
 
-The frame loads Taji's theme, `/app/frame/kit.css` (`packages/kit/tokens.css`), whose colours go vivid on a wide-gamut screen as the page's do, and whose `#root` is what a pane's body is in Taji's window: a flex column filling the frame, its type sized as a pane's; the package's own `<dir>/ui/index.css` is drawn as written, its own `@media (color-gamut: p3)` rules included. The promised tokens: `--ground`, `--surface-1`, `--surface-2`, `--surface-3`, `--line`, `--line-strong`, `--ink`, `--ink-2`, `--ink-3`, `--accent`, `--on-accent`, `--up`, `--down`, `--well`, `--focus`, `--sans`, `--mono`, `--fs-micro`, `--fs-dense`, `--fs-body`, `--fs-ui`, `--fs-title`, `--fs-table`, `--fs-table-2`, `--fs-table-3`, `--sp-2`, `--sp-4`, `--sp-8`, `--sp-12`, `--sp-16`, `--sp-24`, `--r-control`, `--r-card`, `--dur-1`, `--dur-2`, `--ease-out`. Others may be renamed.
+The frame loads Taji's theme, `/app/frame/kit.css` (`packages/kit/tokens.css`), whose colours go vivid on a wide-gamut screen as the page's do, and whose `#root` is what a pane's body is in Taji's window: a flex column filling the frame, its type sized as a pane's; the package's own `<dir>/ui/index.css` is drawn as written, its own `@media (color-gamut: p3)` rules included. A `<select>`, a `<textarea>`, and an `<input>` or `<button>` with no class take the kit's ground, rim and type; any rule of yours wins. The promised tokens: `--ground`, `--surface-1`, `--surface-2`, `--surface-3`, `--line`, `--line-strong`, `--ink`, `--ink-2`, `--ink-3`, `--accent`, `--on-accent`, `--up`, `--down`, `--well`, `--focus`, `--sans`, `--mono`, `--fs-micro`, `--fs-dense`, `--fs-body`, `--fs-ui`, `--fs-title`, `--fs-table`, `--fs-table-2`, `--fs-table-3`, `--sp-2`, `--sp-4`, `--sp-8`, `--sp-12`, `--sp-16`, `--sp-24`, `--r-control`, `--r-card`, `--dur-1`, `--dur-2`, `--ease-out`, `--surface-card`, `--hair-glass`, `--up-list`, `--series-1`, `--series-2`, `--series-3`, `--series-4`, `--series-5`, `--series-6`, `--fs-figure`, `--sp-32`, `--sp-48`. Only these are promised; any other kit token may be renamed or removed.
 
 ## See also
 

@@ -51,13 +51,13 @@ function Text({ filing, section }: { filing: Filing; section: Section }) {
   );
 }
 
-/** The modal the viewer and the Financials' period drawer share: the page behind inert, focus in, Esc or an outside press closes. */
-export function Overlay({ label, drawer, eid, closeEid, onClose, ref, children }: { label: string; drawer?: boolean; eid?: string; closeEid: string; onClose: () => void; ref?: Ref<HTMLDivElement>; children: ReactNode }) {
+/** The modal the viewer and the Financials' drawers share, `word` a drawer's own over it: the page behind inert, focus in, Esc or an outside press closes. */
+export function Overlay({ label, drawer, word = "Filings", eid, closeEid, onClose, ref, children }: { label: string; drawer?: boolean; word?: string; eid?: string; closeEid: string; onClose: () => void; ref?: Ref<HTMLDivElement>; children: ReactNode }) {
   return (
     <Dialog.Root open onOpenChange={(open) => !open && onClose()}>
       <Dialog.Portal>
         <Dialog.Popup ref={ref} className="fl-viewer" data-drawer={drawer || undefined} data-eid={eid} aria-label={label}>
-          {drawer && <div className="fl-drawer-word">Filings</div>}
+          {drawer && <div className="fl-drawer-word">{word}</div>}
           <IconAct className="fl-x" label="Close" eid={closeEid} icon={X} onClick={onClose} />
           {children}
         </Dialog.Popup>

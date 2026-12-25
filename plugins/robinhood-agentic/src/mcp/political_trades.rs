@@ -8,6 +8,7 @@ use rust_decimal::Decimal;
 use serde_json::Value;
 use taji_plugin::vendor::brokerage::reference::{self, political_trades};
 use taji_plugin::vendor::brokerage::{InstrumentClass, Subject};
+use taji_plugin::vendor::filings::disclosed_kind;
 
 use crate::mcp::calls::{McpError, data_of, rows_of};
 
@@ -51,19 +52,6 @@ fn chamber(position: &str) -> Option<&'static str> {
     }
 }
 
-fn kind(transaction: &str) -> &'static str {
-    let transaction = transaction.to_lowercase();
-    if transaction.starts_with("purchase") || transaction.starts_with("buy") {
-        "buy"
-    } else if transaction.starts_with("sale") || transaction.starts_with("sell") {
-        "sell"
-    } else if transaction.starts_with("exchange") {
-        "exchange"
-    } else {
-        "other"
-    }
-}
-
 /// One frame's trades as rows, known from the disclosure's day's end, else
 /// `seen`; a trade with no politician is dropped. The tool pages 25 rows and
 /// takes no cursor, so no trade past the first page is ever read.
@@ -90,7 +78,7 @@ pub fn rows(frame: &Value, seen: i64) -> Vec<political_trades::Row> {
                 knowable_utc: reference::knowable(None, filed, seen),
                 filed,
                 date: date(&trade["transaction_date"]),
-                kind: word(&trade["transaction_type"]).map(|t| kind(&t).to_string()),
+                kind: word(&trade["transaction_type"]).map(|t| disclosed_kind(&t).to_string()),
                 asset: word(&trade["asset_type"]),
                 amount_min: decimal(&trade["amount_range"]["min"]),
                 amount_max: decimal(&trade["amount_range"]["max"]),

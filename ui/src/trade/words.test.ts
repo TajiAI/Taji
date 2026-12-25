@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { setProviders } from "@taji/kit/link/forms";
-import { FACT_WORDS, factLines, fillLine, previewLines } from "./words";
+import { FACT_WORDS, factLines, fillLine, nowLine, previewLines } from "./words";
 
 setProviders([
   { id: "alpaca", name: "Alpaca" },
@@ -14,7 +14,7 @@ test("the Confirm's fill line names the price or that it rests", () => {
   expect(fillLine({ ...bar, verdict: "expires", price: null })).toBe("would expire");
 });
 
-test("the Confirm draws a spread's net, payoff and every sentence the preview says", () => {
+test("the Confirm draws a spread's net, payoff and every warning, and nothing for a venue that serves no preview", () => {
   expect(
     previewLines({
       venue: { unsupported: "taji_sim has no preview" },
@@ -29,7 +29,6 @@ test("the Confirm draws a spread's net, payoff and every sentence the preview sa
     "would fill at 0.5 credit",
     "net 0.5 credit · natural 0.40 credit",
     "max loss $450 · breakeven 499.5",
-    "taji_sim has no preview",
     "multiplier unstated by tradestation: no payoff",
   ]);
   expect(
@@ -41,6 +40,19 @@ test("the Confirm draws a spread's net, payoff and every sentence the preview sa
   expect(
     previewLines({ venue: null, fill: null, net: null, natural: null, payoff: null, contract: { multiplier: "1" }, warnings: [] }),
   ).toEqual([]);
+});
+
+test("an order's price now names each price the quote has and no other, at one precision, and a stale one Last", () => {
+  const quote = { bid: 185.04, ask: 185.1, trade: { price: 185.05 } };
+  for (const [item, said, line] of [
+    ["equity:AAPL", quote, "Now 185.05 · Bid 185.04 · Ask 185.10"],
+    ["equity:AAPL", { ...quote, stale: true as const }, "Last 185.05 · Bid 185.04 · Ask 185.10"],
+    ["equity:AAPL", { ...quote, trade: null }, "Bid 185.04 · Ask 185.10"],
+    ["equity:AAPL", { bid: null, ask: null, trade: { price: 185.05 } }, "Now 185.05"],
+    ["equity:AAPL", { bid: null, ask: null, trade: null }, null],
+    ["crypto:BTC-USD", { bid: 97123.4, ask: 97123.5, trade: { price: 97123.45 } }, "Now 97,123.45 · Bid 97,123.40 · Ask 97,123.50"],
+  ] as const)
+    expect([item, nowLine(item, said)]).toEqual([item, line]);
 });
 
 test("the facts block draws each leg's figures, its probabilities only where sent, and their net, a missing figure a dash", () => {

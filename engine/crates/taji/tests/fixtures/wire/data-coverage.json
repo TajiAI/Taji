@@ -705,7 +705,8 @@
           "ask_size",
           "delayed",
           "halted",
-          "last"
+          "last",
+          "prev_close"
         ],
         "search": [
           "provider",
@@ -832,7 +833,9 @@
           "ask_size",
           "delayed",
           "halted",
-          "last"
+          "last",
+          "prev_close",
+          "change"
         ],
         "search": [
           "provider",
@@ -962,7 +965,9 @@
           "ask_size",
           "delayed",
           "halted",
-          "last"
+          "last",
+          "prev_close",
+          "change"
         ],
         "search": [
           "provider",
@@ -1116,7 +1121,9 @@
           "ask_size",
           "delayed",
           "halted",
-          "last"
+          "last",
+          "prev_close",
+          "change"
         ]
       },
       "grant": null,
@@ -1218,7 +1225,9 @@
         ],
         "quotes": [
           "delayed",
-          "last"
+          "last",
+          "prev_close",
+          "change"
         ],
         "search": [
           "provider",
@@ -1322,7 +1331,9 @@
           "ask_size",
           "delayed",
           "halted",
-          "last"
+          "last",
+          "prev_close",
+          "change"
         ],
         "search": [
           "provider",
@@ -2174,7 +2185,8 @@
           "bid",
           "ask",
           "last",
-          "volume"
+          "volume",
+          "prev_close"
         ],
         "screener": [
           "name",
@@ -2568,7 +2580,8 @@
           "bid",
           "ask",
           "bid_size",
-          "ask_size"
+          "ask_size",
+          "prev_close"
         ],
         "statistics": [
           "open",
@@ -2914,8 +2927,12 @@
           "fiscal_period",
           "eps_estimate",
           "eps_actual",
+          "eps_surprise",
+          "eps_surprise_pct",
           "revenue_estimate",
           "revenue_actual",
+          "revenue_surprise",
+          "revenue_surprise_pct",
           "verified"
         ],
         "fundamentals": [
@@ -3120,7 +3137,10 @@
         ],
         "quotes": [
           "last",
-          "delayed"
+          "delayed",
+          "prev_close",
+          "change",
+          "change_pct"
         ],
         "screener": [
           "name",
@@ -3406,7 +3426,10 @@
           "bid_size",
           "ask_size",
           "delayed",
-          "last"
+          "last",
+          "prev_close",
+          "change",
+          "change_pct"
         ],
         "search": [
           "provider",
@@ -3529,7 +3552,10 @@
           "bid_size",
           "ask_size",
           "delayed",
-          "last"
+          "last",
+          "prev_close",
+          "change",
+          "change_pct"
         ],
         "screener": [
           "last",
@@ -3682,7 +3708,10 @@
           "bid_size",
           "ask_size",
           "delayed",
-          "last"
+          "last",
+          "prev_close",
+          "change",
+          "change_pct"
         ]
       },
       "grant": null,
@@ -4025,6 +4054,589 @@
       },
       "sampled": [],
       "serves": false,
+      "unseated": null,
+      "with_option": {}
+    },
+    {
+      "adjustments": [
+        "split-spinoff",
+        "raw",
+        "split-dividend-spinoff"
+      ],
+      "by_order": false,
+      "class": "equity",
+      "cost": "free",
+      "depth": {
+        "1m": null,
+        "30m": null,
+        "5m": null,
+        "D": null
+      },
+      "fills": {
+        "bars": [],
+        "constituents": [
+          "name",
+          "weight"
+        ],
+        "corporate_actions": [
+          "announce_date",
+          "ex_date",
+          "record_date",
+          "pay_date",
+          "effective_date",
+          "amount",
+          "ratio_from",
+          "ratio_to"
+        ],
+        "details": [
+          "name",
+          "kind",
+          "exchange",
+          "currency",
+          "country",
+          "sector",
+          "industry",
+          "description",
+          "ceo",
+          "headquarters",
+          "employees",
+          "homepage",
+          "cusip",
+          "cik",
+          "logo_url",
+          "list_date",
+          "tradable",
+          "market_cap",
+          "beta",
+          "high_52w",
+          "low_52w",
+          "dividend_per_share"
+        ],
+        "earnings": [
+          "report_date",
+          "timing",
+          "fiscal_year",
+          "fiscal_period",
+          "eps_estimate",
+          "eps_actual",
+          "revenue_estimate",
+          "revenue_actual",
+          "verified"
+        ],
+        "estimates": [
+          "low",
+          "mean",
+          "high",
+          "analysts"
+        ],
+        "executive_comp": [
+          "filed",
+          "year",
+          "title",
+          "salary",
+          "bonus",
+          "stock_awards",
+          "option_awards",
+          "non_equity",
+          "other",
+          "total"
+        ],
+        "fundamentals": [
+          "period_end_date",
+          "fiscal_year",
+          "fiscal_quarter",
+          "value"
+        ],
+        "insider_trades": [
+          "symbol",
+          "filed",
+          "insider_cik",
+          "insider_role",
+          "director",
+          "officer",
+          "ten_percent",
+          "date",
+          "kind",
+          "security",
+          "shares",
+          "price",
+          "value",
+          "owned_after",
+          "direct",
+          "pct_holdings_change",
+          "url"
+        ],
+        "instrument": [
+          "class",
+          "kind",
+          "exchange",
+          "currency",
+          "tradable",
+          "listed_date"
+        ],
+        "news": [
+          "summary",
+          "url",
+          "source",
+          "image_url"
+        ],
+        "political_trades": [
+          "chamber",
+          "symbol",
+          "filed",
+          "date",
+          "kind",
+          "asset",
+          "amount_min",
+          "amount_max",
+          "source"
+        ],
+        "quotes": [
+          "bid",
+          "ask",
+          "bid_size",
+          "ask_size",
+          "last",
+          "volume",
+          "prev_close",
+          "change",
+          "change_pct"
+        ],
+        "ratings": [
+          "date",
+          "analyst",
+          "action",
+          "grade_from",
+          "grade_to",
+          "target_to",
+          "price_then",
+          "url"
+        ],
+        "screener": [
+          "name",
+          "last",
+          "change",
+          "change_pct",
+          "volume",
+          "list"
+        ],
+        "search": [
+          "provider",
+          "name",
+          "class",
+          "exchange"
+        ],
+        "trades": [
+          "size"
+        ],
+        "transcripts": [
+          "fiscal_year",
+          "fiscal_quarter",
+          "date",
+          "turn",
+          "speaker",
+          "text"
+        ]
+      },
+      "grant": null,
+      "intervals": [
+        "1m",
+        "5m",
+        "30m",
+        "D"
+      ],
+      "kinds": [
+        "income",
+        "balance",
+        "cash_flow",
+        "float",
+        "analyst"
+      ],
+      "linked": false,
+      "live_1m": null,
+      "measured": "not measured",
+      "offered_data": {
+        "as_of": "2026-12-22",
+        "history": [
+          "bars",
+          "quotes",
+          "news",
+          "earnings",
+          "fundamentals",
+          "corporate_actions",
+          "ipos",
+          "screener",
+          "filings",
+          "insider_trades",
+          "holdings",
+          "political_trades",
+          "executive_comp",
+          "estimates",
+          "ratings",
+          "transcripts",
+          "constituents"
+        ],
+        "live": [
+          "quotes",
+          "trades"
+        ],
+        "more": [],
+        "note": null,
+        "realtime": [],
+        "source": "https://site.financialmodelingprep.com/developer/docs/stable"
+      },
+      "provider": "fmp",
+      "quotes": null,
+      "rate_per_min": 5,
+      "reads": {
+        "history": [
+          "bars",
+          "search",
+          "instrument",
+          "details",
+          "fundamentals",
+          "earnings",
+          "corporate_actions",
+          "news",
+          "screener",
+          "insider_trades",
+          "political_trades",
+          "executive_comp",
+          "estimates",
+          "ratings",
+          "transcripts"
+        ],
+        "live": [
+          "quotes",
+          "trades"
+        ],
+        "more": [],
+        "realtime": [
+          "quotes",
+          "constituents"
+        ]
+      },
+      "sampled": [],
+      "serves": true,
+      "unseated": null,
+      "with_option": {}
+    },
+    {
+      "adjustments": [
+        "split-spinoff",
+        "raw",
+        "split-dividend-spinoff"
+      ],
+      "by_order": false,
+      "class": "index",
+      "cost": "free",
+      "depth": {
+        "1m": null,
+        "30m": null,
+        "5m": null,
+        "D": null
+      },
+      "fills": {
+        "bars": [],
+        "constituents": [
+          "name"
+        ],
+        "quotes": [
+          "last",
+          "prev_close",
+          "change",
+          "change_pct"
+        ]
+      },
+      "grant": null,
+      "intervals": [
+        "1m",
+        "5m",
+        "30m",
+        "D"
+      ],
+      "kinds": [],
+      "linked": false,
+      "live_1m": null,
+      "measured": "not measured",
+      "offered_data": {
+        "as_of": "2026-12-22",
+        "history": [
+          "bars",
+          "quotes",
+          "constituents"
+        ],
+        "live": [],
+        "more": [],
+        "note": null,
+        "realtime": [],
+        "source": "https://site.financialmodelingprep.com/developer/docs/stable"
+      },
+      "provider": "fmp",
+      "quotes": null,
+      "rate_per_min": 5,
+      "reads": {
+        "history": [
+          "bars"
+        ],
+        "live": [],
+        "more": [],
+        "realtime": [
+          "quotes",
+          "constituents"
+        ]
+      },
+      "sampled": [],
+      "serves": true,
+      "unseated": null,
+      "with_option": {}
+    },
+    {
+      "adjustments": [
+        "split-spinoff",
+        "raw",
+        "split-dividend-spinoff"
+      ],
+      "by_order": false,
+      "class": "future",
+      "cost": "free",
+      "depth": {},
+      "fills": {},
+      "grant": null,
+      "intervals": [],
+      "kinds": [],
+      "linked": false,
+      "live_1m": null,
+      "measured": "not measured",
+      "offered_data": {
+        "as_of": "2026-12-22",
+        "history": [],
+        "live": [],
+        "more": [],
+        "note": "FMP lists continuous commodity symbols only, no dated contract",
+        "realtime": [],
+        "source": "https://site.financialmodelingprep.com/developer/docs/stable"
+      },
+      "provider": "fmp",
+      "quotes": null,
+      "rate_per_min": 5,
+      "reads": {
+        "history": [],
+        "live": [],
+        "more": [],
+        "realtime": []
+      },
+      "sampled": [],
+      "serves": false,
+      "unseated": null,
+      "with_option": {}
+    },
+    {
+      "adjustments": [
+        "split-spinoff",
+        "raw",
+        "split-dividend-spinoff"
+      ],
+      "by_order": false,
+      "class": "option",
+      "cost": "free",
+      "depth": {},
+      "fills": {},
+      "grant": null,
+      "intervals": [],
+      "kinds": [],
+      "linked": false,
+      "live_1m": null,
+      "measured": "not measured",
+      "offered_data": null,
+      "provider": "fmp",
+      "quotes": null,
+      "rate_per_min": 5,
+      "reads": {
+        "history": [],
+        "live": [],
+        "more": [],
+        "realtime": []
+      },
+      "sampled": [],
+      "serves": false,
+      "unseated": null,
+      "with_option": {}
+    },
+    {
+      "adjustments": [
+        "split-spinoff",
+        "raw",
+        "split-dividend-spinoff"
+      ],
+      "by_order": false,
+      "class": "crypto",
+      "cost": "free",
+      "depth": {
+        "D": null
+      },
+      "fills": {
+        "bars": [],
+        "quotes": [
+          "bid",
+          "ask",
+          "bid_size",
+          "ask_size",
+          "last",
+          "volume",
+          "prev_close",
+          "change",
+          "change_pct"
+        ],
+        "trades": [
+          "size"
+        ]
+      },
+      "grant": null,
+      "intervals": [
+        "D"
+      ],
+      "kinds": [],
+      "linked": false,
+      "live_1m": null,
+      "measured": "not measured",
+      "offered_data": {
+        "as_of": "2026-12-22",
+        "history": [
+          "bars",
+          "quotes"
+        ],
+        "live": [
+          "quotes",
+          "trades"
+        ],
+        "more": [],
+        "note": null,
+        "realtime": [],
+        "source": "https://site.financialmodelingprep.com/developer/docs/stable"
+      },
+      "provider": "fmp",
+      "quotes": null,
+      "rate_per_min": 5,
+      "reads": {
+        "history": [
+          "bars"
+        ],
+        "live": [
+          "quotes",
+          "trades"
+        ],
+        "more": [],
+        "realtime": [
+          "quotes"
+        ]
+      },
+      "sampled": [],
+      "serves": true,
+      "unseated": null,
+      "with_option": {}
+    },
+    {
+      "adjustments": [
+        "split-spinoff",
+        "raw",
+        "split-dividend-spinoff"
+      ],
+      "by_order": false,
+      "class": "future_option",
+      "cost": "free",
+      "depth": {},
+      "fills": {},
+      "grant": null,
+      "intervals": [],
+      "kinds": [],
+      "linked": false,
+      "live_1m": null,
+      "measured": "not measured",
+      "offered_data": null,
+      "provider": "fmp",
+      "quotes": null,
+      "rate_per_min": 5,
+      "reads": {
+        "history": [],
+        "live": [],
+        "more": [],
+        "realtime": []
+      },
+      "sampled": [],
+      "serves": false,
+      "unseated": null,
+      "with_option": {}
+    },
+    {
+      "adjustments": [
+        "split-spinoff",
+        "raw",
+        "split-dividend-spinoff"
+      ],
+      "by_order": false,
+      "class": "forex",
+      "cost": "free",
+      "depth": {
+        "D": null
+      },
+      "fills": {
+        "bars": [],
+        "quotes": [
+          "bid",
+          "ask",
+          "bid_size",
+          "ask_size",
+          "last",
+          "prev_close",
+          "change",
+          "change_pct"
+        ],
+        "trades": [
+          "size"
+        ]
+      },
+      "grant": null,
+      "intervals": [
+        "D"
+      ],
+      "kinds": [],
+      "linked": false,
+      "live_1m": null,
+      "measured": "not measured",
+      "offered_data": {
+        "as_of": "2026-12-22",
+        "history": [
+          "bars",
+          "quotes"
+        ],
+        "live": [
+          "quotes",
+          "trades"
+        ],
+        "more": [],
+        "note": null,
+        "realtime": [],
+        "source": "https://site.financialmodelingprep.com/developer/docs/stable"
+      },
+      "provider": "fmp",
+      "quotes": null,
+      "rate_per_min": 5,
+      "reads": {
+        "history": [
+          "bars"
+        ],
+        "live": [
+          "quotes",
+          "trades"
+        ],
+        "more": [],
+        "realtime": [
+          "quotes"
+        ]
+      },
+      "sampled": [],
+      "serves": true,
       "unseated": null,
       "with_option": {}
     },
@@ -5010,7 +5622,10 @@
           "ask_size",
           "delayed",
           "halted",
-          "last"
+          "last",
+          "prev_close",
+          "change",
+          "change_pct"
         ],
         "screener": [
           "name",
@@ -5120,7 +5735,10 @@
       "fills": {
         "quotes": [
           "delayed",
-          "last"
+          "last",
+          "prev_close",
+          "change",
+          "change_pct"
         ]
       },
       "grant": null,
@@ -5210,7 +5828,9 @@
           "ask_size",
           "delayed",
           "halted",
-          "last"
+          "last",
+          "prev_close",
+          "change"
         ]
       },
       "grant": null,
@@ -5321,7 +5941,10 @@
           "ask_size",
           "delayed",
           "halted",
-          "last"
+          "last",
+          "prev_close",
+          "change",
+          "change_pct"
         ]
       },
       "grant": null,
@@ -5430,7 +6053,9 @@
           "ask_size",
           "delayed",
           "halted",
-          "last"
+          "last",
+          "prev_close",
+          "change"
         ]
       },
       "grant": null,
@@ -6250,7 +6875,15 @@
           "timing",
           "eps_estimate",
           "eps_actual",
+          "eps_surprise_pct",
           "revenue_estimate"
+        ],
+        "estimates": [
+          "low",
+          "mean",
+          "high",
+          "analysts",
+          "unit"
         ],
         "fundamentals": [
           "period_end_date",
@@ -6273,7 +6906,18 @@
           "bid",
           "ask",
           "delayed",
-          "last"
+          "last",
+          "prev_close",
+          "change",
+          "change_pct"
+        ],
+        "ratings": [
+          "date",
+          "action",
+          "grade_from",
+          "grade_to",
+          "target_from",
+          "target_to"
         ],
         "screener": [
           "name",
@@ -6321,6 +6965,8 @@
           "bars",
           "corporate_actions",
           "earnings",
+          "estimates",
+          "ratings",
           "fundamentals",
           "search",
           "details",
@@ -6352,6 +6998,8 @@
           "screener",
           "corporate_actions",
           "earnings",
+          "estimates",
+          "ratings",
           "news",
           "search",
           "fundamentals"
@@ -6400,6 +7048,13 @@
           "low_52w",
           "avg_volume_10d",
           "avg_volume_3m"
+        ],
+        "quotes": [
+          "delayed",
+          "last",
+          "prev_close",
+          "change",
+          "change_pct"
         ],
         "search": [
           "provider",
@@ -7056,7 +7711,12 @@
       "class": "equity",
       "cost": "free",
       "depth": {},
-      "fills": {},
+      "fills": {
+        "constituents": [
+          "name",
+          "weight"
+        ]
+      },
       "grant": null,
       "intervals": [],
       "kinds": [],
@@ -7071,10 +7731,12 @@
         "history": [],
         "live": [],
         "more": [],
-        "realtime": []
+        "realtime": [
+          "constituents"
+        ]
       },
       "sampled": [],
-      "serves": false,
+      "serves": true,
       "unseated": null,
       "with_option": {}
     },
@@ -8026,7 +8688,7 @@
         "economic"
       ],
       "live": [],
-      "note": "the headline releases' dates and each series' observations at each ALFRED vintage, on Yahoo's calendar rows; never stored (FRED's terms)",
+      "note": "the headline releases' dates and each series' observations at each ALFRED vintage, on the calendar source's rows; never stored (FRED's terms)",
       "realtime": []
     },
     "provider": "fred",
@@ -8056,6 +8718,26 @@
       "construction",
       "industrial_production",
       "fomc"
+    ],
+    "serves": [
+      {
+        "calendar": true,
+        "linked": false,
+        "provider": "fmp",
+        "values": false
+      },
+      {
+        "calendar": true,
+        "linked": true,
+        "provider": "yahoo",
+        "values": false
+      },
+      {
+        "calendar": false,
+        "linked": false,
+        "provider": "fred",
+        "values": true
+      }
     ],
     "source": "https://fred.stlouisfed.org/docs/api/fred/"
   },

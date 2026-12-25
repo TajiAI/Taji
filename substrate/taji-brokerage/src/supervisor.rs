@@ -440,6 +440,7 @@ mod tests {
     fn quote(bid: Option<i64>, ask: Option<i64>) -> Update {
         Update::Quote(crate::QuoteTick {
             volume: None,
+            day: None,
             symbol: "SPX".into(),
             class: InstrumentClass::Index,
             provider: crate::ProviderId::SYNTHETIC,

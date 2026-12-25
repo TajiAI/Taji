@@ -55,6 +55,7 @@ fn kind(kind: PaneKindRecord) -> impl FnOnce(PaneId) -> Box<dyn Pane> {
             id,
             kind,
             props: serde_json::Value::Null,
+            unread: None,
         })
     }
 }

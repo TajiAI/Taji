@@ -7,14 +7,15 @@
 //! built-in's badge and the origin of what the agent read; a playbook saved
 //! on the desk, read back and run; the catalog; desks built from a recipe
 //! or a playbook, planned dry, and timed; and M6's written indicators,
-//! compiled, refused and faulting alone, a stored TypeScript one and a
-//! plugin's script; and M7's plugins the agent writes, in Python and in
-//! TypeScript: seated and serving on the packages they declare, refused at
-//! their line, faulting at it, tested by a study, and named on the next
-//! order's approval; sources reaching a stand-in vendor ([`super::vendor`])
-//! through their proxy and their key's relay, refused what written code may
-//! not have, and their rows on the times they state; M8's pane over a
-//! written product faulting on a throw and live again on the version
+//! compiled, refused, held to an expected answer and faulting alone, a
+//! stored TypeScript one and a plugin's script; and M7's plugins the agent
+//! writes, in Python and in TypeScript: seated and serving on the packages
+//! they declare, refused at their line, faulting at it, tested by a study,
+//! and named on the next order's approval; sources reaching a stand-in
+//! vendor ([`super::vendor`]) through their proxy and their key's relay,
+//! held to an expected answer off a recorded body, refused what written
+//! code may not have, and their rows on the times they state; M8's pane
+//! over a written product faulting on a throw and live again on the version
 //! before; and M9's written pane, seated, refused at its line, served
 //! through the frame runtime, and its fault read in health at its source
 //! line; and M14's: every shipped playbook run on its planted case, the
@@ -1795,9 +1796,8 @@ pub(super) fn approvals_on(kernel: &Kernel) {
     assert_eq!(code, 200, "{row}");
 }
 
-/// The approval the agent's place of its draft of [`STAGE`] parks, read,
-/// then withdrawn under `agent`'s token, the kernel's token as it was after:
-/// an account holds five.
+/// The approval the agent's place of its draft of [`STAGE`] parks, read, then
+/// withdrawn under `agent`'s token, the kernel's token as it was after.
 pub(super) fn place_and_decline(kernel: &mut Kernel, agent: &str) -> Value {
     kernel.rest_holding(agent, |kernel| {
         let (code, staged) = kernel.json("POST", "/verb/trading/taji_sim/draft/stage", STAGE);
@@ -3035,6 +3035,81 @@ fn an_escape_or_a_type_error_is_refused_at_its_place() {
     }
 }
 
+/// What `node`'s versions and the events log say of its second version, which
+/// changed the expected answer `told`: the row is titled `title`.
+fn answer_told(kernel: &Kernel, node: &str, title: &str, told: &str) {
+    let (code, versions) = kernel.json("GET", &format!("/read/{node}/versions"), "");
+    assert_eq!(code, 200, "{versions}");
+    let changed: Vec<&Value> = (versions["versions"].as_array().unwrap().iter())
+        .map(|v| &v["expected_changed"])
+        .collect();
+    assert_eq!(
+        json!(changed),
+        json!([[], [told]]),
+        "only the version that changed the answer tells it: {versions}"
+    );
+    let events = kernel.read("/read/events");
+    let rows: Vec<&Value> = (events["rows"].as_array().unwrap().iter())
+        .filter(|row| !row["words"].is_null())
+        .collect();
+    assert_eq!(rows.len(), 1, "one row tells it: {events}");
+    assert_eq!(
+        (&rows[0]["kind"], &rows[0]["title"], &rows[0]["words"]),
+        (&json!("acted"), &json!(title), &json!(told)),
+        "{events}"
+    );
+}
+
+/// An indicator's expected answer: the agent's next write, which names none
+/// and doubles the mean, is refused with what was expected and what it got,
+/// storing nothing; written with the answer changed too, it is stored, and
+/// the write, the versions and the events log each tell the change.
+#[test]
+fn expected_indicator() {
+    const MEAN: &str = include_str!("../../../taji-script/examples/ma_src.rs");
+    let sma = "self.sma.next(ctx.source(self.src))";
+    let doubled = MEAN.replace(sma, &format!("2.0 * {sma}"));
+    assert_ne!(doubled, MEAN);
+    let case = |second: u32| {
+        json!([{
+            "name": "two-bar-mean", "params": {"length": 2}, "symbol": "equity:TOY", "timeframe": "15m",
+            "bars": [[1_767_623_400, 10, 10, 10, 10, 100], [1_767_624_300, 12, 12, 12, 12, 100]],
+            "by": "trader", "said": "11 at 9:45",
+            "values": [{"at": 1_767_624_300, "value": second}],
+        }])
+    };
+    let mut kernel = boot();
+    kernel.token = kernel.rest_agent_token();
+    let desk = first_desk(&kernel);
+    let write = |body: Value| indicators(&kernel, &desk, "write", body);
+
+    let (code, one) = write(json!({ "name": "mean", "source": MEAN, "expected": case(11) }));
+    assert_eq!((code, &one["definition"]), (200, &json!("mean@1")), "{one}");
+    let (code, said) = write(json!({ "name": "mean", "source": doubled }));
+    assert_eq!(
+        (code, &said["reason"], &said["fix"]),
+        (
+            422,
+            &json!(
+                "invariant expected: two-bar-mean: at 2026-01-05T14:45:00Z expected 11, got 22 (the trader said so: 11 at 9:45)"
+            ),
+            &json!("correct the code; change this answer only on the trader's word")
+        ),
+        "{said}"
+    );
+    let node = format!("desk/{desk}/indicators/mean");
+    assert_eq!(kernel.read(&format!("/read/{node}/versions"))["head"], 1);
+
+    let told = "two-bar-mean (the trader said so): at 2026-01-05T14:45:00Z was 11, now 22";
+    let (code, two) = write(json!({ "name": "mean", "source": doubled, "expected": case(22) }));
+    assert_eq!(
+        (code, &two["definition"], &two["expected_changed"]),
+        (200, &json!("mean@2"), &json!([told])),
+        "{two}"
+    );
+    answer_told(&kernel, &node, "mean write", told);
+}
+
 /// An endless loop and an allocation that never stops are each refused at the
 /// write, the report's fault its message; one that starts past the fixture's
 /// last bar ([`FIXTURE_END`]) is stored, faults `budget` or `memory` where
@@ -3198,13 +3273,12 @@ p = taji.plugin()
 WEEK = 7 * 86_400
 
 
-async def bars(item, first=None, to=None):
+async def bars(item, first=0, to=None):
     """Every 1m bar of `item` the hub answers in `[first, to)`, walked back one answer at a time."""
     frames, floor = [], None
-    span = "" if first is None else f"&from={first}"
     until = "" if to is None else f"&to={to}"
     while True:
-        answer = await p.get("bars", f"symbols={item}&timeframe=1m{span}{until}")
+        answer = await p.get("bars", f"symbols={item}&timeframe=1m&from={first}{until}")
         frame = pl.read_ipc_stream(io.BytesIO(base64.b64decode(answer["body_b64"])))
         if frame.height == 0:
             return frames
@@ -3327,13 +3401,12 @@ const WEEK = 7 * 86_400;
 type Bar = { ts_utc: number; knowable: number; close: number; high: number; low: number };
 
 /** Every 1m bar of `item` the hub answers in `[first, to)`, walked back one answer at a time. */
-async function bars(item: string, first?: number, to?: number): Promise<Bar[]> {
+async function bars(item: string, first = 0, to?: number): Promise<Bar[]> {
   const frames: Bar[] = [];
-  const span = first === undefined ? "" : `&from=${first}`;
   let until = to === undefined ? "" : `&to=${to}`;
   let floor: number | undefined;
   for (;;) {
-    const answer = await p.get("bars", `symbols=${item}&timeframe=1m${span}${until}`);
+    const answer = await p.get("bars", `symbols=${item}&timeframe=1m&from=${first}${until}`);
     const bytes = Uint8Array.from(atob(answer.body_b64), (c) => c.charCodeAt(0));
     // Timestamps decode as milliseconds.
     const frame: Bar[] = tableFromIPC(bytes)
@@ -4574,6 +4647,83 @@ fn health(kernel: &Kernel, id: &str) -> Value {
     let (code, health) = kernel.json("GET", &format!("/read/plugins/{id}/health"), "");
     assert_eq!(code, 200, "{health}");
     health
+}
+
+/// A source's expected answer, off the vendor's body kept beside it: the check
+/// hands the handler `bodies` and no network, a live read still asks the
+/// vendor; a version that doubles the level is refused with what was expected
+/// and what it got, storing nothing; written with the answer changed too, it
+/// is seated, and the write, the versions and the events log each tell it.
+#[test]
+#[ignore = "runs Python: generative_gate.sh m7"]
+fn expected_source() {
+    let mut kernel = writing();
+    kernel.token = kernel.rest_agent_token();
+    let vendor = Vendor::start();
+    vendor.serve("/levels", stated_rows(&MINUTES_FROM_OPEN));
+    let fetched = "await fetch(VENDOR, f\"/levels?symbol={ask['asked']}\")";
+    let read = LEVELS_PY.replace(
+        fetched,
+        &format!(
+            "json.loads(ask[\"bodies\"][\"levels.json\"]) if \"bodies\" in ask else {fetched}"
+        ),
+    );
+    assert_ne!(read, LEVELS_PY);
+    let doubled = read.replace(
+        "return [row for row",
+        "return [{**row, \"level\": 2 * row[\"level\"]} for row",
+    );
+    assert_ne!(doubled, read);
+    let at = OPEN_UTC + 60;
+    let body = json!([{ "ts_utc": OPEN_UTC, "level": 1200 }, { "ts_utc": at, "level": 1500 }]);
+    let files = |script: &str, level: u32| {
+        let answer = json!({
+            "product": "level", "symbol": "equity:TOY", "words": {}, "from": OPEN_UTC, "to": OPEN_UTC + 600,
+            "by": "trader", "said": "1,500 a minute after the open",
+            "rows": [{ "ts_utc": at, "level": level }],
+        });
+        let mut files = source_files(
+            &levels(&[&vendor.at]),
+            script,
+            &vendor,
+            &vendor,
+            plugin_files,
+        );
+        files.as_array_mut().unwrap().extend([
+            json!({ "path": "expected/two-levels/answer.json", "text": answer.to_string() }),
+            json!({ "path": "expected/two-levels/bodies/levels.json", "text": body.to_string() }),
+        ]);
+        files
+    };
+
+    let one = first_version(&kernel, "levels", &files(&read, 1500));
+    assert!(steps(&one).contains(&"expected ok".to_string()), "{one}");
+    let live = super::reference::table(&kernel, &first_minutes("levels.level", "FAKE"));
+    assert_eq!(live.len(), 3, "a live read asks the vendor");
+
+    let (code, said) = write(&kernel, "levels", Some(1), &files(&doubled, 1500));
+    assert_eq!(
+        (code, &said["reason"], &said["fix"]),
+        (
+            422,
+            &json!(
+                "expected: two-levels: `level` at 2026-11-13T14:31:00Z expected 1500, got 3000 (the trader said so: 1,500 a minute after the open)"
+            ),
+            &json!("correct the code; change this answer only on the trader's word")
+        ),
+        "{said}"
+    );
+    assert_eq!(versions(&kernel, "levels")["head"], 1);
+
+    let told =
+        "two-levels (the trader said so): `level` at 2026-11-13T14:31:00Z was 1500, now 3000";
+    let (code, two) = write(&kernel, "levels", Some(1), &files(&doubled, 3000));
+    assert_eq!(
+        (code, &two["seated"], &two["expected_changed"]),
+        (200, &json!(2), &json!([told])),
+        "{two}"
+    );
+    answer_told(&kernel, "plugins/levels", "levels write", told);
 }
 
 /// P6, A3: the written source `levels`, reaching one stand-in vendor, is

@@ -14,6 +14,9 @@ pub struct KindPane {
     pub kind: PaneKindRecord,
     /// The kind's own settings, whole; null for a kind with none.
     pub props: serde_json::Value,
+    /// Why this Taji cannot read `props`: no reader is served them, every
+    /// writer keeps them. In memory alone, worked out at each load.
+    pub unread: Option<String>,
 }
 
 impl Pane for KindPane {
@@ -485,15 +488,21 @@ impl PaneLayout {
             self.set_active_pane(id)?;
             return Ok(id);
         }
-        match self.popup {
-            Some(_) => Err(PaneLayoutError::PopupOpen),
-            None => {
-                let (id, pane) = make();
-                self.insert_pane_with(id, |_| pane);
-                self.popup = Some(id);
-                Ok(id)
-            }
+        self.open_popup(make)
+    }
+
+    /// The popup `make` builds, whatever the tree holds.
+    ///
+    /// # Errors
+    /// [`PaneLayoutError::PopupOpen`] while there is one; nothing is built.
+    pub fn open_popup(&mut self, make: impl FnOnce() -> (PaneId, Box<dyn Pane>)) -> Result<PaneId> {
+        if self.popup.is_some() {
+            return Err(PaneLayoutError::PopupOpen);
         }
+        let (id, pane) = make();
+        self.insert_pane_with(id, |_| pane);
+        self.popup = Some(id);
+        Ok(id)
     }
 
     // ── Pixels ─────────────────────────────────────────────────────────

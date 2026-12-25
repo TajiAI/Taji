@@ -1,6 +1,6 @@
 use taji_plugin::vendor::brokerage::DataProduct::{
-    Bars, Chains, CorporateActions, Details, Earnings, Fundamentals, Instrument, Quotes, Screener,
-    Search, Statistics, Trades,
+    Bars, Chains, CorporateActions, Details, Earnings, Estimates, Fundamentals, Instrument, Quotes,
+    Ratings, Screener, Search, Statistics, Trades,
 };
 use taji_plugin::vendor::brokerage::InstrumentClass;
 use taji_plugin::vendor::offer::{Arrival, DataOffered, Fresh, Offer};
@@ -30,7 +30,7 @@ const DATA_AUDITED: &str = "2026-10-31";
 
 const SOURCE: &str = "https://github.com/ranaroussi/yfinance";
 
-/// yfinance 1.8.0's `Ticker` and `Search`: Yahoo's chart, quote summary,
+/// yfinance 1.9.0's `Ticker` and `Search`: Yahoo's chart, quote summary,
 /// options, calendar and timeseries pages as they stand now, the quote one
 /// snapshot on request; `yf.screen`'s predefined equity queries; prints off the streamer (`plugins/yahoo/README.md`
 /// § Stream); its `Calendars` economic calendar is the class-less
@@ -43,6 +43,8 @@ fn data(class: InstrumentClass) -> Option<DataOffered> {
                 Bars,
                 CorporateActions,
                 Earnings,
+                Estimates,
+                Ratings,
                 Fundamentals,
                 Search,
                 Details,

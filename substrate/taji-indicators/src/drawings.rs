@@ -79,7 +79,7 @@ pub fn anchored_vwap(high: &[f64], low: &[f64], close: &[f64], volume: &[f64]) -
                 pv += (h + l + c) / 3.0 * vol;
                 v += vol;
             }
-            (v > 0.0).then(|| pv / v)
+            (v > 0.0).then_some(pv / v)
         })
         .collect()
 }

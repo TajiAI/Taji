@@ -245,15 +245,15 @@ const PENNY_ALL: Rungs = &[("0", "0.01")];
 /// permissive default (Cboe Rule 5.4(a), (b), read 2026-12-07; the VIX row from
 /// Cboe's penny-tick-type report, the rulebook text lagging it): root, whether
 /// [`is_index_option_root`] holds it, single-leg ladder, net increment. Only
-/// SPX and SPXW net at 0.05; every other class nets at 0.01. NDXP and MRUT are
-/// index options that predicate never held.
+/// SPX and SPXW net at 0.05; every other class nets at 0.01. MRUT is an index
+/// option that predicate does not hold.
 const OPTION_TICKS: &[(&str, bool, Rungs, &str)] = &[
     ("SPX", true, NICKEL_DIME, "0.05"),
     ("SPXW", true, NICKEL_DIME, "0.05"),
     ("RUT", true, NICKEL_DIME, "0.01"),
     ("RUTW", true, NICKEL_DIME, "0.01"),
     ("NDX", true, NICKEL_DIME, "0.01"),
-    ("NDXP", false, NICKEL_DIME, "0.01"),
+    ("NDXP", true, NICKEL_DIME, "0.01"),
     ("VIX", true, PENNY_NICKEL, "0.01"),
     ("DJX", true, PENNY_NICKEL, "0.01"),
     ("DJXW", true, PENNY_NICKEL, "0.01"),
@@ -265,8 +265,8 @@ const OPTION_TICKS: &[(&str, bool, Rungs, &str)] = &[
     ("IWM", false, PENNY_ALL, "0.01"),
 ];
 
-/// Whether `root` is an index option root: SPX, SPXW, VIX, VIXW, DJX, DJXW,
-/// RUT, RUTW, NDX or XSP.
+/// Whether `root` is an index option root, European-style: SPX, SPXW, VIX, VIXW,
+/// DJX, DJXW, RUT, RUTW, NDX, NDXP or XSP.
 #[must_use]
 pub fn is_index_option_root(root: &str) -> bool {
     OPTION_TICKS.iter().any(|row| row.0 == root && row.1)
@@ -276,18 +276,11 @@ fn dec(text: &str) -> Decimal {
     text.parse().expect("a table decimal")
 }
 
-/// Whether `root` lists a cash index's options, European-style: an index
-/// option root ([`is_index_option_root`]) or NDXP.
-#[must_use]
-pub fn is_european_root(root: &str) -> bool {
-    is_index_option_root(root) || root == "NDXP"
-}
-
 /// An [`crate::chain::INDEX_ROOTS`] index's own root settles AM on its open,
 /// its weeklies PM on its close; VIX's and VIXW's AM on the VRO, the
 /// Wednesday expiry's opening quotation (Cboe's VIX options specifications).
-/// NDX settles AM on its third-Friday monthlies, last trading the Thursday,
-/// NDXP PM (Nasdaq's NDX/NDXP pages); `None` for an NDX date of another day,
+/// NDX settles AM on its third-Friday monthlies, last trading the Thursday
+/// (Nasdaq's NDX page); `None` for an NDX date of another day,
 /// as for any other root.
 fn index_settlement(root: &str, expiry: Date) -> Option<Settlement> {
     match root {
@@ -297,7 +290,6 @@ fn index_settlement(root: &str, expiry: Date) -> Option<Settlement> {
                 && (15..=21).contains(&expiry.day());
             return third_friday.then_some(Settlement::Am);
         }
-        "NDXP" => return Some(Settlement::Pm),
         _ => {}
     }
     let (index, _) = crate::chain::INDEX_ROOTS
@@ -610,13 +602,13 @@ mod tests {
     }
 
     #[test]
-    fn index_option_roots_are_the_ones_the_calendar_and_underlying_always_held() {
+    fn index_option_roots_are_an_indexs_own_and_its_weeklies() {
         for root in [
-            "SPX", "SPXW", "VIX", "VIXW", "DJX", "DJXW", "RUT", "RUTW", "NDX", "XSP",
+            "SPX", "SPXW", "VIX", "VIXW", "DJX", "DJXW", "RUT", "RUTW", "NDX", "NDXP", "XSP",
         ] {
             assert!(is_index_option_root(root), "{root}");
         }
-        for root in ["NDXP", "MRUT", "SPY", "QQQ", "IWM", "AAPL"] {
+        for root in ["MRUT", "SPY", "QQQ", "IWM", "AAPL"] {
             assert!(!is_index_option_root(root), "{root}");
         }
     }

@@ -172,14 +172,26 @@ pub const PANELS: &[Panel] = &[
         #[cfg(test)]
         files: &[
             "../../plugins/reference/ui/Financials.tsx",
+            "../../plugins/reference/ui/Dividends.tsx",
+            "../../plugins/reference/ui/Earnings.tsx",
+            "../../plugins/reference/ui/Transcript.tsx",
+            "../../plugins/reference/ui/Forecast.tsx",
             "../../plugins/reference/ui/Executives.tsx",
+            "../../plugins/reference/ui/Holdings.tsx",
             "../../plugins/reference/ui/Empty.tsx",
         ],
         reads: &[
             (DataProduct::Fundamentals, EQUITY),
             (DataProduct::Details, EQUITY),
             (DataProduct::Filings, EQUITY),
+            (DataProduct::Quotes, EQUITY),
+            (DataProduct::CorporateActions, EQUITY),
+            (DataProduct::Earnings, EQUITY),
+            (DataProduct::Transcripts, EQUITY),
+            (DataProduct::Estimates, EQUITY),
+            (DataProduct::Ratings, EQUITY),
             (DataProduct::ExecutiveComp, EQUITY),
+            (DataProduct::Constituents, EQUITY),
         ],
         page: Some(("Financials", &[DataProduct::Fundamentals])),
     },
@@ -240,10 +252,19 @@ pub const PANELS: &[Panel] = &[
         #[cfg(test)]
         title: "Details",
         #[cfg(test)]
-        files: &["../../plugins/watchlist/ui/Details.tsx"],
+        files: &[
+            "../../plugins/watchlist/ui/Details.tsx",
+            "../../plugins/reference/ui/Sections.tsx",
+            "../../plugins/reference/ui/Earnings.tsx",
+            "../../plugins/reference/ui/Dividends.tsx",
+            "../../plugins/reference/ui/Holdings.tsx",
+        ],
         reads: &[
             (DataProduct::Details, ANY),
             (DataProduct::Fundamentals, EQUITY),
+            (DataProduct::Earnings, EQUITY),
+            (DataProduct::CorporateActions, EQUITY),
+            (DataProduct::Constituents, EQUITY),
         ],
         page: None,
     },
@@ -284,10 +305,12 @@ pub const PANELS: &[Panel] = &[
             "../../plugins/options/ui/chain.tsx",
             "../../plugins/options/ui/fork.tsx",
             "../../plugins/options/ui/BuilderEditor.tsx",
+            "../../plugins/options/ui/BuilderDialogs.tsx",
             "../../plugins/options/ui/Stats.tsx",
         ],
         reads: &[
             (DataProduct::Chains, &[Opt]),
+            (DataProduct::Quotes, &[Equity, Index]),
             (DataProduct::Statistics, &[Equity, Index]),
         ],
         page: Some(("Option chain", &[DataProduct::Chains])),
@@ -310,7 +333,7 @@ pub const PANELS: &[Panel] = &[
         #[cfg(test)]
         title: "Order ticket",
         #[cfg(test)]
-        files: &["trade/Ticket.tsx"],
+        files: &["trade/Ticket.tsx", "shell/Approvals.tsx"],
         reads: &[(DataProduct::Quotes, ANY), (DataProduct::Chains, &[Opt])],
         page: None,
     },
@@ -1718,7 +1741,7 @@ mod tests {
 
     /// Each reader by name: one naming its product as its first word, or one
     /// that reads its own.
-    const READERS: [(&str, Option<DataProduct>); 15] = [
+    const READERS: [(&str, Option<DataProduct>); 16] = [
         ("useProduct", None),
         ("useProductEach", None),
         ("getProduct", None),
@@ -1734,6 +1757,7 @@ mod tests {
         ("getBars", Some(DataProduct::Bars)),
         ("useQuote", Some(DataProduct::Quotes)),
         ("useQuotes", Some(DataProduct::Quotes)),
+        ("useDetails", Some(DataProduct::Details)),
     ];
 
     fn words() -> Vec<DataProduct> {

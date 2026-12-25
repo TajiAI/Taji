@@ -1,7 +1,7 @@
 {
   "date": "2026-12-04",
-  "commit": "d0bcfb3d0c534f19676f0ba8936df39b8dc268de",
-  "ran": "Darwin 27.2.0 arm64",
+  "commit": "686797df68f37d635b05461cadd040d4c5c9117c",
+  "ran": "Darwin 27.3.0 arm64",
   "sources": {
     "broken/main.py": "7eadc598b392eecdf446a14841ecc877d5c21501ca53cb29c8ed1bbcd6706a12",
     "calls.json": "a0ecec61cde675502fac90916f83ef018b13ee09cfd5f5825da3702ebae2c3de",
@@ -13,11 +13,11 @@
   },
   "outputs": {
     "check.json": "ddca951901b87758339b2d53787d5a3d576a2d3b3b434e402d526e26808b3fec",
-    "edit.json": "68a7371ad24d8cc49bdea4cebc4de33f82d5d873c4f18064d6bd29ab2854a879",
+    "edit.json": "71e7ae6afd252997e9d8a41dc9b54b695b078875e7e09633ee123130b92ca822",
     "score-ts.json": "1a19921552e0d1eb743ffff4b9c02ce36318668a9992debac4ff7d997b83a919",
     "score.json": "3da765f3dd1251adf5920476f1d48b0e17a36136c5c3d53e856959ed3a5f20ad",
-    "versions.json": "1315b7ac72f4a8ff0a419d1629b1ef82959c7c89f4700bdc10279e277e843b0b",
-    "write-ts.json": "4247a26e81b956a52665097863d02f564e9ae6806ed3836862bdf75edbad1b00",
-    "write.json": "a4df3e948759e1e78543857210d35aa9f0d8775df963e0de026f841424480548"
+    "versions.json": "567ab7ae2295f1bf23c6168faa5d5abf208a68bb0215a407d5e484bb69b6e220",
+    "write-ts.json": "8c0174187c69ab3de7c755fb030c87ac1466b87004c79b7f6e304fd061f6f6a8",
+    "write.json": "245b201f9866199a9e9ae923e6c22e79c450f3cf02be81b62d72f4647a6829cb"
   }
 }

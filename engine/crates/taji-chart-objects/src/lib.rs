@@ -1,11 +1,11 @@
 //! Chart objects: indicators and annotations under one [`ChartObject`] trait. Ids and
-//! provenance, the HLC-tagged undo log, the R-tree spatial index, annotation primitives
-//! and their store, and the agent command envelope (schemas, ingest, validation).
+//! provenance, the HLC-tagged undo log, annotation primitives and their store, and the
+//! agent command envelope (schemas, ingest, validation).
 //!
-//! [`ChartObjectState`] keeps `objects` and `spatial_index` in sync through `add`,
-//! `remove` and `mutate`. [`record_and_apply`] ([`recording`]) is the only production
-//! recording entry point; it captures the pre-state snapshot per the truth table in
-//! [`undo`]. `IndicatorBinding` is host-private, not defined here.
+//! [`ChartObjectState`] holds the objects and their undo log. [`record_and_apply`]
+//! ([`recording`]) is the only production recording entry point; it captures the
+//! pre-state snapshot per the truth table in [`undo`]. `IndicatorBinding` is
+//! host-private, not defined here.
 
 #![forbid(unsafe_code)]
 
@@ -24,7 +24,6 @@ pub mod recording;
 pub mod registry;
 pub mod snapshot;
 pub mod source;
-pub mod spatial;
 pub mod store;
 pub mod undo;
 
@@ -61,6 +60,5 @@ pub use snapshot::{
     AnnotationSnapshot, ChartObjectSnapshot, ChartObjectSnapshotPayload, IndicatorBindingSnapshot,
 };
 pub use source::{ChartObjectSource, DeskId, ObjectOwner, TurnId};
-pub use spatial::{SpatialEntry, SpatialIndex, SpatialIndexError};
 pub use store::{AnnotationFilter, AnnotationRecord, AnnotationSet, AnnotationStore};
 pub use undo::{EditSeq, UNDO_STACK_CAPACITY, UndoAct, UndoLogEntry, UndoStack};

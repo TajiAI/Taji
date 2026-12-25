@@ -1630,12 +1630,12 @@ export function install(scene: Scene): () => void {
       push();
     }, 50);
   };
-  // A desk's chat opens on every frame the kernel holds of it, as the kernel's subscription does.
+  // A desk's chat opens on every frame the kernel holds of it, then `replayed`, as the kernel's subscription does.
   const agentAuthed = (agent: LiveSocket) => void agents.add(agent);
   const subscribed = (agent: LiveSocket, ask: Ask) => {
     if (ask.type === "unsubscribe") return void agent.chats.delete(ask.id);
     if (ask.agent) agent.chats.set(ask.id, ask.agent);
-    agent.frame((kept.get(ask.agent ?? "") ?? []).map(([event, data]) => ({ type: "agent", id: ask.id, event, data })));
+    agent.frame([...(kept.get(ask.agent ?? "") ?? []), ["replayed", {}] as const].map(([event, data]) => ({ type: "agent", id: ask.id, event, data })));
   };
   // A bar subscription's history and status are the scene tree's `chart/series` for the pair, as the kernel frames them
   // (no history frame for no rows); then it hears `__bar`.
@@ -1883,9 +1883,11 @@ export function install(scene: Scene): () => void {
     const tick = Number(barsOfItem(scene.tree, item)?.instrument?.facts.ticks?.[0]?.increment);
     return tick > 0 ? tick : undefined;
   };
-  /** `get/depth`'s answer folded as `query`'s `ticks` and `levels` ask (the kernel's `DepthFold`), on the symbol's tick; any other answer as it is. */
+  /** `get/depth`'s answer folded as `query`'s `ticks` and `levels` ask (the kernel's `DepthFold`), on the symbol's tick, and
+   *  `get/corporate_actions`' the ex-dates of its `from` and `to`; any other answer as it is. */
   const folded = (at: string, answer: { rows?: Record<string, unknown>[] }, query: URLSearchParams) => {
-    const [ticks, levels] = [query.get("ticks"), query.get("levels")];
+    const [ticks, levels, from, to] = ["ticks", "levels", "from", "to"].map((word) => query.get(word));
+    if (at === "get/corporate_actions" && answer.rows && from && to) return { ...answer, rows: answer.rows.filter(({ ex_date }) => typeof ex_date !== "string" || (from <= ex_date && ex_date <= to)) };
     return at === "get/depth" && answer.rows && (ticks !== null || levels !== null)
       ? { ...answer, rows: foldDepth(answer.rows, Number(ticks ?? 1), levels === null ? undefined : Number(levels), tickOf(query.get("symbols"))) }
       : answer;
@@ -2384,8 +2386,8 @@ export function install(scene: Scene): () => void {
       // The details' surface read (every strike, the default smile) the scene holds none for: no linked
       // source serves its chain. A drawer's read naming expiries stays unanswered.
       if (at === "options/surface" && url.searchParams.get("strikes") === "all" && !url.searchParams.has("expiries")) return json(501, { error: "not_served", product: "chains", class: "option", skipped: [] });
-      // A chart's event badges read these; a scene that names no answer has no provider serving them.
-      if (["get/earnings", "get/corporate_actions", "get/news"].includes(at)) return unserved(at.slice(4));
+      // A chart's event badges, a company's calls and a fund's holdings; a scene that names no answer has no provider serving them.
+      if (["get/earnings", "get/corporate_actions", "get/news", "get/transcripts", "get/constituents"].includes(at)) return unserved(at.slice(4));
     }
     if (request.method === "POST" && path.startsWith("/verb/")) {
       const at = path.slice("/verb/".length);
@@ -2760,13 +2762,20 @@ export function install(scene: Scene): () => void {
           return commit({ ...was, ...kept, popup: newId, panes: [...was.panes, newPane] }, [newId]);
         }
       }
-      // `chart/set_provider` keeps the pin (null clears it) on the pane's view and frames it, as the kernel does; the window
-      // streams the pinned pair.
-      const pinned = /^desk\/([^/]+)\/chart\/set_provider$/.exec(at);
+      // `chart/set_provider` keeps the pin (null clears it) on a chart's view and frames it, as the kernel does; the window
+      // streams the pinned pair. Any other pane's is on its layout row.
+      const pinned = /^desk\/([^/]+)\/chart(?:\/\d+)?\/set_provider$/.exec(at);
       const pinning = body as { pane_id?: number; provider?: string | null } | null;
       if (pinned && pinning?.pane_id !== undefined) {
         const path = `desk/${pinned[1]!}/chart/${pinning.pane_id}/view`;
         const was = scene.tree[path] as ViewPicks | undefined;
+        const layoutAt = `desk/${pinned[1]!}/layout`;
+        const held = scene.tree[layoutAt] as LayoutNode | undefined;
+        if (!was && held?.panes.some((pane) => pane.paneId === pinning.pane_id)) {
+          scene.tree[layoutAt] = { ...held, panes: held.panes.map((pane) => (pane.paneId === pinning.pane_id ? { ...pane, provider: pinning.provider ?? undefined } : pane)) };
+          mock.__push("changed", { path: layoutAt });
+          return json(200, { node: layoutAt });
+        }
         if (!was) return json(404, { error: "not_found", reason: `no pane ${pinning.pane_id}` });
         scene.tree[path] = { ...was, pin: pinning.provider ?? null };
         return chartSent(path);
@@ -3152,12 +3161,20 @@ export function install(scene: Scene): () => void {
         return json(200, { session: chat!.session });
       }
       // An approve or a decline moves the pending row off `pending` and frames `approvals`, as the kernel does; a row not pending is its 409.
-      const decided = /^approvals\/([^/]+)\/(approve|decline)$/.exec(at);
+      // An edit declines a pending one and leaves its order in the ticket (`Scene.taken`), a held draft its 409.
+      const decided = /^approvals\/([^/]+)\/(approve|decline|edit)$/.exec(at);
       if (decided) {
         const [, id, act] = decided as unknown as [string, string, string];
-        const parked = (scene.tree.approvals ?? []) as { id: string; state: string }[];
+        const parked = (scene.tree.approvals ?? []) as { id: string; state: string; account: string }[];
         const row = parked.find((one) => one.id === id);
         if (!row) return json(404, { error: "no_approval", reason: `no approval ${id}` });
+        if (act === "edit") {
+          if (node(scene.tree, `trading/${row.account}/draft`)) return json(409, { error: "draft_occupied", reason: "the ticket holds a draft; send or clear it first" });
+          if (row.state === "pending") row.state = "declined";
+          Object.assign(scene.tree, scene.taken?.[id]);
+          for (const path of ["approvals", `trading/${row.account}/draft`, `trading/${row.account}/ticket`]) mock.__push("changed", { path });
+          return json(200, row);
+        }
         if (row.state !== "pending") return json(409, { error: "state", reason: `approval ${id} is ${row.state}`, state: row.state });
         row.state = act === "approve" ? "done" : "declined";
         mock.__push("changed", { path: "approvals" });

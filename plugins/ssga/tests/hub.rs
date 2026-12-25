@@ -1,6 +1,7 @@
 //! SSGA's holdings on the hub: over a local vendor serving a workbook, a
-//! `constituents` read of `index:$SPX` walks to `ssga` and answers its
-//! members, largest weight first; `index:$NDX` is `not_served` naming why.
+//! `constituents` read of `index:$SPX` or a fund walks to `ssga` and answers
+//! its members, largest weight first; an index it does not hold, a fund it does
+//! not file and a bond fund are `not_served` naming why.
 
 use std::io::Write as _;
 use std::sync::Arc;
@@ -12,7 +13,10 @@ use taji_trading::hub::fake::{self, store as a_store};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-const FILE: &str = "/library-content/products/fund-data/etfs/us/holdings-daily-us-en-spy.xlsx";
+/// `fund`'s file, its ticker in lower case.
+fn file(fund: &str) -> String {
+    format!("/library-content/products/fund-data/etfs/us/holdings-daily-us-en-{fund}.xlsx")
+}
 
 /// A one-sheet workbook of `rows`, each cell an inline string or a number.
 fn workbook(rows: &[&[&str]]) -> Vec<u8> {
@@ -84,16 +88,16 @@ fn spy() -> Vec<u8> {
     workbook(&[
         &["Fund Name:", "State Street SPDR S&amp;P 500 ETF Trust"],
         &["Holdings:", "As of 01-Dec-2026"],
-        &["Name", "Ticker", "Identifier", "SEDOL", "Weight"],
+        &["Name", "Ticker", "Identifier", "Weight", "Local Currency"],
         &[
             "BERKSHIRE HATHAWAY INC CL B",
             "BRK.B",
             "000000DD4",
-            "0000002",
             "1.5",
+            "USD",
         ],
-        &["APPLE INC", "AAPL", "000000AA0", "0000001", "8.25"],
-        &["US DOLLAR", "-", "-", "-", "0.125"],
+        &["APPLE INC", "AAPL", "000000AA0", "8.25", "USD"],
+        &["US DOLLAR", "-", "-", "0.125", "USD"],
         &["Portfolio holdings are as of the date indicated."],
     ])
 }
@@ -120,7 +124,7 @@ async fn get(
     let now = taji_plugin::clock::now().as_second();
     let g = Get::new(
         DataProduct::Constituents,
-        vec![symbol.parse().expect("an index")],
+        vec![symbol.parse().expect("an item")],
         now,
     );
     let answer = (hub.get(&g, &Policy::default(), now).await?).expect("rows, not a miss");
@@ -137,12 +141,31 @@ async fn get(
     Ok((part.provider, symbols, unquoted))
 }
 
+/// SPX's members, SPY's; a made-up sector fund's, holding a future and cash
+/// beside its stocks; a bond fund has none, an index and a fund SSGA does not
+/// file (its site's HTML 404) no holdings.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_hub_answers_spxs_members_from_ssga() {
+async fn the_hub_answers_a_funds_members_and_says_why_it_has_none() {
     let server = MockServer::start().await;
+    let sector = workbook(&[
+        &["Holdings:", "As of 01-Dec-2026"],
+        &["Name", "Ticker", "Identifier", "Weight", "Local Currency"],
+        &["SAMPLE SOFT INC", "SMPL", "000000AA0", "4.5", "USD"],
+        &["EXAMPLE CHIPS INC", "EXCH", "000000BB0", "9.5", "USD"],
+        &["SAMPLE INDEX FUT DEC26", "IXZZ6", "-", "0.25", "USD"],
+        &["US DOLLAR", "CASH_USD", "-", "0.5", "USD"],
+    ]);
+    let bonds = workbook(&[
+        &["Holdings:", "As of 01-Dec-2026"],
+        &["Name", "Identifier", "SEDOL", "Weight", "Coupon"],
+        &["EXAMPLE CORP 2031", "000000CC0", "0000003", "0.75", "5.5"],
+    ]);
+    serve(&server, "spy", spy()).await;
+    serve(&server, "simf", sector).await;
+    serve(&server, "simb", bonds).await;
     Mock::given(method("GET"))
-        .and(path(FILE))
-        .respond_with(ResponseTemplate::new(200).set_body_bytes(spy()))
+        .and(path(file("simq")))
+        .respond_with(ResponseTemplate::new(404).set_body_string("<html>Not found</html>"))
         .mount(&server)
         .await;
     let (_tmp, hub) = hub(&server);
@@ -151,14 +174,32 @@ async fn the_hub_answers_spxs_members_from_ssga() {
     assert_eq!(provider, Some(ssga::provider()));
     assert_eq!(symbols, ["AAPL", "BRK.B"]);
     assert_eq!(unquoted, 2, "no quoter: the day figures null");
+    let (provider, symbols, _) = get(&hub, "equity:SIMF").await.expect("answered");
+    assert_eq!(provider, Some(ssga::provider()));
+    assert_eq!(symbols, ["EXCH", "SMPL"]);
 
-    match get(&hub, "index:$NDX").await {
+    refused(&hub, "index:$NDX", "$NDX").await;
+    refused(&hub, "equity:SIMB", "file of SIMB names no US ticker").await;
+    refused(&hub, "equity:SIMQ", "ssga files no holdings of SIMQ").await;
+}
+
+/// `item` is `not_served`, `ssga` saying `why`.
+async fn refused(hub: &Hub, item: &str, why: &str) {
+    match get(hub, item).await {
         Err(ReadError::NotServed { skipped, .. }) => assert!(
-            (skipped.iter()).any(|s| s.provider == ssga::provider() && s.reason.contains("$NDX")),
+            (skipped.iter()).any(|s| s.provider == ssga::provider() && s.reason.contains(why)),
             "{skipped:?}"
         ),
         other => panic!("not served: {other:?}"),
     }
+}
+
+async fn serve(server: &MockServer, fund: &str, file_of: Vec<u8>) {
+    Mock::given(method("GET"))
+        .and(path(file(fund)))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(file_of))
+        .mount(server)
+        .await;
 }
 
 /// What `FACTS` declares is what the workbook's decoded rows fill.
@@ -168,26 +209,31 @@ fn the_decoded_rows_fill_what_facts_declares() {
     use taji_plugin::vendor::brokerage::read::Filled;
     use taji_plugin::vendor::{Rows, Unit};
 
-    let ask = Unit {
-        product: DataProduct::Constituents,
-        class: InstrumentClass::Index,
-        asked: Some("index:$SPX".parse().unwrap()),
-        from: None,
-        to: None,
-        limit: None,
-        words: Default::default(),
-        refresh: false,
-    };
     let facts = &ssga::source::FACTS;
-    let page = bytes::Bytes::from(spy());
-    let raw = (facts.parse)(ssga::FORMAT, &[page], &ask, 0).expect("parsed");
-    let Rows::Constituents(rows) = (facts.rows)(DataProduct::Constituents, &raw, 0) else {
-        panic!("constituents rows")
-    };
-    taji_plugin::vendor::assert_fills(
-        facts,
-        InstrumentClass::Index,
-        DataProduct::Constituents,
-        rows.iter().flat_map(Filled::filled),
-    );
+    for (class, item) in [
+        (InstrumentClass::Index, "index:$SPX"),
+        (InstrumentClass::Equity, "equity:SPY"),
+    ] {
+        let ask = Unit {
+            product: DataProduct::Constituents,
+            class,
+            asked: Some(item.parse().unwrap()),
+            from: None,
+            to: None,
+            limit: None,
+            words: Default::default(),
+            refresh: false,
+        };
+        let page = bytes::Bytes::from(spy());
+        let raw = (facts.parse)(ssga::FORMAT, &[page], &ask, 0).expect("parsed");
+        let Rows::Constituents(rows) = (facts.rows)(DataProduct::Constituents, &raw, 0) else {
+            panic!("constituents rows")
+        };
+        taji_plugin::vendor::assert_fills(
+            facts,
+            class,
+            DataProduct::Constituents,
+            rows.iter().flat_map(Filled::filled),
+        );
+    }
 }

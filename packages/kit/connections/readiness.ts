@@ -14,6 +14,19 @@ export type State = "ready" | "link" | "none";
 const CLASS_WORDS: Record<string, string> = { equity: "equities", option: "options", future: "futures", crypto: "crypto", index: "indexes", future_option: "future options" };
 
 export const classWord = (cls: string) => CLASS_WORDS[cls] ?? cls;
+const PRODUCT_WORDS: Record<string, string> = {
+  bars: "bars", quotes: "quotes", trades: "trades", depth: "order book", chains: "chains",
+  corporate_actions: "dividends and splits", earnings: "earnings", news: "news", fundamentals: "statements",
+  search: "search", details: "profile and stats", screener: "screener", economic: "economic releases",
+  option_flow: "option flow", imbalance: "auction imbalances", statistics: "daily statistics", status: "trading status", instrument: "contract specs",
+  filings: "filings", filing_sections: "filing sections", insider_trades: "insider trades", holdings: "institutional holdings",
+  ownership_stakes: "ownership stakes", executive_comp: "executive pay", political_trades: "politicians' trades", ipos: "IPOs",
+  estimates: "analysts' estimates", ratings: "analysts' ratings", transcripts: "earnings calls",
+  constituents: "index and fund members", index_daily: "index history",
+};
+/** A product in the user's words; one with none of its own (a plugin's) by its name, spaced. */
+export const productWord = (product: string): string => PRODUCT_WORDS[product] ?? product.replaceAll("_", " ");
+
 /** `names` as a list: `a, b or c`. */
 const either = (names: string[], last: string) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} ${last} ${names.at(-1)}`);
 

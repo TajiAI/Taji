@@ -245,7 +245,7 @@ Where no linked source streams the product, Taji reads now at open and at each m
 
 ## Row shapes
 
-A `read` call carries a `ReadAsk`; every key is present.
+A `read` call carries a `ReadAsk`; every key but `bodies` is present.
 
 | Key | Type | Meaning |
 |---|---|---|
@@ -257,6 +257,7 @@ A `read` call carries a `ReadAsk`; every key is present.
 | `to` | integer or `null` | UTC seconds, exclusive; `null` open |
 | `limit` | integer or `null` | the most rows asked; `null` no limit |
 | `words` | object of strings | the product's other words, as asked |
+| `bodies` | object of strings, optional | recorded vendor response bodies, keyed by file name; sent by the expected-answer check alone, absent in live reads |
 
 ```text
 ← {"id":7,"read":{"source":"acme","product":"acme.levels","class":"index","asked":"$TOY","from":1704067200,"to":1706832000,"limit":null,"words":{}}}
@@ -382,7 +383,7 @@ A `chains` read (`class` `option`, `asked` the underlying, `words` the ask's cha
 
 ### `EarningsRow`
 
-An `earnings` read (`class` `equity`, `asked` the symbol) answers `{"rows": [EarningsRow]}`, read at `history` and keyed by `ts_utc`. A row states only what the vendor states. The kernel adds `item`, `name`, `primary`, `provider`, `revenue_estimate_provider`, `revenue_actual_provider`, `eps_surprise`, `eps_surprise_pct`, `revenue_surprise` and `revenue_surprise_pct`; a row that states any of them refuses the answer.
+An `earnings` read (`class` `equity`, `asked` the symbol) answers `{"rows": [EarningsRow]}`, read at `history` and keyed by `ts_utc`. A row states only what the vendor states, its own `eps_surprise`, `eps_surprise_pct`, `revenue_surprise` and `revenue_surprise_pct` among it: the kernel works out the ones left out. The kernel adds `item`, `name`, `primary`, `provider`, `revenue_estimate_provider` and `revenue_actual_provider`; a row that states any of them refuses the answer.
 
 | Key | Type | Meaning |
 |---|---|---|

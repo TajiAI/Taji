@@ -44,6 +44,10 @@ export function grow(parts: (HTMLElement | null | undefined)[], from: Element | 
     });
 }
 
+/** The same parts moved to a new place: each slides the `dx` px it came by in `--dur-2`. */
+export const slide = (parts: (HTMLElement | null)[], dx: number, still: boolean) =>
+  still ? [] : parts.filter((part) => part !== null).map((part) => animate(part, { x: [dx, 0] }, { duration: token("--dur-2") / 1000, ease: "easeOut" }));
+
 /** `corner` names its radius token: `--r-glass` for a menu, `--r-glass-dialog` for a dialog or the ticket, `--r-alert` for
  * an Alert, `--r-capsule` for the dock, `--r-plate` for the composer's plate; `drag`, a dialog's, moves it by its `[data-drag]` head (`drag.ts`). */
 export default function Float({ className, ref, onPointerDown, corner = "--r-glass", drag = false, ...rest }: HTMLAttributes<HTMLDivElement> & { ref?: Ref<HTMLDivElement>; corner?: "--r-glass" | "--r-glass-dialog" | "--r-alert" | "--r-capsule" | "--r-plate"; drag?: boolean }) {

@@ -248,11 +248,6 @@ input.text-note{color:var(--ink);background:var(--ground);box-shadow:0 0 0 1px v
 .sheet .sh-said{max-width:320px;font-size:var(--fs-micro);color:var(--over)}
 .drawing-bar .said{max-width:320px;padding:var(--sp-4) 0;font-size:var(--fs-micro);color:var(--over)}
 
-/* the undo note, bottom-left over the time axis */
-.undo-note{position:absolute;left:12px;bottom:calc(var(--axis-time) + 12px);z-index:6;padding:var(--sp-6) var(--sp-12);
-  font-size:var(--fs-micro);color:var(--ink-2);pointer-events:none}
-.undo-note .refused{color:var(--over)}
-
 /* the GPU-lost alert (Lost.tsx), centred over the dead plot */
 .pane-lost{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:6;display:flex;align-items:center;gap:var(--sp-12);
   padding:var(--sp-8) var(--sp-12);background:var(--ground);border:1px solid var(--line-strong);border-radius:var(--r-card);
@@ -478,7 +473,7 @@ input.text-note{color:var(--ink);background:var(--ground);box-shadow:0 0 0 1px v
    its used share; full, the share in the problem's red. Its card, 340 wide: who served the chart (a strip of its
    segments and gaps, the providers' dots under it), a section per login it spends (each scope a row: name, what it
    serves as icons, pills, the clear ring and count; under it the meter or a small cap's slots and the share), then the
-   source switch */
+   source list */
 .lg-limits{display:flex;align-items:center;height:24px;padding:0 var(--sp-4);pointer-events:auto}
 .rl-chip{display:inline-flex;align-items:center;gap:var(--sp-6);height:18px;padding:0 var(--sp-8);border:0;border-radius:9px;
   background:var(--st-closed-bg);color:var(--ink-2);font:inherit;font-size:var(--fs-dense);line-height:1;text-shadow:none;cursor:default}
@@ -509,6 +504,7 @@ input.text-note{color:var(--ink);background:var(--ground);box-shadow:0 0 0 1px v
 :is(.rl-strip i,.rl-src)[data-n="4"]{--c:var(--series-4)}
 @keyframes rl-grow{from{transform:scaleX(0);opacity:0}}
 .rl-who{display:flex;flex-wrap:wrap;gap:var(--sp-4) var(--sp-12);margin-top:var(--sp-8);font-size:var(--fs-dense);line-height:16px;color:var(--ink-2)}
+.rl-built{margin:var(--sp-4) 0 0;font-size:var(--fs-dense);line-height:16px;color:var(--ink-3)}
 .rl-src{display:inline-flex;align-items:center;gap:var(--sp-6);white-space:nowrap}
 .rl-src[data-live]{color:var(--ink)}
 .rl-dot{flex:none;width:6px;height:6px;border-radius:50%;background:var(--c)}
@@ -542,9 +538,6 @@ input.text-note{color:var(--ink);background:var(--ground);box-shadow:0 0 0 1px v
 .rl-row[data-level="full"] :is(.rl-meter>i,.rl-slots i[data-on]){background:var(--st-problem)}
 .rl-row[data-level="warn"] .rl-pct{color:var(--st-delay)}
 .rl-row[data-level="full"] .rl-pct{color:var(--st-problem)}
-.rl-switch .rl-pick{width:100%}
-.rl-opt{display:flex;align-items:baseline;justify-content:space-between;gap:var(--sp-12);width:100%}
-.rl-why{font-size:var(--fs-dense);color:var(--ink-2)}
 @media (prefers-reduced-motion:reduce){.rl-strip i,.rl-dot{animation:none!important}}
 /* its card: 344 wide, a section per chip (the icon, then the title in its colour over 14px words), ruled
    between */
@@ -628,12 +621,10 @@ input.text-note{color:var(--ink);background:var(--ground);box-shadow:0 0 0 1px v
 .lg-ohlc i{font-style:normal;color:var(--ink);padding-right:1px}
 .lg-ind{display:flex;flex-direction:column;align-items:flex-start;text-align:left}
 /* Over a raster layer (a heatmap fills the plot), each legend row sits on the ground, since a halo alone is lost on the field. */
-.chart[data-raster] .legend :is(.lg-morph-content,.lg-ind .r,.lg-folded){width:fit-content;max-width:100%;border-radius:var(--r-card);
+.chart[data-raster] .legend :is(.lg-head,.lg-ind .r,.lg-folded){width:fit-content;max-width:100%;border-radius:var(--r-card);
   background:color-mix(in srgb,var(--ground) 90%,transparent)}
-/* the identity and OHLC, which a new symbol morphs as particles (packages/kit/ui/morph.ts useFlight) */
-.lg-morph{position:relative}
-.lg-morph-content{display:flex;flex-wrap:wrap;align-items:center;row-gap:3px;transition:opacity var(--dur-morph-fade)}
-.lg-morph .morph-gl{position:absolute;left:0;top:0;width:100%;pointer-events:none}
+/* the identity and OHLC */
+.lg-head{display:flex;flex-wrap:wrap;align-items:center;row-gap:3px}
 /* The study row: its titles (the name 3px in, its inputs in the second ink), then its values 4px on;
    hovered, the titles take the ground and Hide, Settings, Remove and More stand over the values */
 .lg-ind .r{display:flex;align-items:center;height:24px;font-size:var(--fs-body);white-space:nowrap;pointer-events:auto;margin-left:-2px}
@@ -889,7 +880,7 @@ button.sr-add:hover{background:var(--surface-2);color:var(--ink)}
   .legend .lg-fold,.lg-id .meta{display:none}
   .legend .lg-ohlc{order:2;flex-basis:100%;display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-left:0}
   .legend .lg-ohlc>span{margin-right:var(--sp-6)}
-  .lg-morph,.lg-morph-content{display:contents}
+  .lg-head{display:contents}
   /* the identity row flattens into the strip so the swatches come before the
      acts, which are the strip's last word */
   .lg-id{display:contents}
@@ -918,6 +909,10 @@ button.sr-add:hover{background:var(--surface-2);color:var(--ink)}
 .pane-dead{position:absolute;left:12px;bottom:12px;z-index:5;
   max-width:min(360px,calc(100cqw - var(--axis-price) - 24px));
   padding:8px 10px;display:flex;flex-direction:column;gap:3px}
+/* under it, a refused pin's line and its acts, which elsewhere sit under a pane's head */
+.pane-dead>.source-refused{position:static;padding:0;border:0;background:none}
+/* theatre hides the line under a head; this one is the chart's own */
+html[data-theatre] .chart[data-compact] .pane-dead>.source-refused{display:flex}
 
 /* An indicator's confirm inputs being picked: one line centred at the plot's foot, clear of the legend */
 .pane-pick{position:absolute;left:calc((100% - var(--axis-price)) / 2);bottom:calc(var(--main-below,0px) + var(--axis-time) + 12px);transform:translateX(-50%);z-index:6;
@@ -1005,7 +1000,6 @@ button.sr-add:hover{background:var(--surface-2);color:var(--ink)}
   .loadcap{left:calc(var(--axis-price) + var(--sp-8))}
   .pane-btns{right:calc(var(--sp-8) + var(--sp-2))}
   .pane-hud,.legend.lg-strip{left:calc(var(--axis-price) + var(--sp-6))}
-  .undo-note{left:calc(var(--axis-price) + 12px)}
 }
 .ctxmenu .ctx[data-disabled]{opacity:.4}
 /* A line's account (orders.tsx `tagFor`): its brokerage's mark and name beside the pill, where the chart spans accounts */

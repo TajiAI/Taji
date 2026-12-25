@@ -25,7 +25,7 @@ async function fetchAll(): Promise<void> {
   told();
 }
 
-/** Awaited once after `boot()`, before the first render; another client's change is read again as it is framed, until the returned stop. */
+/** Awaited once a token is held, before the first render; another client's change is read again as it is framed, until the returned stop. */
 export async function loadSettings(): Promise<() => void> {
   try {
     await fetchAll();
@@ -88,7 +88,8 @@ export function keep(key: string, value: unknown | null): void {
     .then((answer) => {
       if (answer.status === 200) return;
       putBack();
-      console.error(`settings: ${key} was not kept (${answer.status})`, answer.body);
+      const reason = (answer.body as { reason?: unknown } | null)?.reason;
+      console.error(`settings: ${key} was not kept (${answer.status})${typeof reason === "string" ? `: ${reason}` : ""}`, answer.body);
     })
     .catch((e) => {
       putBack();

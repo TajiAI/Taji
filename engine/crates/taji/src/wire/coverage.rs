@@ -33,8 +33,8 @@
 //! `economic` is the one read with no class, the calendar
 //! source's rows valued by the values source: whether that source is linked,
 //! the headline releases `get/economic` answers, and its offered
-//! (`Offer::classless`) and read cells; both pages
-//! render it under `## Class-less data`.
+//! (`Offer::classless`) and read cells, which both pages
+//! render under `## Class-less data`; and every source of either (`serves`).
 //!
 //! A third half, `no_adapter`, is each vendor the build audits and has no
 //! adapter for ([`no_adapter`]): what its docs, specs and SDKs offer. Its
@@ -245,6 +245,21 @@ pub struct EconomicCoverage {
     pub as_of: &'static str,
     pub offered_data: EconomicOffered,
     pub reads: EconomicReads,
+    /// Each source of the calendar or of its values, in the order an unpinned `get/economic` tries them, the calendar's first.
+    pub serves: Vec<EconomicSource>,
+}
+
+/// One source of `get/economic`; pinned, it answers with what it holds alone.
+#[derive(Serialize, JsonSchema)]
+pub struct EconomicSource {
+    /// The provider's word, as a read's `provider` takes it.
+    pub provider: &'static str,
+    /// Whether the provider is linked on this device.
+    pub linked: bool,
+    /// Whether it lists the calendar.
+    pub calendar: bool,
+    /// Whether it states the headline releases' values.
+    pub values: bool,
 }
 
 /// What the values source's spec offers: history alone.
@@ -271,7 +286,7 @@ pub struct EconomicReads {
     pub realtime: Vec<&'static str>,
 }
 
-/// How far back each history read reaches for one class, one row per product and granularity some provider serves.
+/// How far back each read reaches for one class, one row per product and granularity some provider serves: a product none holds a past of is `today`.
 #[derive(Serialize, JsonSchema)]
 pub struct ClassCoverage {
     /// One of `classes` on `data/coverage`.
@@ -585,7 +600,22 @@ fn economic(linked: &[ProviderId]) -> Option<EconomicCoverage> {
             live: reads(Span::Live),
             realtime: reads(Span::Now),
         },
+        serves: economic_sources(linked),
     })
+}
+
+/// `economic.serves`.
+fn economic_sources(linked: &[ProviderId]) -> Vec<EconomicSource> {
+    let [calendar, values] = economic::by_role();
+    let source = |p: &ProviderId, calendar| EconomicSource {
+        provider: p.wire(),
+        linked: linked.contains(p),
+        calendar,
+        values: !calendar,
+    };
+    (calendar.iter().map(|p| source(p, true)))
+        .chain(values.iter().map(|p| source(p, false)))
+        .collect()
 }
 
 /// `no_adapter`'s two halves, one row per vendor × class in the built rows'
@@ -927,7 +957,8 @@ fn row_key(product: &str, granularity: Option<Granularity>) -> String {
 
 /// `GET /read/data/coverage/<class>`: one row per (product, granularity) some
 /// provider's history serves for the class, bars at `D` and `1m` off its
-/// bars row and every other product off its `READS`. `sources` are the
+/// bars row and every other product off its `READS`, where a product with no
+/// history anywhere lists who answers it as it stands. `sources` are the
 /// linked providers, `extend` the unlinked; the row's `from` is the earliest
 /// any linked one reaches, on its key's plan. Nothing is chosen.
 /// `default_session` reads `settings`, the class's default with none.
@@ -941,6 +972,11 @@ pub fn class_coverage(
     let now = taji_types::clock::now().as_second();
     let mut rows = Vec::new();
     for product in DataProduct::ALL {
+        let reads = |provider, span| products::reads(provider).contains(&(class, product, span));
+        let past = capped()
+            .into_iter()
+            .any(|(provider, _)| reads(provider, Span::History));
+        let span = if past { Span::History } else { Span::Now };
         let granularities: &[Option<(Granularity, Interval)>] = if product == DataProduct::Bars {
             &[
                 Some((Granularity::Daily, Interval::Daily)),
@@ -954,7 +990,7 @@ pub fn class_coverage(
             let mut sources = Vec::new();
             let mut extend = Vec::new();
             for (provider, cap) in capped() {
-                let serves = products::reads(provider).contains(&(class, product, Span::History))
+                let serves = reads(provider, span)
                     && interval.is_none_or(|interval| {
                         cap.classes.contains(&class) && cap.intervals_of(class).contains(&interval)
                     });
@@ -980,19 +1016,20 @@ pub fn class_coverage(
                     ),
                     (None, Some((_, _, from, history))) => (from.map(str::to_string), *history),
                     (None, None)
-                        if matches!(
-                            product,
-                            DataProduct::Bars
-                                | DataProduct::Trades
-                                | DataProduct::Depth
-                                | DataProduct::CorporateActions
-                                | DataProduct::News
-                                | DataProduct::Statistics
-                                | DataProduct::Imbalance
-                                | DataProduct::Status
-                                | DataProduct::Series
-                                | DataProduct::Quotes
-                        ) =>
+                        if past
+                            && matches!(
+                                product,
+                                DataProduct::Bars
+                                    | DataProduct::Trades
+                                    | DataProduct::Depth
+                                    | DataProduct::CorporateActions
+                                    | DataProduct::News
+                                    | DataProduct::Statistics
+                                    | DataProduct::Imbalance
+                                    | DataProduct::Status
+                                    | DataProduct::Series
+                                    | DataProduct::Quotes
+                            ) =>
                     {
                         (None, "range")
                     }
@@ -1463,7 +1500,7 @@ pub fn data_word(word: &str) -> Option<Value> {
             "Which table: `fundamentals`' `income`, `balance`, `cash_flow`, `ratios`, `analyst`, `short_interest`, `short_volume`, `float`; `statistics`' `stats`, `hv`, `iv`, `fee_rate`, `histogram`.",
         ),
         "period" => text(
-            "A named span: `chains`' expiries (`this_week`, `this_month`, `next_30_days`, …), a `statistics` or `filings` period.",
+            "A named span: `chains`' expiries (`this_week`, `this_month`, `next_30_days`, …), a `statistics` or `filings` period, or `estimates`' `annual` or `quarterly` (both without it).",
         ),
         "after" => text(
             "`statistics`: a `YYYY-MM-DD` date; adds each symbol's `implied_move`, the at-the-money straddle on the first expiry after it over the spot.",
@@ -1526,6 +1563,9 @@ pub fn data_word(word: &str) -> Option<Value> {
         "roles" => text("Insider roles kept, a comma list."),
         "min_value" => text("The smallest transaction value kept, by magnitude."),
         "politician" => text("One member of Congress, by name."),
+        "call" => text(
+            "One earnings call by its fiscal quarter (`2025Q3`), a row per speaker's turn; without it, the list of calls.",
+        ),
         "filer" => text("One 13F filer, by CIK."),
         "quarter" => text("One calendar quarter of holdings."),
         "quarters" => count(1, None, "How many quarters of holdings."),
@@ -1561,6 +1601,9 @@ pub fn data_word(word: &str) -> Option<Value> {
         "countries" => {
             text("Two-letter country codes, a comma list, any case; every one where absent.")
         }
+        "calc" => text(
+            "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+        ),
         "chart" => text("The chart, `desk/<id>/chart[/<pane>]`."),
         "binding" => text("The indicator binding's object id."),
         _ => return None,
@@ -1568,14 +1611,14 @@ pub fn data_word(word: &str) -> Option<Value> {
 }
 
 /// A core data route's words as a JSON Schema object: `get/<product>`'s
-/// `class`, `provider`, `refresh`, `wait`, `cursor` and its `takes`, each
+/// `class`, `provider`, `refresh`, `wait`, `cursor`, `calc` and its `takes`, each
 /// word its `requires` names alone required; `None` off a data route.
 #[must_use]
 pub fn data_route_words(route: &str) -> Option<Value> {
     let read = route.strip_prefix("/get/")?;
     let (words, required): (Vec<&str>, Vec<&str>) = match DataProduct::of_wire(read) {
         Some(product) if DataProduct::ALL.contains(&product) => {
-            let words = ["class", "provider", "refresh", "wait", "cursor"]
+            let words = ["class", "provider", "refresh", "wait", "cursor", "calc"]
                 .into_iter()
                 .chain(takes(product))
                 .collect();
@@ -1593,12 +1636,21 @@ pub fn data_route_words(route: &str) -> Option<Value> {
                     .takes()
                     .iter()
                     .copied()
-                    .chain(["provider"])
+                    .chain(["provider", "calc"])
                     .collect(),
                 vec!["from", "to"],
             ),
-            "ipos" => (DataProduct::Ipos.takes().to_vec(), vec!["from", "to"]),
-            "series" => (vec!["symbols", "from", "to", "limit"], vec!["symbols"]),
+            "ipos" => (
+                (DataProduct::Ipos.takes().iter().copied())
+                    .chain(["calc"])
+                    .collect(),
+                vec!["from", "to"],
+            ),
+            "series" => (
+                vec!["symbols", "from", "to", "limit", "calc"],
+                vec!["symbols"],
+            ),
+            "calc" => (vec!["calc", "at"], vec!["calc"]),
             "indicators" => (
                 vec!["chart", "binding", "from", "to"],
                 vec!["chart", "binding"],
@@ -2685,6 +2737,33 @@ mod tests {
         assert_eq!(default_session(InstrumentClass::Future), "extended");
     }
 
+    /// A product no provider holds a past of, a fund's holdings or a pair's
+    /// quote, has a row still: who answers it as it stands.
+    #[test]
+    fn a_product_served_only_as_it_stands_names_its_providers() {
+        let _vendors = crate::wire::fixture::composed();
+        let extends = |class, product: &str| {
+            let node = to_wire(class_coverage(class, &[], &Grants::default(), None));
+            let row = (node["rows"].as_array().expect("rows").iter())
+                .find(|row| row["product"] == product)
+                .unwrap_or_else(|| panic!("no {product} row in {node}"))
+                .clone();
+            (row["extend"].as_array().expect("extend").iter())
+                .map(|e| (e["link"].clone(), e["history"].clone()))
+                .collect::<Vec<_>>()
+        };
+        let fmp = (json!("fmp"), json!("today"));
+        assert!(extends(InstrumentClass::Equity, "constituents").contains(&fmp));
+        assert!(extends(InstrumentClass::Forex, "quotes").contains(&fmp));
+        // One with a past lists who holds it, not who only answers now.
+        let quotes = extends(InstrumentClass::Equity, "quotes");
+        assert!(
+            quotes.iter().all(|(_, history)| history == "range"),
+            "{quotes:?}"
+        );
+        assert!(!quotes.iter().any(|(link, _)| link == "fmp"), "{quotes:?}");
+    }
+
     /// A future's intraday bars rows offer both its views off every linked
     /// source, its daily rows `regular` alone.
     #[test]
@@ -2849,6 +2928,9 @@ mod tests {
                         "short_interest",
                         "analyst"
                     ]),
+                    (Some("fmp"), Some("equity")) => {
+                        json!(["income", "balance", "cash_flow", "float", "analyst"])
+                    }
                     (Some("massive"), Some("equity")) => json!([
                         "income",
                         "balance",
@@ -3092,6 +3174,7 @@ mod tests {
             .map(|s| {
                 let tick = QuoteTick {
                     volume: None,
+                    day: None,
                     symbol: "SPY".into(),
                     class: InstrumentClass::Equity,
                     provider: alpaca,
@@ -3131,6 +3214,7 @@ mod tests {
                 chat: None,
                 client: None,
                 by: None,
+                asked: None,
                 pane: None,
             };
             super::super::data::intercept(&request, &store, &plane, AT + 3_600, &|_| None)

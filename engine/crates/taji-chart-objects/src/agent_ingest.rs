@@ -48,7 +48,7 @@
 //! `f64` (`serde_json::Number` rejects NaN/Inf), so the finiteness arm is
 //! unreachable through the only v1 caller shape (a JSON `tool_use` input). It
 //! is kept deliberately: the gate is THE chokepoint feeding f64 anchors into
-//! NaN-fragile R-tree / GPU chart-space math, and a future non-JSON transport
+//! NaN-fragile GPU chart-space math, and a future non-JSON transport
 //! (or a programmatically-built command) must not be able to bypass it. The
 //! arm is exercised directly in [`tests::layer_b_rejects_non_finite_anchor`].
 

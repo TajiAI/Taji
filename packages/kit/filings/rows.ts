@@ -49,6 +49,15 @@ export const CHANGES = "item1a-changes";
 /** The rows of a `useRows` answer; none for a refusal or no answer yet. */
 export const rowsOf = <T>(answer: RowsBody | undefined): T[] => (answer?.rows ?? []) as T[];
 
+/** Who served an answer: its rows' own providers, each once in their order, else the answer's (`RowsBody.provider`, a JSON
+ *  object by item where several served it). */
+export function providersOf(answer: Partial<RowsBody> | undefined): string[] {
+  const own = (answer?.rows ?? []).map((row) => row.provider).filter((one) => typeof one === "string");
+  const { provider } = answer ?? {};
+  const all = own.length ? own : provider?.startsWith("{") ? Object.values(JSON.parse(provider) as Record<string, unknown>).flat() : [provider];
+  return [...new Set(all.filter((one) => typeof one === "string"))];
+}
+
 /** A search's count of every hit, its `summary.total` (one part, keyed by its symbol or `""`). */
 export function totalOf(answer: RowsBody | undefined): number | null {
   const total = Object.values(answer?.summary ?? {})[0]?.total;

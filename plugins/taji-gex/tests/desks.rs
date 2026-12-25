@@ -241,12 +241,12 @@ impl Kernel {
     /// The plugin's hello, answered with the kernel's naming `desks` on a
     /// boot that keeps their records.
     fn started(home: &Path, desks: &[&str]) -> Self {
-        Self::greeted(home, desks, true)
+        Self::greeted(home, desks, &json!({ "records": true }))
     }
 
-    /// [`Self::started`] on a boot that keeps records or, as a snapshot or
-    /// stateless one, none.
-    fn greeted(home: &Path, desks: &[&str], records: bool) -> Self {
+    /// [`Self::started`] with what else the hello says: `records` false on a
+    /// snapshot or stateless boot, `replay` where the feeds are played.
+    fn greeted(home: &Path, desks: &[&str], said: &Value) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_taji-gex"))
             .env_clear()
             .env("HOME", home)
@@ -272,10 +272,10 @@ impl Kernel {
             next_id: 1,
         };
         assert_eq!(k.next()["hello"], "taji-plugin/1");
-        k.send(
-            &json!({ "hello": "taji-plugin/1", "taji": "0.3.0", "desks": desks,
-            "records": records }),
-        );
+        let mut hello = json!({ "hello": "taji-plugin/1", "taji": "0.3.0", "desks": desks });
+        let said = said.as_object().unwrap().clone();
+        hello.as_object_mut().unwrap().extend(said);
+        k.send(&hello);
         k
     }
 
@@ -389,7 +389,7 @@ fn levels_read_the_watch_list_of_their_desk() {
         }
         assert_eq!(
             ask["scan"],
-            json!({ "product": "chains", "symbols": ["equity:SPY"], "at": end(TUE), "from": ny(MON), "credit": 16 })
+            json!({ "product": "chains", "symbols": ["equity:SPY"], "at": end(TUE), "from": ny(MON), "words": { "strikes": "all" }, "credit": 16 })
         );
         vec![
             json!({ "ask": n, "ok": { "scan": 0 } }),
@@ -499,9 +499,9 @@ fn the_recorder_is_named_the_first_64_watched_symbols() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// A watched symbol of no held chain day says what is missing and what starts it.
+/// A watched symbol of no held chain day says what is missing.
 #[test]
-fn a_watched_symbol_of_no_held_day_says_what_starts_one() {
+fn a_watched_symbol_of_no_held_day_says_so() {
     let home = home("no-day", &["D1"]);
     let mut k = Kernel::started(&home, &["D1"]);
     let id = k.verb(
@@ -525,13 +525,6 @@ fn a_watched_symbol_of_no_held_day_says_what_starts_one() {
     assert_eq!(row["levels"], Value::Null);
     assert_eq!(row["missing"]["status"], 409, "{row}");
     assert_eq!(row["missing"]["error"], "not_held", "{row}");
-    assert!(
-        row["missing"]["reason"]
-            .as_str()
-            .unwrap()
-            .contains("get/chains"),
-        "{row}"
-    );
     k.finish();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -803,7 +796,7 @@ fn a_desk_whose_records_are_not_kept_is_refused_and_an_earlier_boots_folder_left
         if !folders.is_empty() {
             std::fs::write(&watch, list).unwrap();
         }
-        let mut k = Kernel::greeted(&home, &["D1"], records);
+        let mut k = Kernel::greeted(&home, &["D1"], &json!({ "records": records }));
         let watching = ("desk/{desk}/taji-gex/watch", json!({ "symbols": symbols }));
         for (route, args) in [
             watching.clone(),
@@ -983,4 +976,96 @@ fn a_backfill_past_its_days_is_refused_before_any_quote() {
     );
     k.finish();
     let _ = std::fs::remove_dir_all(&home);
+}
+
+/// What a live sub of SPY's levels tells of a chain with no quote and then a priced one, where
+/// `store` answers what Taji holds, and the queries its chain was read by. A `large` chain is over one
+/// answer's 16 MiB; a `replay` plays the feed from a recording.
+fn told_live(name: &str, mut store: Store, large: bool, replay: bool) -> (Vec<Value>, Vec<String>) {
+    let home = home(name, &[]);
+    let mut k = Kernel::greeted(&home, &[], &json!({ "records": true, "replay": replay }));
+    k.call(
+        "subscribe",
+        json!({ "subs": [{ "sub": 3, "source": "taji-gex", "product": "taji-gex.levels",
+            "class": "equity", "asked": "SPY" }] }),
+    );
+    let (mut told, mut chains) = (Vec::new(), Vec::new());
+    while told.iter().all(|line: &Value| line.get("push").is_none()) {
+        let line = k.next();
+        if line.get("stream").is_some() {
+            k.send(&json!({ "ask": line["ask"], "ok": { "feed": 1 } }));
+            for (seq, row) in [(1, unquoted(FRI)), (2, chain_row(close(FRI), true))] {
+                k.send(
+                    &json!({ "feed": 1, "seq": seq, "knowable_utc": close(FRI), "rows": [row] }),
+                );
+            }
+        } else if let Some(get) = line.get("get") {
+            let query = get["query"].as_str().unwrap();
+            let chain = get["product"] == "chains";
+            if chain {
+                chains.push(query.to_owned());
+            }
+            let ask = &line["ask"];
+            k.send(&if chain && large && !query.contains("dte_") {
+                json!({ "ask": ask, "refusal": { "status": 413, "error": "too_large", "reason": "over 16 MiB" } })
+            } else {
+                json!({ "ask": ask, "ok": { "rows": [], "knowable_utc": close(FRI) } })
+            });
+        } else if line.get("ask").is_some() {
+            store.answer(&line).iter().for_each(|reply| k.send(reply));
+        } else if line.get("shut").is_some() || line.get("push").is_some() {
+            told.push(line);
+        }
+    }
+    k.finish();
+    (told, chains)
+}
+
+/// The day's one read of the chain, at every strike.
+const WHOLE: &str = "symbols=equity%3ASPY&strikes=all";
+
+/// SPY's one contract at `day`'s close with no quote to price.
+fn unquoted(day: Date) -> Value {
+    let mut row = chain_row(close(day), true);
+    row["iv"] = Value::Null;
+    row
+}
+
+/// A live chain with no quote says so where Taji holds no day that draws, a day held while
+/// unquoted among them; levels of an earlier day stand unsaid. Once quoted it is read whole, one too
+/// large for an answer in two windows of expiries, and one played from a recording as of its batch.
+#[test]
+fn a_live_chain_says_why_while_nothing_is_drawn_and_is_then_read_whole() {
+    let shut = json!({ "shut": { "sub": 3, "reason": "Most of this symbol's options have no quotes right now, so GEX has no levels to draw. They draw once its options are quoted." } });
+    let window = |days: &str| format!("{WHOLE}&dte_from={days}");
+    let windows = [
+        WHOLE.to_owned(),
+        window("0&dte_to=14"),
+        window("15&dte_to=60"),
+    ];
+    let played = [format!("{WHOLE}&at={}", close(FRI))];
+    let empty = || Store::new(&[], |_, _| Vec::new());
+    let bare = Store::new(&[("equity:SPY", &[THU])], |_, day| vec![unquoted(day)]);
+    let drawn = Store::new(&[("equity:SPY", &[WED, THU])], |_, day| match day {
+        THU => vec![unquoted(day)],
+        _ => vec![chain_row(close(day), true)],
+    });
+    for (name, store, large, said, reads) in [
+        ("none-held", empty(), false, true, &windows[..1]),
+        ("unquoted-held", bare, false, true, &windows[..1]),
+        ("priced-held", drawn, false, false, &windows[..1]),
+        ("large", empty(), true, true, &windows[..]),
+        ("played", empty(), false, true, &played[..]),
+    ] {
+        println!("{name}");
+        let (told, read) = told_live(name, store, large, name == "played");
+        let (drawn, before) = told.split_last().unwrap();
+        assert!(drawn.get("push").is_some(), "{name}: {told:?}");
+        let said: &[Value] = if said {
+            std::slice::from_ref(&shut)
+        } else {
+            &[]
+        };
+        assert_eq!((before, &read[..]), (said, reads), "{name}");
+    }
 }

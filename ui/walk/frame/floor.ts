@@ -108,7 +108,7 @@ try {
   for (const [probe, want, what] of [
     ["place", "403 scope", "trading/taji_sim/draft/place"],
     ["link", "403 scope", "a read of link"],
-    ["quotes", "403 grant", "a get of quotes"],
+    ["quotes", "403 scope", "a get of quotes"],
     ["say", "403 scope", "outsider's echo/say"],
   ] as const) {
     await outsider.locator(`[data-eid="outsider.probe.${probe}"]`).click({ timeout: WAIT });

@@ -1,15 +1,71 @@
 [
   {
     "definition": {
+      "id": "absorption",
+      "pane": "subplot",
+      "params": {},
+      "source": "Absorption"
+    },
+    "id": "01a241ad-34c0-7dfe-af99-50df0000001b",
+    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df0000001b",
+    "series": [
+      "buyers",
+      "sellers"
+    ]
+  },
+  {
+    "definition": {
+      "id": "bar_delta",
+      "pane": "subplot",
+      "params": {},
+      "source": "Bar delta"
+    },
+    "id": "01a241ad-34c0-7dfe-af99-50df00000020",
+    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df00000020",
+    "series": [
+      "delta",
+      "volume"
+    ]
+  },
+  {
+    "definition": {
       "id": "cvd",
       "pane": "subplot",
       "params": {},
       "source": "Cumulative delta"
     },
-    "id": "01a241ad-34c0-7dfe-af99-50df00000015",
-    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df00000015",
+    "id": "01a241ad-34c0-7dfe-af99-50df0000001a",
+    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df0000001a",
     "series": [
       "cvd"
+    ]
+  },
+  {
+    "definition": {
+      "id": "large_trades",
+      "pane": "subplot",
+      "params": {},
+      "source": "Large trades"
+    },
+    "id": "01a241ad-34c0-7dfe-af99-50df0000001d",
+    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df0000001d",
+    "series": [
+      "buyers",
+      "sellers"
+    ]
+  },
+  {
+    "definition": {
+      "id": "sweeps",
+      "pane": "subplot",
+      "params": {},
+      "source": "Sweeps"
+    },
+    "id": "01a241ad-34c0-7dfe-af99-50df0000001c",
+    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df0000001c",
+    "series": [
+      "buyers",
+      "sellers"
     ]
   },
   {
@@ -43,6 +99,61 @@
     },
     "id": "01a241ad-34c0-7dfe-af99-50df00000014",
     "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df00000014",
+    "series": []
+  },
+  {
+    "definition": {
+      "id": "taji-orderflow.book_imbalance",
+      "pane": "overlay",
+      "params": {},
+      "source": "Book imbalance"
+    },
+    "id": "01a241ad-34c0-7dfe-af99-50df00000015",
+    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df00000015",
+    "series": []
+  },
+  {
+    "definition": {
+      "id": "taji-orderflow.book_lots",
+      "pane": "overlay",
+      "params": {},
+      "source": "Large lots"
+    },
+    "id": "01a241ad-34c0-7dfe-af99-50df00000018",
+    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df00000018",
+    "series": []
+  },
+  {
+    "definition": {
+      "id": "taji-orderflow.book_outside",
+      "pane": "overlay",
+      "params": {},
+      "source": "Outside liquidity"
+    },
+    "id": "01a241ad-34c0-7dfe-af99-50df00000016",
+    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df00000016",
+    "series": []
+  },
+  {
+    "definition": {
+      "id": "taji-orderflow.book_strength",
+      "pane": "overlay",
+      "params": {},
+      "source": "Level strength"
+    },
+    "id": "01a241ad-34c0-7dfe-af99-50df00000019",
+    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df00000019",
+    "series": []
+  },
+  {
+    "definition": {
+      "id": "taji-orderflow.book_walls",
+      "pane": "overlay",
+      "params": {},
+      "source": "Liquidity walls"
+    },
+    "id": "01a241ad-34c0-7dfe-af99-50df00000017",
+    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df00000017",
     "series": []
   },
   {
@@ -181,6 +292,32 @@
     "series": [
       "volume",
       "ma"
+    ]
+  },
+  {
+    "definition": {
+      "id": "volume_imbalance",
+      "pane": "subplot",
+      "params": {},
+      "source": "Volume imbalance"
+    },
+    "id": "01a241ad-34c0-7dfe-af99-50df0000001e",
+    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df0000001e",
+    "series": [
+      "imbalance"
+    ]
+  },
+  {
+    "definition": {
+      "id": "vpoc",
+      "pane": "overlay",
+      "params": {},
+      "source": "Session VPOC"
+    },
+    "id": "01a241ad-34c0-7dfe-af99-50df0000001f",
+    "node": "desk/01a241ad-34c0-75ea-b767-427c00000004/chart/8/indicators/01a241ad-34c0-7dfe-af99-50df0000001f",
+    "series": [
+      "vpoc"
     ]
   }
 ]

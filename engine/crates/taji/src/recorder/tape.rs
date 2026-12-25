@@ -313,6 +313,7 @@ mod tests {
     fn quote_at(ts_init: i64, bid: i64, provider: ProviderId) -> QuoteTick {
         QuoteTick {
             volume: None,
+            day: None,
             symbol: "SPY".into(),
             class: InstrumentClass::Equity,
             provider,
@@ -644,10 +645,10 @@ mod tests {
     async fn a_trades_tape_keeps_its_rows_and_seals_its_prints() {
         let store = Store::temp();
         let flow = std::sync::Arc::new(taji_trading::hub::flow::db::Flow::memory());
-        let dataset = flow.dataset(DataProduct::Trades, &spy()).unwrap();
         let writer = Writer {
             flow: flow.clone(),
-            dataset,
+            product: DataProduct::Trades,
+            item: spy(),
         };
         let prints = (Recording::new(DataProduct::Trades, alpaca()), writer);
         let (tx, feed) = fed(DataProduct::Trades, alpaca());
@@ -683,6 +684,7 @@ mod tests {
                 == json!({"n": 1, "open": "10", "high": "10", "low": "10", "close": "10",
                           "volume": "1", "buy": "0", "sell": "0"})
         }));
+        let dataset = flow.find(DataProduct::Trades, &spy()).unwrap().unwrap();
         let covered = flow.covered(dataset, 0, i64::MAX).unwrap();
         assert_eq!(
             covered

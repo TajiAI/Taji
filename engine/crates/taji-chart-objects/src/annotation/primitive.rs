@@ -366,7 +366,7 @@ pub struct HorizontalV1 {
     /// The price the line sits at. Expected [`Anchor::PriceOnly`].
     #[schemars(description = "The price level the line sits at, as a \
         price-only anchor (`{\"kind\":\"price_only\",\"price\":123.45}`). The \
-        price is in the symbol's quote currency. The line spans the full \
+        price is as the symbol is quoted. The line spans the full \
         visible time range.")]
     pub anchor: Anchor,
 }
@@ -379,7 +379,7 @@ pub struct TrendlineV1 {
     /// First endpoint. Expected [`Anchor::TimePrice`].
     #[schemars(description = "The first endpoint, as a time/price anchor \
         (`{\"kind\":\"time_price\",\"time\":<utc_seconds>,\"price\":<price>}`). \
-        `time` is UTC seconds; `price` is in the symbol's quote currency.")]
+        `time` is UTC seconds; `price` is as the symbol is quoted.")]
     pub a: Anchor,
     /// Second endpoint. Expected [`Anchor::TimePrice`].
     #[schemars(description = "The second endpoint, as a time/price anchor \
@@ -507,12 +507,12 @@ pub struct PositionV1 {
         `entry`'s time.")]
     pub end: Anchor,
     /// The stop price.
-    #[schemars(description = "The stop price, in the symbol's quote currency: \
+    #[schemars(description = "The stop price, as the symbol is quoted: \
         below the entry for a long, above it for a short.")]
     pub stop: f64,
     /// The target price.
-    #[schemars(description = "The target price, in the symbol's quote \
-        currency: above the entry for a long, below it for a short.")]
+    #[schemars(description = "The target price, as the symbol is quoted: \
+        above the entry for a long, below it for a short.")]
     pub target: f64,
 }
 

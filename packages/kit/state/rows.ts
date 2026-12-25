@@ -1,4 +1,6 @@
 // The plain rows the kernel's row products serve (`get/details`, `get/fundamentals` and the Arrow row products), as the window reads them.
+import { itemsIn } from "./item";
+
 
 /** One row by column name, as `rowsFromArrow` reads it. */
 export type ArrowRow = Record<string, unknown>;
@@ -6,10 +8,31 @@ export type ArrowRow = Record<string, unknown>;
 /** A read's rows and, off its metadata, its `provider`, `lapsed` (why a live read's feed ended), `lost` (frames
  *  dropped), `providers` (economic's answering providers) and `summary` (each symbol's figures that are not rows,
  *  `""` a symbol-less part's); null and 0 where unnamed. A plugin's own product also names the plugin that computed it
- *  (`computed_by`) and, for an estimate, the `model` that says how; each row's `knowable_utc` is a column of `rows`. */
-export type RowsBody = { rows: ArrowRow[]; provider: string | null; lapsed: string | null; lost: number; providers?: string[]; summary?: Record<string, Record<string, unknown>>; computed_by?: { plugin: string; version: string }; model?: string };
+ *  (`computed_by`) and, for an estimate, the `model` that says how; each row's `knowable_utc` is a column of `rows`.
+ *  `missing` is each symbol asked that no row is of, with why; `fields` what a column counts (the manifest's unit word) and
+ *  means, that its text is a `decimal`'s, never an id's, and for a sum the `calc` asked, its formula; `follows` the items
+ *  whose price moves a read under a sum; and, by item, of these rows or of a read under their sum: `feed` the provider's feed that quoted a chain, `delay_s` how
+ *  many seconds late one runs, null where unsaid, and `gaps` the spans its provider holds no bar of; `cut` how many rows the kernel stopped at, more left, the ask naming no `limit`. Each is absent where there is none. */
+export type RowsBody = { rows: ArrowRow[]; provider: string | null; lapsed: string | null; lost: number; providers?: string[]; summary?: Record<string, Record<string, unknown>>; computed_by?: { plugin: string; version: string }; model?: string; missing?: { symbol: string; reason: string }[]; fields?: Record<string, { unit?: string; doc?: string; decimal?: true; calc?: string }>; follows?: string[]; feed?: Record<string, string>; delay_s?: Record<string, number | null>; gaps?: Record<string, { from_utc: number; to_utc: number }[]>; cut?: number };
 
-/** `get/details`'s one flat row, composed per column off the linked sources; decimals exact text, dates `YYYY-MM-DD`,
+/** Whether a pane pinned to a provider reads `product` from it: a plugin's own (`<id>.<name>`) is its plugin's alone to serve, and `calc` is of no provider. */
+export const pinnable = (product: string): boolean => product !== "calc" && !product.includes(".");
+
+/** The reads whose answer moves with a symbol's price, a plugin's own beside them; any other stands for the day. */
+const MOVING: ReadonlySet<string> = new Set(["bars", "calc", "chains", "quotes", "statistics", "trades"]);
+
+/** Whether a price moves `product`'s answer to `words`: a span that ends at an instant is past. */
+export const moves = ({ product, words }: { product?: string | null; words?: Record<string, string> | null }): boolean => product != null && (MOVING.has(product) || product.includes(".")) && !words?.to && !words?.at;
+
+/** The items whose price moves `read`'s answer: those the answer says a sum in it `follows` and, where the product itself `moves`, those asked for. */
+export const followed = (read: { product: string; words?: Record<string, string> }, follows: string[] = []): string[] => [
+  ...new Set([...follows, ...(read.product !== "calc" && moves(read) ? itemsIn(read.words?.symbols ?? "") : [])]),
+];
+
+/** Whether a sum is among `body`'s columns. */
+export const summed = ({ fields = {} }: Pick<RowsBody, "fields">): boolean => Object.values(fields).some(({ calc }) => calc);
+
+/** `get/details`'s row of a symbol, composed per column off the linked sources; decimals exact text, dates `YYYY-MM-DD`,
  *  null where no source states it. `sources` is each stated column and its provider, in column order. */
 export type DetailsRow = {
   symbol: string;

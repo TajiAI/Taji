@@ -166,7 +166,7 @@ function AgentAct() {
           <Updown />
         </Menu.Trigger>
         <MenuPop side="top" align="end" data-eid="prompt.agent.menu">
-          <Menu.RadioGroup value={current} onValueChange={(next: string) => pick(next)}>
+          <Menu.RadioGroup<string | null> value={current} onValueChange={(next) => next && pick(next)}>
             {(agents ?? []).map((agent) => (
               <Menu.RadioItem key={agent.id} className="tb-item tb-item--check" value={agent.id} disabled={!agent.installed} closeOnClick data-eid={`prompt.agent.${agent.id}`} data-tip={agent.why ?? undefined}>
                 <Menu.RadioItemIndicator className="tb-check" keepMounted>

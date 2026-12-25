@@ -25,6 +25,9 @@
 /* the price sits in the symbol's 44px target, under its name */
 .cf-px{display:flex;gap:8px;margin-top:-18px;padding:0 8px;font-size:var(--fs-body);color:var(--ink);pointer-events:none}
 .cf-px [data-sign="up"]{color:var(--up)} .cf-px [data-sign="down"]{color:var(--down)}
+/* the mark takes the room the figures leave: its provider's name cut, how late kept */
+.cf-px{min-width:0} .cf-px>*{flex:none}
+.cf-px>.source-mark{flex:0 1 auto;flex-direction:row-reverse;justify-content:flex-end;overflow:hidden}
 .cf-age{font-family:var(--sans);color:var(--ink-2)}
 /* the link down or its last frame 15 s old (`Frame.tsx` data-stale, the window's too): the figures read off the kernel go grey, as the skeleton's */
 .frame[data-stale] :is(.cf-px *,.lg-ohlc *,.tp-pnl,.tp-pnl *,.bk-l2 *,.tk-figs dd){color:var(--ink-2)}
@@ -119,10 +122,15 @@ html[data-sheet] :is(.cf-bar,.cf-float){visibility:hidden}
   :is(input:not([type="checkbox"],[type="radio"],[type="range"]),select,textarea){font-size:max(16px,1em)}
 }
 /* the Home Screen card over the bar's top, not over its tabs; the approvals' glass, which reaches past its card, inside
-   the screen */
+   the screen and clear of the raised orb */
 @media (max-width:699.98px) and (pointer:coarse){
   :root .home-hint{bottom:calc(60px + env(safe-area-inset-bottom))}
-  :root .apv:not(.cp-gates>.apv){width:calc(100vw - 48px)}
+  :root .apv:not(.cp-gates>.apv){width:calc(100vw - 48px);padding-bottom:var(--sp-16)}
+}
+/* on its side the open approval takes the column's height, its buttons in view, and the rest scroll under it */
+@media (pointer:coarse) and (max-height:499.98px){
+  .apv:not(.cp-gates>.apv){height:100vh;overflow-y:auto;scrollbar-width:none}
+  .apv:not(.cp-gates>.apv)>.ask-card{flex:none;max-height:calc(100% - var(--sp-32))}
 }
 /* the full-window pages (Connections, Settings, plugins) and the link sheet on a touch screen: every act a 44px target */
 @media (max-width:699.98px) and (pointer:coarse),(pointer:coarse) and (max-height:499.98px){

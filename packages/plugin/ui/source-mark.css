@@ -1,0 +1,19 @@
+.source-mark{display:inline-flex;align-items:center;gap:var(--sp-4);min-width:0;color:var(--ink-2);font-size:var(--fs-dense);white-space:nowrap}
+/* Where it opens its list, it looks as it does at rest but for the pointer over it. */
+.source-mark[role="button"]{border-radius:var(--r-chip);cursor:default}
+.source-mark[role="button"]:is(:hover,[data-popup-open]){color:var(--ink)}
+.source-pin{flex:none}
+@media (pointer:coarse){.source-mark[role="button"]{min-width:44px;min-height:44px}}
+.source-list{max-width:min(320px,calc(100vw - var(--sp-16)))}
+/* A row's right side: who answers now, why it cannot, or Link. */
+.source-note{min-width:0;margin-left:auto;padding-left:var(--sp-12);color:var(--ink-2);font-size:var(--fs-dense);text-align:right}
+/* The line over a pane whose pin cannot serve: a pane's state line, the body starting under it. */
+.source-refused>.act{flex:none;height:20px;padding:0 var(--sp-8);font-size:var(--fs-caption)}
+.source-refused>.source-auto{margin-left:auto}
+/* In a pane at its least width the sentence is cut first, then the link's words; Use Auto never. */
+.source-refused>span{flex-shrink:99}
+.source-refused>.act:not(.source-auto){display:block;flex:0 1 auto;min-width:0;line-height:20px;overflow:hidden;text-overflow:ellipsis}
+.pane>.source-refused+.pane-body{top:calc(var(--pane-head) + var(--pane-state,26px))}
+.frame[data-compact] .pane>.source-refused+.pane-body{top:calc(44px + var(--pane-state,26px))}
+.ans-sheet>.source-refused{position:static;flex:none}
+@media (pointer:coarse){.source-refused,.source-refused+.pane-body{--pane-state:44px}.source-refused>.act.act{height:44px;line-height:44px}}

@@ -6,9 +6,9 @@
 //! read never spawns. The three verbs are answered on the connection thread:
 //! each runs a child for a second or two. MCP `commit` can post
 //! `agent/detect`, `agent/connect` and `agent/disconnect`, but each is held
-//! for human approval (202) unless sent by hand. What the agent's token read
-//! of a Desk custom or a written plugin since its last order is marked here
-//! ([`Agents::mark`]), in memory only, and taken when it stages one. Its
+//! for human approval (202) unless sent by hand. What each agent ([`Asker`])
+//! read of a Desk custom or a written plugin since its last order is marked
+//! here ([`Agents::mark`]), in memory only, and taken by its next. Their
 //! instrument comparisons are kept here too, the newest 16
 //! ([`Agents::compare`]); they and what each staged draft names are written
 //! to `agent-proposals.json` and read at boot.
@@ -58,8 +58,11 @@ const WRITES: u32 = 120;
 
 const WINDOW: Duration = Duration::from_secs(60);
 
-/// The most marks held: the newest.
+/// The most marks held of one asker: the newest.
 const MARKS: usize = 8;
+
+/// The most marks held of all, as an asker names itself: the newest.
+const ALL_MARKS: usize = 32 * MARKS;
 
 /// The most comparisons kept: the newest.
 const COMPARES: usize = 16;
@@ -123,6 +126,29 @@ pub struct Proposed {
     pub instruments: Option<IdeaCompare>,
 }
 
+/// Whose marks a request on the `agent` token leaves and takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Asker {
+    /// A panel chat's session, which its tag proves.
+    Chat(String),
+    /// An outside client's session, one a bridge connection: two windows of one
+    /// client are two agents.
+    Client(String),
+    /// Every request that names neither.
+    Unnamed,
+}
+
+impl Asker {
+    #[must_use]
+    pub fn of(request: &Request) -> Self {
+        match (&request.by, &request.client) {
+            (Some(chat), _) => Self::Chat(chat.session.clone()),
+            (None, Some(client)) => Self::Client(client.session.clone()),
+            (None, None) => Self::Unnamed,
+        }
+    }
+}
+
 /// What the routes act on: one per kernel.
 pub struct Agents {
     /// Where `agent.json`, the first MCP request's mark, is.
@@ -152,10 +178,10 @@ pub struct Agents {
     writes: Arc<Budget>,
     /// What the budgets read as now.
     now: Arc<dyn Fn() -> tokio::time::Instant + Send + Sync>,
-    /// Each Desk custom and written plugin version the agent's token read
-    /// since its last order, oldest first, distinct.
-    marks: Mutex<VecDeque<Served>>,
-    /// Per account, what the agent's token had read when it last staged or edited the draft there, and the comparison its draft names.
+    /// Each Desk custom and written plugin version an asker read since the
+    /// last order it placed, oldest first, distinct for each.
+    marks: Mutex<VecDeque<(Asker, Served)>>,
+    /// Per account, what the agent that staged the draft there, and each that edited it since, had read by then, and the comparison it names.
     proposed: Mutex<HashMap<String, (Vec<Sourced>, CompareId)>>,
     /// The comparisons counted, and the newest [`COMPARES`] of them, oldest first.
     compares: Mutex<(u64, VecDeque<IdeaCompare>)>,
@@ -211,17 +237,22 @@ impl Agents {
     }
 
     /// One `agent` request of `method` against its budget, a `GET` the reads'
-    /// and any other the writes': 429 `rate_limited` naming `budget` and
+    /// by the `reads` it makes ([`super::sums::count`]) and any other the
+    /// writes' by one: 429 `rate_limited` naming `budget` and
     /// `rest_after` (UTC seconds) once it is spent. Nothing waits.
-    pub fn admit(&self, method: &str) -> Result<(), Reply> {
-        let (budget, noun) = if method == "GET" {
-            (&self.reads, "reads")
+    pub fn admit(&self, method: &str, reads: u32) -> Result<(), Reply> {
+        let (budget, noun, cost) = if method == "GET" {
+            (&self.reads, "reads", reads)
         } else {
-            (&self.writes, "writes")
+            (&self.writes, "writes", 1)
         };
         // `Read` refuses when short; `Write` would charge into debt.
         let now = (self.now)();
-        let held = match queue::admit_at(Kind::Read, vec![Charge::one(budget)], now) {
+        let charge = Charge {
+            budget: budget.clone(),
+            cost,
+        };
+        let held = match queue::admit_at(Kind::Read, vec![charge], now) {
             Ok(_) => return Ok(()),
             Err(held) => held,
         };
@@ -241,27 +272,36 @@ impl Agents {
         ))
     }
 
-    /// The agent's token read `mark`: the newest mark, a repeat moved up
-    /// as it last served, the oldest past [`MARKS`] dropped.
-    pub fn mark(&self, mark: Served) {
+    /// `asker` read `mark`: its newest mark, a repeat moved up as it last
+    /// served, its oldest past [`MARKS`] dropped, and the oldest of all past
+    /// [`ALL_MARKS`].
+    pub fn mark(&self, asker: &Asker, mark: Served) {
         let mut marks = self.marks.lock().unwrap_or_else(PoisonError::into_inner);
-        marks.retain(|held| !held.same(&mark));
-        marks.push_back(mark);
-        if marks.len() > MARKS {
+        marks.retain(|(by, held)| by != asker || !held.same(&mark));
+        marks.push_back((asker.clone(), mark));
+        let mut its = (0..marks.len()).filter(|&at| marks[at].0 == *asker);
+        if let (Some(oldest), true) = (its.next(), its.count() >= MARKS) {
+            marks.remove(oldest);
+        }
+        if marks.len() > ALL_MARKS {
             marks.pop_front();
         }
     }
 
-    /// Every mark, oldest first, none left.
-    pub fn take(&self) -> Vec<Served> {
+    /// Every mark of `asker`, oldest first, none left.
+    pub fn take(&self, asker: &Asker) -> Vec<Served> {
         let mut marks = self.marks.lock().unwrap_or_else(PoisonError::into_inner);
-        marks.drain(..).collect()
+        let (its, others) = marks.drain(..).partition(|(by, _)| by == asker);
+        *marks = others;
+        its.into_iter().map(|(_, mark)| mark).collect()
     }
 
-    /// Every mark, oldest first, kept: what an agent's stage records.
-    pub fn peek(&self) -> Vec<Served> {
+    /// Every mark of `asker`, oldest first, kept: what an agent's stage records.
+    pub fn peek(&self, asker: &Asker) -> Vec<Served> {
         let marks = self.marks.lock().unwrap_or_else(PoisonError::into_inner);
-        marks.iter().cloned().collect()
+        (marks.iter().filter(|(by, _)| by == asker))
+            .map(|(_, mark)| mark.clone())
+            .collect()
     }
 
     /// `read` as what the agent had read before its stage or edit on

@@ -211,8 +211,8 @@ pub enum Signal {
 /// `signal`'s badge among `studies` (`(at_utc, run)`, as
 /// [`runs::studies`] reads them): the newest `done` one naming it.
 #[must_use]
-pub fn badge(studies: &[(i64, StudyRun)], signal: &Signal) -> Badge {
-    newest(studies.iter(), signal).unwrap_or_else(untested)
+pub fn badge<'a>(studies: impl IntoIterator<Item = &'a (i64, StudyRun)>, signal: &Signal) -> Badge {
+    newest(studies.into_iter(), signal).unwrap_or_else(untested)
 }
 
 /// [`badge`] of the newest study testing `own`, a watch's trigger, itself

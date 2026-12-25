@@ -312,6 +312,9 @@ pub struct Quote {
     pub market_session: Option<String>,
     pub next_session: Option<String>,
     pub next_at: Option<i64>,
+    /// The day figures above that Taji worked out; the rest are the provider's.
+    #[serde(default)]
+    pub computed: Vec<String>,
 }
 
 /// A `GET /get/trades` row: one print.

@@ -6,8 +6,10 @@ import { Unserved, type RowsBody } from "@taji/plugin";
 import { openPane } from "@taji/plugin/window";
 import PageHead from "@taji/kit/ui/PageHead";
 import "./filings.css";
-import { rowsOf } from "@taji/kit/filings/rows";
+import { providersOf, rowsOf } from "@taji/kit/filings/rows";
 import type { Shown } from "@taji/kit/filings/rows";
+import Foot from "../Foot";
+import { itemOf } from "@taji/kit/state/item";
 import { subjectStore } from "../subject";
 
 export const filingsSubject = subjectStore<Shown>(() => openPane("filings"));
@@ -17,12 +19,13 @@ export function showFilings(next: Shown | null): void {
   filingsSubject.show(next);
 }
 
-/** The head (the symbol's logo, a name, the page's word, its acts) over the page's body. */
-export function Page({ eid, label, symbol, name, word, acts, after, children }: { eid: string; label: string; symbol?: string; name: ReactNode; word: ReactNode; acts?: ReactNode; after?: ReactNode; children: ReactNode }) {
+/** The head (the symbol's logo, a name, the page's word, its acts) over the page's body, its foot naming who served `of`. */
+export function Page({ eid, label, symbol, name, word, acts, of, after, children }: { eid: string; label: string; symbol?: string; name: ReactNode; word: ReactNode; acts?: ReactNode; of?: { product: string; data: RowsBody | undefined }; after?: ReactNode; children: ReactNode }) {
   return (
     <div className="nw-page fl-page gpage" data-eid={eid} role="region" aria-label={label}>
       <PageHead symbol={symbol} name={name} word={word} acts={acts} />
       <div className="fl-body">{children}</div>
+      {of && <Foot eid={`${eid}.source`} product={of.product} item={symbol ? itemOf("equity", symbol) : undefined} by={providersOf(of.data)} />}
       {after}
     </div>
   );

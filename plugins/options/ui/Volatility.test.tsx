@@ -30,10 +30,11 @@ test("each smile's end is labelled with its expiry and root, so colour alone doe
   expect(markup).toContain(">Dec 18, 2099 SPXW</text>");
 });
 
-test("a surface off a delayed chain carries its D; off a live one, none", () => {
-  const answer = (feed: string | null) => ({ underlying: "SPY", provider: "yahoo", feed, spot: "600", smiles: [], atm: [], tenors: [], volume: [] });
-  expect(renderToStaticMarkup(<Said answer={answer("delayed")} error={null} />)).toContain('data-eid="options.delayed"');
-  expect(renderToStaticMarkup(<Said answer={answer(null)} error={null} />)).toBe("");
+test("a surface names its chain's provider, live or late, and its D where delayed", () => {
+  const drawn = (feed: string | null) => renderToStaticMarkup(<Said answer={{ underlying: "SPY", provider: "one", feed, spot: "600", smiles: [], atm: [], tenors: [], volume: [] }} error={null} />);
+  expect(drawn(null)).toMatch(/data-eid="options\.source"[^>]*>one<\/span>$/);
+  expect(drawn("delayed")).toContain('data-tip="Delayed data from one"');
+  expect(drawn("indicative")).toMatch(/options\.source"[^>]*>one<.*options\.indicative/);
 });
 
 test("the tab says it is reading, then in one sentence that no implied volatility came, with no empty chart", () => {

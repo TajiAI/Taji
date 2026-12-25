@@ -55,6 +55,9 @@
       "ownership_stakes",
       "executive_comp",
       "political_trades",
+      "estimates",
+      "ratings",
+      "transcripts",
       "search",
       "statistics",
       "imbalance",
@@ -181,6 +184,7 @@
         "expired": false,
         "tier": "plan"
       },
+      "fmp": null,
       "fred": null,
       "massive": null,
       "unusual-whales": null
@@ -206,8 +210,11 @@
     ],
     "prefer": {
       "data": {
+        "crypto": [],
         "equity": [],
+        "forex": [],
         "future": [],
+        "future_option": [],
         "index": [],
         "option": []
       },
@@ -620,6 +627,47 @@
       "written": null
     },
     {
+      "card": {
+        "cost": "Free tier or plan",
+        "feed": "End of day on free",
+        "needs": "API key",
+        "value": "Fundamentals, calendars and prices"
+      },
+      "claims": [
+        "fmp"
+      ],
+      "consent": null,
+      "data_budget": "0",
+      "desk_records": false,
+      "enabled": true,
+      "fields": [],
+      "free": false,
+      "id": "fmp",
+      "indicators": [],
+      "kind": "data",
+      "layers": [],
+      "live": false,
+      "mark": {
+        "optical": null,
+        "src": "/plugin/fmp/mark"
+      },
+      "name": "Financial Modeling Prep",
+      "nodes": [],
+      "notices": false,
+      "orders": false,
+      "panes": [],
+      "products": [],
+      "reason": null,
+      "relaunch": null,
+      "sidecars": [],
+      "skill": [],
+      "source": "build",
+      "spent_usd": "0",
+      "verbs": [],
+      "version": "0.1.0",
+      "written": null
+    },
+    {
       "card": null,
       "claims": [
         "edgar"
@@ -764,7 +812,7 @@
       "skill": [],
       "source": "build",
       "spent_usd": "0",
-      "terms": "SSGA's disclosure says its holdings content may not be reproduced, copied or transmitted without its written consent, and says nothing of automated reads; Taji fetches the public file once a day for your own screen and keeps no copy outside this device. Connections turns it off.",
+      "terms": "SSGA's disclosure says its holdings content may not be reproduced, copied or transmitted without its written consent, and says nothing of automated reads; Taji fetches a fund's public file once a day for your own screen and keeps no copy outside this device. Connections turns it off.",
       "verbs": [],
       "version": "0.1.0",
       "written": null
@@ -1473,6 +1521,10 @@
         {
           "kind": "taji.levels",
           "label": "Levels"
+        },
+        {
+          "kind": "taji.view",
+          "label": "View"
         }
       ],
       "products": [

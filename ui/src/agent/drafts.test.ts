@@ -12,7 +12,7 @@ globalThis.fetch = fake;
 window.fetch = fake;
 
 const { keep } = await import("@taji/plugin");
-const { draftOf, flushDrafts, keepDraft, onDrafts } = await import("./drafts");
+const { draftOf, flushDrafts, keepDraft, leaveBack, onDrafts, takeBack } = await import("./drafts");
 
 const chip = { uri: "taji://desk/a/pane/1", name: "AAPL chart", path: "desk/a/pane/1" };
 beforeEach(() => jest.useFakeTimers());
@@ -66,4 +66,15 @@ test("onDrafts wakes on this page's change and on another page's keep", () => {
   off();
   keepDraft("a", { text: "Again" });
   expect(woken).toBe(2);
+});
+
+test("what is left for a desk goes after its draft's words, the rest taken once and whole, two of them together", () => {
+  const [one, two] = [new File(["1"], "one.png"), new File(["2"], "two.png")];
+  keepDraft("a", { text: "Mine" });
+  leaveBack("a", { text: "Where is support?", quote: { text: "185", messageId: "m1" }, files: [one], line: "Refused" });
+  leaveBack("a", { text: "And QQQ?", files: [two] });
+  expect(draftOf("a").text).toBe("Mine\nWhere is support?\nAnd QQQ?");
+  expect(takeBack("b")).toBeUndefined();
+  expect(takeBack("a")).toEqual({ quote: { text: "185", messageId: "m1" }, files: [one, two], line: "Refused" });
+  expect(takeBack("a")).toBeUndefined();
 });

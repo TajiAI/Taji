@@ -3,9 +3,8 @@
 import { useState } from "react";
 import { Chart, figure } from "@taji/kit/financials/Chart";
 import { signedPct } from "@taji/kit/financials/rows";
-import { detailsQuery } from "../news/NewsPage";
 import { itemOf, symbolsWord } from "@taji/kit/state/item";
-import { Unserved, useProduct, useRows, type DetailsRow } from "@taji/plugin";
+import { Unserved, useDetails, useRows } from "@taji/plugin";
 import Table, { type Columns } from "@taji/kit/table/Table";
 import Logo from "@taji/kit/ui/Logo";
 import { dayWords, rowsOf, summaryOf } from "@taji/kit/filings/rows";
@@ -149,7 +148,7 @@ const STATUSES = [
 const FILLING = "Reading SEC's 13F data sets; on a new device the first read downloads them and takes a few minutes.";
 
 export function HoldingsPage({ symbol }: { symbol: string }) {
-  const name = useProduct<DetailsRow | null>("details", detailsQuery(symbol)).data?.name ?? symbol;
+  const name = useDetails(symbol && itemOf("equity", symbol)).data?.name ?? symbol;
   const [status, setStatus] = useState<(typeof STATUSES)[number][0]>("");
   // 10,000 is a page's most and holds every holder of the widest-held stock.
   const holders = useRows("holdings", `${symbolsWord(itemOf("equity", symbol))}&limit=10000`);
@@ -163,6 +162,7 @@ export function HoldingsPage({ symbol }: { symbol: string }) {
       symbol={symbol}
       name={name}
       word="Fund holdings"
+      of={{ product: "holdings", data: holders.data }}
       acts={
         <Act eid="holdings.funds" onClick={() => showFilings({ page: "funds" })}>
           All funds
@@ -223,7 +223,7 @@ export function FundPage({ cik, name }: { cik: string; name: string }) {
   const filed = rows.reduce<string | null>((last, one) => (one.filed && (!last || one.filed > last) ? one.filed : last), null);
   const notice = fund?.notice;
   return (
-    <Page eid="fund.page" label={`${name} 13F portfolio`} name={name} word={quarter ? `13F portfolio, quarter ended ${dayWords(quarter)}` : "13F portfolio"}>
+    <Page eid="fund.page" label={`${name} 13F portfolio`} name={name} word={quarter ? `13F portfolio, quarter ended ${dayWords(quarter)}` : "13F portfolio"} of={{ product: "holdings", data: holdings.data }}>
       {fund && !notice && (
         <div className="fl-fund">
           <div className="fl-figs" data-eid="fund.figures">
@@ -309,7 +309,7 @@ export function FundsDirectory() {
   const answer = useRows("holdings", "class=equity");
   const directory = summaryOf<{ funds: Fund[]; most_bought: Moved[]; most_sold: Moved[] }>(answer.data, "");
   return (
-    <Page eid="funds.page" label="Funds" name="Funds" word="13F filers">
+    <Page eid="funds.page" label="Funds" name="Funds" word="13F filers" of={{ product: "holdings", data: answer.data }}>
       {answer.pending && <p className="fl-purpose">{FILLING}</p>}
       {!answer.pending && !directory && <Unserved label="Funds" product="holdings" error={answer.error} eid="filings.unserved" />}
       {directory && (

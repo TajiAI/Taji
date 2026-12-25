@@ -65,7 +65,8 @@ const drawn = (root: Locator) =>
     const table = el.querySelector<HTMLElement>('[data-eid="options.table"]')!;
     const text = (selector: string) => el.querySelector<HTMLElement>(selector)?.innerText ?? null;
     return {
-      table: table.innerText,
+      // `innerText` leaves out the rows `content-visibility` skips, more of them in the fork's small frame.
+      table: table.textContent!,
       underlying: text('[data-eid="options.underlying"]'),
       spot: text(".ox-quote"),
       logo: el.querySelector('[data-eid="options.underlying"] .logo img[data-loaded]') !== null,
@@ -144,14 +145,20 @@ try {
   // Scrolled, an overlay scrollbar shows, then fades.
   await page.waitForTimeout(3000);
   const [a, b] = [await drawn(ours), await drawn(theirs)];
+  const parts = [...a.table].findIndex((c, i) => c !== b.table[i]);
   const widths = [await ours.boundingBox(), await theirs.boundingBox()].map((box) => Math.round(box?.width ?? 0));
   line(
     a.table === b.table && a.table.length > 0 && a.underlying === b.underlying && a.spot === b.spot && b.logo && widths[0] === widths[1],
-    `Taji's chain and ${FORK}'s on SPY at one width (${widths.join(" and ")} px) draw one table, underlying and spot, the fork's logo loaded: tables ${a.table === b.table ? `equal, ${a.table.length} characters` : `differ: ${JSON.stringify(a.table.slice(0, 200))} and ${JSON.stringify(b.table.slice(0, 200))}`}, underlying ${a.underlying} and ${b.underlying}, spot ${a.spot} and ${b.spot}, logo ${a.logo ? "loaded" : "not loaded"} in Taji's and ${b.logo ? "loaded" : "not loaded"} in the fork's`,
+    `Taji's chain and ${FORK}'s on SPY at one width (${widths.join(" and ")} px) draw one table, underlying and spot, the fork's logo loaded: tables ${a.table === b.table ? `equal, ${a.table.length} characters` : `differ at ${parts} of ${a.table.length} and ${b.table.length} characters: ${JSON.stringify(a.table.slice(Math.max(0, parts - 40), parts + 80))} and ${JSON.stringify(b.table.slice(Math.max(0, parts - 40), parts + 80))}`}, underlying ${a.underlying} and ${b.underlying}, spot ${a.spot} and ${b.spot}, logo ${a.logo ? "loaded" : "not loaded"} in Taji's and ${b.logo ? "loaded" : "not loaded"} in the fork's`,
   );
 
   const boxes = [await page.locator('.pane[data-kind="chain"] [data-eid="options.table"]').boundingBox(), await frame.locator('[data-eid="options.table"]').boundingBox()];
   if (!boxes[0] || !boxes[1]) throw new Error(`no table box: ${JSON.stringify(boxes)}`);
+  // The conversation's orb lies over the lower right table; two frames on, it is off the window's pixels too.
+  await page.evaluate(() => {
+    document.querySelector<HTMLElement>(".prompt")?.style.setProperty("opacity", "0");
+    return new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  });
   const picture = await compare(app, boxes as Rect[], STEP);
   const share = picture.differ / picture.of;
   const kept = share <= BOUND || !SHOTS ? "" : `, both kept under ${SHOTS}`;

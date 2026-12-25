@@ -10,8 +10,10 @@
 // with a plain browser page connected beside the window, and the one planted in `gatechart` (`written/gatechart/`, a
 // `Chart`) in its labels; a click on `gateask`'s (`written/gateask/`) button drafts its question and a chip of its rows
 // in the shown, focused composer and sends nothing; `gatethrow` (`written/gatethrow/`), whose pane throws as it renders, reads its fault in health
-// at its source line; `gateloop` (`written/gateloop/`), whose pane never yields after its first paint, leaves the page
-// answering `page.evaluate` inside 2 s, and `gate_tick`'s (`written/gate_tick/`, an id holding `_`) count, up each
+// at its source line; `gatedraft` (`written/gatedraft/`), drafted in one call, floats as an answer, takes a revision in place with
+// its count, refuses one that does not bundle, and once kept is stored `@1` and docked; a `taji.view` draws its
+// parts; Pop out draws the kept pane in a mini-monitor; `gateloop` (`written/gateloop/`), whose pane never yields after
+// its first paint, leaves the page answering `page.evaluate` inside 2 s, and `gate_tick`'s (`written/gate_tick/`, an id holding `_`) count, up each
 // animation frame, still going up in its own frames process on `gate-0tick.localhost`; within 9 s of its loop
 // `gateloop`'s pane says it was stopped, as its health's `window` row does, and its Restart
 // mounts it again in a new frames process. Closing the window quits Taji. Each check one `PASS|FAIL  <words>` line.
@@ -21,6 +23,7 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, relative } from "node:path";
 import { _electron, chromium, type ElectronApplication, type ElementHandle, type Frame, type Page } from "playwright-core";
+import { READ_MS } from "../../src/shell/useRead";
 import { within } from "../within";
 
 const [base, desk, anchor] = process.argv.slice(2) as [string, string, string];
@@ -79,6 +82,16 @@ async function paneFrame(page: Page, kind: string, eid: string, want: string): P
     const frame = await held?.contentFrame().catch(() => null);
     const text = await frame?.locator(`[data-eid="${eid}"]`).innerText({ timeout: 500 }).catch(() => null);
     if (held && frame && text === want) return { held, frame };
+  }
+  return null;
+}
+
+/** What `read` says of that frame, looked up again when a later move of the plugin's row remade it as it was read; null at `WAIT`. */
+async function ofFrame<T>(page: Page, kind: string, eid: string, want: string, read: (frame: Frame) => Promise<T>): Promise<T | null> {
+  for (const end = Date.now() + WAIT; Date.now() < end; ) {
+    const shown = await paneFrame(page, kind, eid, want);
+    const said = shown && (await read(shown.frame).catch(() => null));
+    if (said) return said;
   }
   return null;
 }
@@ -232,11 +245,16 @@ try {
 
   const second = await write("gatepane", 2, 1);
   const unmounted = await page.waitForFunction((el) => !el.isConnected, one.held, { timeout: WAIT }).then(() => true, () => false);
-  const two = await paneFrame(page, "gatepane.board", "gatepane.title", "gatepane version 2");
+  await paneFrame(page, "gatepane.board", "gatepane.title", "gatepane version 2");
   await sleep(200);
   shooting = false;
   await shooter;
-  const again = two ? { module: await moduleOf(two.frame), kept: await cell(two.frame, "kept") } : null;
+  const again = await ofFrame(page, "gatepane.board", "gatepane.title", "gatepane version 2", async (two) => ({
+    module: await moduleOf(two),
+    kept: await cell(two, "kept"),
+    count: await cell(two, "count"),
+    top: await two.locator('[data-eid="gatepane.rows"]').evaluate((el) => el.scrollTop),
+  }));
   const relaunched = (await page.evaluate(() => performance.timeOrigin)) !== launched;
   line(
     second.ok && unmounted && again !== null && again.module.endsWith("/2/plugin.js") && !relaunched,
@@ -244,8 +262,7 @@ try {
   );
   line(kept === "kept by version 1" && again?.kept === "kept by version 1", `what version 1 kept reads back in version 2: the kernel holds ${JSON.stringify(kept)}, version 2 draws ${JSON.stringify(again?.kept)}`);
 
-  const carried = two ? { count: await cell(two.frame, "count"), top: await two.frame.locator('[data-eid="gatepane.rows"]').evaluate((el) => el.scrollTop) } : null;
-  line(carried?.count === "3" && carried.top === 400, `version 2 draws the count version 1 was bumped to and its rows' offset: count ${carried?.count ?? "no frame"}, scrollTop ${carried?.top ?? "no frame"}`);
+  line(again?.count === "3" && again.top === 400, `version 2 draws the count version 1 was bumped to and its rows' offset: count ${again?.count ?? "no frame"}, scrollTop ${again?.top ?? "no frame"}`);
   const seated = await page.evaluate(() => (window as unknown as { seated: Seated[] }).seated);
   const counts = seated.map((one) => one.frames);
   line(
@@ -282,7 +299,7 @@ try {
   }
 
   const chart = await write("gatechart", 1, null);
-  const charted = await addPane(page, "gatechart.board", '[role="button"]');
+  const charted = await addPane(page, "gatechart.board", ".chart-tile");
   const labelled = await textOf(charted.paneId, (body) => written("gatechart")(body) && (body.labels as string[]).some((label) => label.includes(String(FIGURE))));
   line(chart.ok && charted.status === 200 && labelled.ok, `as=text of a written Chart pane holds the planted figure in its labels: write ${chart.said}, add_pane ${charted.status}, ${labelled.said}`);
 
@@ -292,7 +309,7 @@ try {
   const asker = await addPane(page, "gateask.board", '[data-eid="gateask.ask"]');
   await (await (await page.$(frameOf("gateask.board")))?.contentFrame())?.locator('[data-eid="gateask.ask"]').click({ timeout: WAIT });
   const drew = (await paneFrame(page, "gateask.board", "gateask.said", "asked")) !== null;
-  const ROWS = JSON.stringify([{ symbol: "equity:QRV" }]);
+  const ROWS = JSON.stringify({ provenance: "plugin; source=gateask", from: "gateask@1", rows: [{ symbol: "equity:QRV" }] });
   let draft: { text?: string; chips?: { uri: string; name: string; text?: string }[] } | undefined;
   for (const end = Date.now() + WAIT; Date.now() < end && !draft?.chips?.length; await page.waitForTimeout(100)) draft = (await call("/read/ui/settings")).body?.[`taji.agent.draft.${desk}`] as typeof draft;
   const chip = draft?.chips?.find((one) => /^taji:\/\/plugin\/gateask\/ask\/\d+$/.test(one.uri));
@@ -309,7 +326,7 @@ try {
     });
   }
   line(
-    composer?.value === "Why is this row moving?" && composer.focused && composer.chips.includes("gateask · ask"),
+    composer?.value === "Why is this row moving?" && composer.focused && composer.chips.some((chip) => chip.includes("gateask@1 · ask")),
     `the composer is shown and focused with the draft and its chip: ${JSON.stringify(composer)}`,
   );
   await page.waitForTimeout(1000);
@@ -329,6 +346,77 @@ try {
     thrown.ok && threw.status === 200 && fault?.where === "ui/plugin.tsx" && fault.line === at,
     `a pane that throws reads its fault in health at its source line ui/plugin.tsx:${at}: write ${thrown.said}, add_pane ${threw.status}, ${fault ? `${fault.where}:${fault.line}:${fault.column} ${JSON.stringify(fault.message)}` : "no placed fault"}`,
   );
+
+  // Drafts: one call floats a pane, a revision seats in its open answer, and keeping stores and docks it.
+  const drafting = (version: number, change = (tsx: string) => tsx) =>
+    call("/verb/plugins/gatedraft/provisional", { tsx: change(String(files("gatedraft", version)[0]!.text)), title: "Gate draft", desk });
+  const answers = async () => ((await call(`/read/desk/${desk}/layout`)).body?.answers ?? []) as { pane_id: number; kind: string }[];
+  const headOf = async (id: string) =>
+    (((await call("/read/plugins")).body ?? []) as unknown as { id: string; written?: { head: number | null } }[]).find((row) => row.id === id);
+  const shotOf = async (name: string, on = page) => SHOTS && (mkdirSync(SHOTS, { recursive: true }), await on.screenshot({ path: join(SHOTS, `${name}.png`) }).catch(() => null));
+  const began = performance.now();
+  const drafted = await drafting(1);
+  const bundled = Math.round(performance.now() - began);
+  const floated = await paneFrame(page, "gatedraft.pane", "gatedraft.title", "gatedraft version 1");
+  const drewIn = Math.round(performance.now() - began);
+  const [answer] = await answers();
+  line(
+    drafted.status === 200 && floated !== null && answer?.kind === "gatedraft.pane" && (await headOf("gatedraft"))?.written?.head === null,
+    `a draft floats from one call, stored nowhere: provisional ${drafted.status} in ${bundled} ms, drawn in ${drewIn} ms, the desk's answer ${JSON.stringify(answer)}`,
+  );
+  for (let i = 0; i < 3; i++) await floated?.frame.locator('[data-eid="gatedraft.bump"]').click({ timeout: WAIT });
+  await page.waitForTimeout(300);
+  const revised = await drafting(2);
+  const redrawn2 = await paneFrame(page, "gatedraft.pane", "gatedraft.title", "gatedraft version 2");
+  const count2 = await redrawn2?.frame.locator('[data-eid="gatedraft.count"]').innerText({ timeout: WAIT });
+  const after2 = await answers();
+  line(
+    revised.status === 200 && count2 === "3" && after2.length === 1 && after2[0]!.pane_id === answer?.pane_id,
+    `a revision draws in the same answer with its count kept: provisional ${revised.status}, count ${count2 ?? "no frame"}, the desk's answers ${JSON.stringify(after2)}`,
+  );
+  const broken = await drafting(3, (tsx) => tsx.replace("</Section>", "</Sectio>"));
+  const still2 = await redrawn2?.frame.locator('[data-eid="gatedraft.title"]').innerText({ timeout: 2000 }).catch(() => null);
+  line(broken.status === 422 && JSON.stringify(broken.body).includes("ui/plugin.tsx") && still2 === "gatedraft version 2", `a revision that does not bundle is refused at its line and what showed stays: ${broken.status} ${JSON.stringify(broken.body).slice(0, 200)}, showing ${still2}`);
+  await shotOf("draft");
+  // A draft is kept by hand, and this window holds no by-hand token: the wire keeps it here, and the press is `order.ts`'s.
+  const keep = await call(`/verb/desk/${desk}/layout/keep`, { pane: answer?.pane_id });
+  let docked: { paneId: number; kind: string } | undefined;
+  for (const end = Date.now() + WRITE_MS; Date.now() < end && !docked; await page.waitForTimeout(250)) {
+    docked = (((await call(`/read/desk/${desk}/layout`)).body?.panes ?? []) as { paneId: number; kind: string }[]).find((one) => one.kind === "gatedraft.pane");
+  }
+  const keptDraft = await paneFrame(page, "gatedraft.pane", "gatedraft.title", "gatedraft version 2");
+  line(
+    docked !== undefined && docked.paneId === answer?.pane_id && keptDraft !== null && (await answers()).length === 0 && (await headOf("gatedraft"))?.written?.head === 1,
+    `Keep checks the draft, stores gatedraft@1 and docks its answer: ${keep.status}, ${JSON.stringify(docked)}, head ${(await headOf("gatedraft"))?.written?.head}, ${keptDraft ? "drawn" : "not drawn"}`,
+  );
+
+  // A view drawn by Taji; this window holds no by-hand token, so Eject is `order.ts`'s.
+  const VIEW = {
+    title: "Gate view",
+    params: { days: { type: "number", default: 30, min: 0, max: 90 } },
+    root: { type: "section", title: "Gate section", children: [{ type: "slider", param: "days", label: "Gate days" }] },
+  };
+  const viewed = await call(`/verb/desk/${desk}/layout/add_pane`, { kind: "taji.view", provisional: true, props: VIEW });
+  const card = page.locator('[data-eid="answer"][data-kind="taji.view"]');
+  await card.locator('[data-eid="stock.view.eject_answer"]').waitFor({ timeout: WAIT }).catch(() => null);
+  const viewText = await card.innerText({ timeout: WAIT }).catch(() => "no view");
+  await shotOf("view");
+  line(
+    viewed.status === 200 && ["Gate section", "Gate days"].every((words) => viewText.includes(words)),
+    `a view draws its parts from data alone: add_pane ${viewed.status}, ${JSON.stringify(viewText.slice(0, 200))}`,
+  );
+  // A card that has only just come up takes no press.
+  await sleep(READ_MS + 100);
+  await page.locator('[data-eid="answer.dismiss"]').click({ timeout: WAIT });
+
+  const popped = app.waitForEvent("window", { timeout: WAIT }).catch(() => null);
+  await page.locator('.pane[data-kind="gatedraft.pane"] [data-eid="pane.popout"]').click({ timeout: WAIT });
+  const mini = await popped;
+  const mirrored = mini && (await paneFrame(mini, "gatedraft.pane", "gatedraft.title", "gatedraft version 2"));
+  await (mini && shotOf("popped-out", mini));
+  const others = (await mini?.locator('[data-eid="toolbar.layouts"]').count()) ?? 0;
+  line(Boolean(mirrored) && others === 0, `Pop out draws the pane alone in a window of its own: ${mini ? `${mirrored ? "drawn" : "not drawn"}, ${others} toolbars` : "no window"}`);
+  await mini?.close();
 
   const tick = await write("gate_tick", 1, null);
   const ticker = await addPane(page, "gate_tick.board", '[data-eid="gate_tick.count"]');

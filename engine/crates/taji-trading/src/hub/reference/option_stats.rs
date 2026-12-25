@@ -103,8 +103,8 @@ pub(super) async fn implied_move<P: HistoryPlane + ?Sized>(
     let expiries: Vec<Expiry> = meta::of(batch, meta::EXPIRIES)
         .and_then(|e| serde_json::from_str(e).ok())
         .unwrap_or_default();
-    let rows = taji_brokerage::read::chain_rows(batch).map_err(&gap)?;
-    let (expiry, price) = straddle(spot, &expiries, &rows, after).map_err(&gap)?;
+    let rows = taji_brokerage::read::chain_rows(batch).map_err(gap)?;
+    let (expiry, price) = straddle(spot, &expiries, &rows, after).map_err(gap)?;
     let snapshot = batch
         .column_by_name("snapshot_dt")
         .map(|c| c.as_primitive::<TimestampMicrosecondType>().value(0))

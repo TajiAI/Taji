@@ -90,7 +90,7 @@ test("a bundled consent posts enable with the digest", async () => {
 
 test("a consented bundled plugin has a switch that disables it", async () => {
   const root = await shown([scan(true), { id: "alpaca", version: "1.0.0", source: "build", enabled: true, reason: null, consent: null, sidecars: [] }]);
-  // A compiled-in provider the Plugins dialog draws no card for is not listed.
+  // A compiled-in provider the Plugins sheet gives no switch is not listed.
   expect(find("plugins.row.alpaca")).toBeNull();
   const row = find("plugins.row.scan")!;
   expect(row.textContent).toContain("0.1.0 · On");

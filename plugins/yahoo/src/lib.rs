@@ -126,7 +126,7 @@ impl RateHold {
     }
 }
 
-/// What the worker may reach: Yahoo's hosts as yfinance 1.8.0 calls them.
+/// What the worker may reach: Yahoo's hosts as yfinance 1.9.0 calls them.
 pub const HOSTS: &[&str] = &[
     "query1.finance.yahoo.com",
     "query2.finance.yahoo.com",
@@ -237,6 +237,10 @@ pub const EARNINGS_FORMAT: &str = "yahoo.earnings.v1";
 /// Of a `corporate_actions` answer: a symbol's `actions` page, or the
 /// splits calendar's pages.
 pub const CORPORATE_ACTIONS_FORMAT: &str = "yahoo.corporate_actions.v1";
+/// Of an `estimates` answer: one `estimates` page.
+pub const ESTIMATES_FORMAT: &str = "yahoo.estimates.v1";
+/// Of a `ratings` answer: one `ratings` page.
+pub const RATINGS_FORMAT: &str = "yahoo.ratings.v1";
 /// Of an `ipos` answer: the offerings calendar's pages.
 pub const IPOS_FORMAT: &str = "yahoo.ipos.v1";
 /// Of a `chains` answer: the [`Client::chain`] page, or on `strikes=0` the
@@ -372,6 +376,8 @@ pub struct Earning {
     pub timing: Option<String>,
     pub estimate: Option<f64>,
     pub actual: Option<f64>,
+    /// Yahoo's `Surprise(%)`, in percent.
+    pub surprise_pct: Option<f64>,
     /// The next report's `Revenue Average` off `Ticker.calendar`; the market
     /// calendar states none.
     pub revenue_estimate: Option<f64>,
@@ -496,6 +502,12 @@ pub struct Quote {
     /// `quoteSourceName` (`Nasdaq Real Time Price`, `Delayed Quote`).
     pub source: Option<String>,
     pub price_hint: Option<i64>,
+    /// `regularMarketPreviousClose`, `regularMarketChange` and
+    /// `regularMarketChangePercent` (in percent): the regular session's, apart
+    /// from `preMarketChange` and `postMarketChange`.
+    pub prev_close: Option<f64>,
+    pub change: Option<f64>,
+    pub change_pct: Option<f64>,
     /// The regular session's `regularMarketOpen`, `regularMarketDayHigh`,
     /// `regularMarketDayLow`, `regularMarketPrice` and `regularMarketVolume`,
     /// of the session `time` falls in (yesterday's before the open).
@@ -589,11 +601,9 @@ pub struct Rating {
     pub strong_sell: Option<i64>,
 }
 
-/// One `upgrades_downgrades` row.
+/// One `upgrades_downgrades` row, but when it was.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Change {
-    /// The grade's date, `YYYY-MM-DD`.
-    pub day: String,
     pub firm: Option<String>,
     pub to_grade: Option<String>,
     pub from_grade: Option<String>,
@@ -601,8 +611,27 @@ pub struct Change {
     pub action: Option<String>,
     /// `Raises`, `Lowers`, ….
     pub target_action: Option<String>,
+    /// 0 where none is stated, as `prior_target`.
     pub target: Option<f64>,
     pub prior_target: Option<f64>,
+}
+
+/// A [`Change`] of `analyst`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Graded {
+    /// The grade's date, `YYYY-MM-DD`.
+    pub day: String,
+    #[serde(flatten)]
+    pub change: Change,
+}
+
+/// A [`Change`] of `ratings`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Rated {
+    /// The action's instant.
+    pub at: i64,
+    #[serde(flatten)]
+    pub change: Change,
 }
 
 /// A symbol's analyst coverage: empty for one no analyst covers.
@@ -611,7 +640,31 @@ pub struct Analyst {
     pub target: Targets,
     pub ratings: Vec<Rating>,
     /// Every one Yahoo lists, newest first.
-    pub changes: Vec<Change>,
+    pub changes: Vec<Graded>,
+}
+
+/// Analysts' consensus of one figure of one period: no figures, or zeros of 0
+/// analysts, where none covers it.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Consensus {
+    pub low: Option<f64>,
+    pub mean: Option<f64>,
+    pub high: Option<f64>,
+    pub analysts: Option<i64>,
+    /// The figure's own: TM's EPS is in `USD`, its revenue in `JPY`.
+    pub currency: Option<String>,
+}
+
+/// One `earningsTrend` period.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Estimate {
+    /// `0q`, `+1q`, `0y` or `+1y`.
+    pub period: Option<String>,
+    /// Its last day, `YYYY-MM-DD`; none, or one years past, on a symbol no
+    /// analyst covers.
+    pub end: Option<String>,
+    pub eps: Consensus,
+    pub revenue: Consensus,
 }
 
 pub struct Client {
@@ -794,7 +847,7 @@ impl Client {
     /// Yahoo's economic calendar from UTC date `first` through `last`
     /// (`YYYY-MM-DD`), of `countries` (every one where empty), newest first:
     /// a page per call, until an empty page or [`ECONOMIC_PAGES`]; a Fed
-    /// decision's `prior` is [`decided`]'s.
+    /// decision's `prior` is [`decided`]'s, a figure of [`LEVELS`] in ones.
     ///
     /// # Errors
     /// As [`Client::info`], for any page.
@@ -814,7 +867,7 @@ impl Client {
             out.extend(rows);
         }
         decided(&mut out);
-        Ok(out)
+        Ok(out.into_iter().map(level).collect())
     }
 
     /// Yahoo's predefined screen `name` (`day_gainers`), at most `count`
@@ -883,11 +936,38 @@ impl Client {
 /// Yahoo's name of the Fed's rate decision, a trailing `*` aside.
 pub(crate) const FED_DECISION: &str = "FOMC Decision Fed Funds Tgt Rate";
 
+/// `name` without the `*` Yahoo marks some with.
+fn unmarked(name: &str) -> &str {
+    name.trim_end_matches([' ', '*'])
+}
+
+/// The US figures that are levels and the ones each is stated in, which no row
+/// says (measured 2026-12-22).
+const LEVELS: &[(&str, i64)] = &[
+    ("Non-Farm Payrolls", 1_000),
+    ("Initial Jobless Clm", 1_000),
+    ("Cont Jobless Clm", 1_000_000),
+    ("Housing Starts Number", 1_000_000),
+    ("Building Permits: Number", 1_000_000),
+    ("New Home Sales-Units", 1_000_000),
+    ("International Trade $", 1_000_000_000),
+];
+
+/// `event`, one of [`LEVELS`] in ones.
+fn level(event: Event) -> Event {
+    let held =
+        (LEVELS.iter()).find(|(name, _)| event.country == "US" && unmarked(&event.name) == *name);
+    match held {
+        Some((_, ones)) => event.counted(Decimal::from(*ones)),
+        None => event,
+    }
+}
+
 /// Each [`FED_DECISION`] of `events` given as `prior` the `actual` of the one
 /// before it among them, else none: Yahoo's own is the effective rate, where
 /// `actual` is the top of the target range.
 fn decided(events: &mut [Event]) {
-    let fed = |event: &Event| event.name.trim_end_matches('*') == FED_DECISION;
+    let fed = |event: &Event| unmarked(&event.name) == FED_DECISION;
     let decisions: Vec<(i64, Option<String>)> = (events.iter())
         .filter(|event| fed(event))
         .map(|event| (event.time, event.actual.clone()))
@@ -967,6 +1047,7 @@ pub fn parse_bars(
 #[cfg(test)]
 mod tests {
     use taji_plugin::vendor::brokerage::{DataProduct, InstrumentClass};
+    use taji_plugin::vendor::releases::Measure;
 
     use super::*;
 
@@ -991,7 +1072,8 @@ class yfinance:
 
         def get_earnings_calendar(self, filter_most_active, limit, offset):
             rows = [{"Symbol": f"S{day}-{i}", "Event Start Date": pandas.Timestamp(f"{day}T20:00:00Z"),
-                     "Timing": TIMINGS[i % 3], "EPS Estimate": 1.0, "Reported EPS": None}
+                     "Timing": TIMINGS[i % 3], "EPS Estimate": 1.0, "Reported EPS": None,
+                     "Surprise(%)": [4.25, -1.5, None][i % 3]}
                     for day in self.days for i in range(CALENDAR_DAYS[day])]
             return rows_page(rows, "Symbol", limit, offset)
 
@@ -1167,19 +1249,30 @@ class yfinance:
 
     /// The Fed decision's `prior` is the decision before it in the answer, the
     /// same figure as `actual`, else none: Yahoo states the effective rate
-    /// there. Any other release keeps Yahoo's.
+    /// there. Any other release keeps Yahoo's. A level is in ones off the scale
+    /// Yahoo states it in, and says it is a count; another country's of the same
+    /// name and a percent are as stated.
     #[tokio::test]
-    async fn a_fed_decisions_prior_is_the_decision_before_it() {
+    async fn a_fed_decisions_prior_is_the_decision_before_it_and_a_level_is_in_ones() {
         let row = |name: &str, time: i64, actual: Option<&str>, prior: &str| {
             json!({"name": name, "country": "US", "time": time, "period": null, "actual": actual,
                 "estimate": null, "prior": prior, "revised_from": "3.10"})
+        };
+        let level = |name: &str, country: &str, actual: &str| {
+            json!({"name": name, "country": country, "time": 1_000, "period": null,
+                "actual": actual, "estimate": null, "prior": null, "revised_from": null})
         };
         let fed = "FOMC Decision Fed Funds Tgt Rate*";
         let rows = json!([
             row(fed, 3_000, None, "3.63"),
             row(fed, 2_000, Some("3.75"), "3.38"),
-            row("Initial Jobless Clm", 2_000, Some("210"), "205"),
+            row("Chicago PMI", 2_000, Some("50.1"), "49.6"),
             row(fed, 1_000, Some("3.50"), "3.13"),
+            level("Initial Jobless Clm *", "US", "210"),
+            level("Housing Starts Number", "US", "1.31"),
+            level("International Trade $", "US", "-98.7"),
+            level("Housing Starts Number", "CA", "1.31"),
+            level("Unemployment Rate", "US", "4.2"),
         ]);
         let worker = taji_python::Worker::fake(move |_, _, args| {
             let first = args[3] == 0;
@@ -1188,7 +1281,8 @@ class yfinance:
         let events = (Client::stubbed(worker, "").economic("2026-10-01", "2026-12-31", &[]))
             .await
             .expect("the calendar");
-        let priors: Vec<(i64, Option<&str>, Option<&str>)> = (events.iter())
+        let (decisions, levels) = events.split_at(4);
+        let priors: Vec<(i64, Option<&str>, Option<&str>)> = (decisions.iter())
             .map(|e| (e.time, e.prior.as_deref(), e.revised_from.as_deref()))
             .collect();
         assert_eq!(
@@ -1196,8 +1290,22 @@ class yfinance:
             [
                 (3_000, Some("3.75"), None),
                 (2_000, Some("3.50"), None),
-                (2_000, Some("205"), Some("3.10")),
+                (2_000, Some("49.6"), Some("3.10")),
                 (1_000, None, None),
+            ]
+        );
+        let stated: Vec<_> = (levels.iter())
+            .map(|e| (e.actual.as_deref().unwrap_or_default(), e.measure))
+            .collect();
+        let count = Some(Measure::Count);
+        assert_eq!(
+            stated,
+            [
+                ("210000", count),
+                ("1310000", count),
+                ("-98700000000", count),
+                ("1.31", None),
+                ("4.2", None),
             ]
         );
     }
@@ -1241,6 +1349,85 @@ class yfinance:
             self.dividends = pandas.Series([0.24], index=[stamp])
             self.splits = pandas.Series([], dtype=float)
 "#;
+
+    /// A `yfinance.Ticker` one analyst covers, but `NONE`, which none does.
+    const FAKE_COVERED: &str = r#"
+import pandas
+
+
+class yfinance:
+    class Ticker:
+        def __init__(self, symbol):
+            self._analysis = self
+            self.covered = symbol != "NONE"
+            index = pandas.to_datetime(pandas.Index([1_790_904_600]), unit="s")
+            self.upgrades_downgrades = pandas.DataFrame(
+                {"Firm": ["Up Co"], "ToGrade": ["Buy"], "FromGrade": [""], "Action": ["up"],
+                 "priceTargetAction": ["Raises"], "currentPriceTarget": [120.5], "priorPriceTarget": [0.0]},
+                index=index) if self.covered else pandas.DataFrame()
+
+        def _fetch_earnings_trend(self, methodology):
+            def of(raw, currency, name):
+                return {"avg": {"raw": raw, "fmt": "-"}, "low": {"raw": raw - 1}, "high": {"raw": raw + 1},
+                        "numberOfAnalysts": {"raw": 3}, "growth": {}, name: currency}
+            blank = {"avg": {}, "low": {}, "high": {}, "numberOfAnalysts": {}, "earningsCurrency": None}
+            trend = [{"period": p, "endDate": "2026-12-31", "earningsEstimate": of(2.5, "USD", "earningsCurrency"),
+                      "revenueEstimate": of(500, "JPY", "revenueCurrency")} for p in ("0q", "+1q", "0y", "+1y", "+5y")]
+            trend[1] |= {"endDate": None, "earningsEstimate": blank}
+            return {"trend": trend} if self.covered else {}
+"#;
+
+    /// An estimate is its period's end and each figure's `raw` in its own
+    /// currency, the first four periods alone, a blank figure none; a rating is
+    /// at its row's UTC instant, a blank grade none; neither is a refusal for a
+    /// symbol nobody covers.
+    #[tokio::test]
+    #[ignore = "runs Python: python_gate.sh"]
+    async fn an_estimate_is_the_trends_raw_figures_and_a_rating_at_its_utc_instant() {
+        let client = faked_with(FAKE_COVERED);
+        let estimates = async |symbol: &str| {
+            (client
+                .one::<Vec<Estimate>>("estimates", vec![symbol.into()])
+                .await)
+                .expect("a trend")
+        };
+        let got = estimates("SYNA").await;
+        let periods: Vec<_> = got.iter().filter_map(|e| e.period.as_deref()).collect();
+        assert_eq!(periods, ["0q", "+1q", "0y", "+1y"]);
+        let of = |mean: f64, currency: &str| Consensus {
+            low: Some(mean - 1.0),
+            mean: Some(mean),
+            high: Some(mean + 1.0),
+            analysts: Some(3),
+            currency: Some(currency.into()),
+        };
+        assert_eq!(got[0].end.as_deref(), Some("2026-12-31"));
+        assert_eq!(
+            (&got[0].eps, &got[0].revenue),
+            (&of(2.5, "USD"), &of(500.0, "JPY"))
+        );
+        assert_eq!((&got[1].end, &got[1].eps), (&None, &Consensus::default()));
+        assert!(estimates("NONE").await.is_empty());
+
+        let ratings = async |symbol: &str| {
+            (client
+                .one::<Vec<Rated>>("ratings", vec![symbol.into()])
+                .await)
+                .expect("the changes")
+        };
+        let change = Change {
+            firm: Some("Up Co".into()),
+            to_grade: Some("Buy".into()),
+            from_grade: None,
+            action: Some("up".into()),
+            target_action: Some("Raises".into()),
+            target: Some(120.5),
+            prior_target: Some(0.0),
+        };
+        let at = 1_790_904_600;
+        assert_eq!(ratings("SYNA").await, [Rated { at, change }]);
+        assert!(ratings("NONE").await.is_empty());
+    }
 
     /// A client whose `yahoo.py` calls [`FAKE`] for yfinance.
     fn faked() -> Faked {
@@ -1402,8 +1589,9 @@ class yfinance:
 
     /// A span is read a day at a time, each day whole: three days of 900
     /// rows are 2,700, past what one span's pages held. Timing is Yahoo's
-    /// `Timing`: BMO and AMC, anything else none. A day still full after
-    /// [`PAGES`] is refused by name, never cut.
+    /// `Timing`: BMO and AMC, anything else none; a surprise its `Surprise(%)`,
+    /// none where the cell is empty. A day still full after [`PAGES`] is
+    /// refused by name, never cut.
     #[tokio::test]
     #[ignore = "runs Python: python_gate.sh"]
     async fn earnings_are_read_a_whole_day_at_a_time_or_refused_by_its_name() {
@@ -1419,6 +1607,8 @@ class yfinance:
         let timings: Vec<Option<&str>> =
             got[..3].iter().map(|(_, e)| e.timing.as_deref()).collect();
         assert_eq!(timings, [Some("bmo"), Some("amc"), None]);
+        let surprises: Vec<Option<f64>> = got[..3].iter().map(|(_, e)| e.surprise_pct).collect();
+        assert_eq!(surprises, [Some(4.25), Some(-1.5), None]);
         let refused = calendar::<Earning>(&client, "earnings", "2026-11-02", "2026-11-03")
             .await
             .expect_err("a cut day");

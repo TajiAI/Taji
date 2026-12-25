@@ -1,5 +1,5 @@
-// What a `GET /read/plugins` row says in words: its helpers, the same in the Plugins dialog (`Apps.tsx`) and the sheet's
-// list (`ui/src/sheet/Install.tsx`), and its state in that list, which the dialog's cards say their own way; and which
+// What a `GET /read/plugins` row says in words: its helpers, the same in the Plugins sheet (`apps/Detail.tsx`) and the link
+// sheet's list (`ui/src/sheet/Install.tsx`), and its state in that list, which the Plugins sheet says its own way; and which
 // plugins shipped with Taji both draw with a switch, and where that switch stands.
 
 /** A row's `[[sidecars]]`: `confined` false for a compiled-in plugin's helper, which runs outside the sandbox, as you. */

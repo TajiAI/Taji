@@ -150,8 +150,8 @@ pub mod read {
 /// As `taji_brokerage::reference`.
 pub mod reference {
     pub use taji_brokerage::reference::{
-        Caev, Currency, FundamentalKind, Line, Period, SCANS, Stat, TickRung, Unit, knowable,
-        new_york,
+        Caev, Currency, EstimateLine, FundamentalKind, Line, Period, RatingAction, SCANS, Stat,
+        TickRung, Unit, knowable, new_york,
     };
 
     /// As `taji_brokerage::reference::constituents`.
@@ -242,6 +242,21 @@ pub mod reference {
     /// As `taji_brokerage::reference::political_trades`.
     pub mod political_trades {
         pub use taji_brokerage::reference::political_trades::Row;
+    }
+
+    /// As `taji_brokerage::reference::estimates`.
+    pub mod estimates {
+        pub use taji_brokerage::reference::estimates::Row;
+    }
+
+    /// As `taji_brokerage::reference::ratings`.
+    pub mod ratings {
+        pub use taji_brokerage::reference::ratings::Row;
+    }
+
+    /// As `taji_brokerage::reference::transcripts`.
+    pub mod transcripts {
+        pub use taji_brokerage::reference::transcripts::Row;
     }
 
     /// As `taji_brokerage::reference::screener`.

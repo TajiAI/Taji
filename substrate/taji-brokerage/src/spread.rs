@@ -7,6 +7,7 @@ use rust_decimal::Decimal;
 use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
 
 use crate::chain::ChainRow;
+use crate::facts::Facts;
 use crate::intent::{Instrument, Leg, NetPrice, OptionRight, Side};
 use crate::option_model::{self, Inputs};
 
@@ -552,7 +553,8 @@ impl Payoff {
 /// `qty` combos of `legs` bought at `net`, held to their one expiry: the
 /// payoff is piecewise linear in the underlying with its kinks at the strikes,
 /// so it is read off the strikes and the slope past the last. `None` when a
-/// leg is no option or the legs differ in expiry.
+/// leg is no option, or the legs differ in expiry or in settlement: an SPX leg
+/// is gone at that day's open, its SPXW hedge at the close.
 #[must_use]
 pub fn payoff(legs: &[Leg], qty: Decimal, net: &NetPrice, multiplier: Decimal) -> Option<Payoff> {
     let mut options = Vec::with_capacity(legs.len());
@@ -574,7 +576,10 @@ pub fn payoff(legs: &[Leg], qty: Decimal, net: &NetPrice, multiplier: Decimal) -
         options.push((*expiry, *strike, *right, signed));
     }
     let first = options.first()?.0;
-    if options.iter().any(|o| o.0 != first) {
+    let settles = |leg: &Leg| Facts::table(&leg.instrument).settlement;
+    if options.iter().any(|o| o.0 != first)
+        || legs.iter().any(|leg| settles(leg) != settles(&legs[0]))
+    {
         return None;
     }
     let scale = qty * multiplier;
@@ -951,7 +956,7 @@ mod tests {
     }
 
     #[test]
-    fn a_calendar_has_no_payoff_at_one_expiry() {
+    fn a_calendar_and_legs_that_settle_apart_on_one_day_have_no_payoff() {
         let legs = [
             opt("SPY261016C00100000", Side::Sell),
             opt("SPY261120C00100000", Side::Buy),
@@ -965,6 +970,20 @@ mod tests {
             ),
             None
         );
+
+        // Sold SPXW 6000, bought SPX 6050: the hedge ends at the open, so an open
+        // at 6010 and a close at 6200 loses 180 points past the width.
+        let of = |bought: &str| {
+            let legs = [
+                opt("SPXW270219C06000000", Side::Sell),
+                opt(bought, Side::Buy),
+            ];
+            let net = NetPrice::Credit(Decimal::from(20));
+            payoff(&legs, Decimal::ONE, &net, Decimal::from(100))
+        };
+        assert_eq!(of("SPX270219C06050000"), None);
+        let alike = of("SPXW270219C06050000").unwrap();
+        assert_eq!(alike.max_loss, Some(Decimal::from(3000)));
     }
 
     fn iv_row(contract: &str, iv: i64) -> ChainRow {

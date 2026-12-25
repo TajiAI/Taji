@@ -98,6 +98,15 @@ class Due(unittest.TestCase):
                 self.commit("0.5.2", **change)
                 self.assertTrue(self.due(self.tested))
 
+    def test_a_version_commit_adds_its_own_tools_alone(self):
+        for version, due in (("0.5.2", False), ("0.5.1", True)):
+            with self.subTest(version=version):
+                self.git("reset", "-q", "--hard", self.tested)
+                made = f"engine/crates/taji/tests/fixtures/made/{version}"
+                os.makedirs(made)
+                self.commit("0.5.2", **{f"{made}/view.json": "{}\n"})
+                self.assertIs(self.due(self.tested), due)
+
     def test_a_change_under_a_version_commit_is_due(self):
         self.commit("0.5.1", lib__rs="fn main() {}\n")
         self.commit("0.5.2")

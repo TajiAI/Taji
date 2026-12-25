@@ -3,4 +3,4 @@
 [[IgnoredVulns]]
 id = "GHSA-rwwr-mcmf-whxp"
 effectiveUntil = 2027-03-21
-reason = "in plist's parseBinary, which 3.1.1 does not have; @electron/osx-sign and @electron/packager, which sign Taji.app, import the default export 5.0.1 dropped"
+reason = "in plist's parseBinary, which 3.1.1 does not have; @electron/packager, which writes Taji.app's Info.plist, and the @electron/osx-sign it loads import the default export 5.0.1 dropped"

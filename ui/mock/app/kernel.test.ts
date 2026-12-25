@@ -175,8 +175,8 @@ test("a recorded chat starts on its session and its stream opens on its agent fr
   expect(await start.json()).toMatchObject({ session: "s1", agent: "codex" });
   const { heard, socket } = agentSocket();
   socket.send(JSON.stringify({ type: "subscribe", id: "w1", agent: "s1" }));
-  await until(() => heard.length >= 4);
-  expect(heard.map((one) => `${one.type} ${one.id ?? ""} ${one.event ?? ""}`.trim())).toEqual(["hello", "agent w1 prompt", "agent w1 update", "agent w1 done"]);
+  await until(() => heard.length >= 5);
+  expect(heard.map((one) => `${one.type} ${one.id ?? ""} ${one.event ?? ""}`.trim())).toEqual(["hello", "agent w1 prompt", "agent w1 update", "agent w1 done", "agent w1 replayed"]);
   socket.close();
 });
 
@@ -1557,8 +1557,8 @@ test("__agent frames at once, keeps each frame for a later subscription, and mov
   expect(await hands()).toEqual([{ session: "s", agent: "claude", name: "Claude Code", state: "done", why: null, last: null, flow: null }]);
   const { heard, socket } = agentSocket();
   socket.send(JSON.stringify({ type: "subscribe", id: "w1", agent: "s" }));
-  await until(() => heard.length >= 4);
-  expect(heard.slice(1).map((one) => `${one.event} ${one.data?.text ?? ""}`.trim())).toEqual(["prompt A", "prompt B", "done"]);
+  await until(() => heard.length >= 5);
+  expect(heard.slice(1).map((one) => `${one.event} ${one.data?.text ?? ""}`.trim())).toEqual(["prompt A", "prompt B", "done", "replayed"]);
   expect(at.chats!.d!.frames).toEqual([a]);
   socket.close();
   live.socket.close();
@@ -1581,10 +1581,11 @@ test("a next prompt on an idle chat is echoed as the kernel runs it: kept, heard
   expect((await prompt({ text: "B", when: "next" })).status).toBe(200);
   const { heard, socket } = agentSocket();
   socket.send(JSON.stringify({ type: "subscribe", id: "w1", agent: "s" }));
-  await until(() => heard.length >= 3);
+  await until(() => heard.length >= 4);
   expect(heard.slice(1).map(({ event, data }) => [event, data])).toEqual([
     ["prompt", { text: "A", mentions: [], images: [] }],
     ["prompt", { text: "B", mentions: [], images: [] }],
+    ["replayed", {}],
   ]);
   const hands = ((await (await mock.fetch("http://mock/read/agent")).json()) as { hands: { session: string; state: string }[] }).hands;
   expect(hands.map(({ session, state }) => `${session} ${state}`)).toEqual(["s working"]);
@@ -1622,15 +1623,15 @@ test("a paced answer is kept as it is framed: a subscription opened mid-stream h
   try {
     const first = agentSocket();
     first.socket.send(JSON.stringify({ type: "subscribe", id: "w1", agent: "s" }));
-    await until(() => first.heard.length >= 1);
+    await until(() => first.heard.length >= 2);
     await prompt({ text: "B" });
-    await until(() => first.heard.length >= 4);
+    await until(() => first.heard.length >= 5);
     const second = agentSocket();
     second.socket.send(JSON.stringify({ type: "subscribe", id: "w2", agent: "s" }));
-    // The last paced frame is the sixth heard: no timer is left, only what it queued.
-    await until(() => first.heard.length >= 6);
+    // The last paced frame is the seventh heard: no timer is left, only what it queued.
+    await until(() => first.heard.length >= 7);
     await turn();
-    const frames = (one: typeof first) => one.heard.filter(({ type }) => type === "agent").map(({ event, data }) => [event, data]);
+    const frames = (one: typeof first) => one.heard.filter(({ type, event }) => type === "agent" && event !== "replayed").map(({ event, data }) => [event, data]);
     expect(frames(first)).toHaveLength(5);
     expect(frames(second)).toEqual(frames(first));
     first.socket.close();

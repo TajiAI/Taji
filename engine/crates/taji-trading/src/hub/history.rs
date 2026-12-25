@@ -74,6 +74,32 @@ impl HistoryAsk {
         let end = open_end(self.at);
         self.to.map_or(end, |to| to.min(end))
     }
+
+    /// Why the wire's parse would refuse this read, or a stamp could not name
+    /// its datasets, if either would.
+    #[must_use]
+    pub fn refusal(&self) -> Option<ReadError> {
+        let to = self.end();
+        let stamped = matches!(
+            self.product,
+            DataProduct::Bars | DataProduct::Chains | DataProduct::Series | DataProduct::News
+        );
+        let reason = match (self.limit, self.from) {
+            _ if !stamped => format!(
+                "{}: a history read names a dataset version only for bars, chains, series and news",
+                self.product.wire()
+            ),
+            _ if self.product == DataProduct::News && self.provider.is_none() => {
+                "news is read pinned to one provider".into()
+            }
+            (Some(limit), _) if !(1..=get::MAX_LIMIT).contains(&limit) => {
+                format!("limit {limit}: 1..{}", get::MAX_LIMIT)
+            }
+            (_, Some(from)) if from >= to => format!("from {from} is not before to {to}"),
+            _ => return None,
+        };
+        Some(ReadError::BadAsk { reason })
+    }
 }
 
 /// A dataset a part read, at the version it read ([`store::version`]): the
@@ -134,7 +160,7 @@ impl Hub {
     /// product but bars, chains, series and news or news not pinned, is one
     /// `BadAsk` and nothing read.
     pub fn history(self: &Arc<Self>, ask: HistoryAsk) -> History {
-        let refused = refusal(&ask);
+        let refused = ask.refusal();
         let first = (ask.symbols.iter())
             .filter(|_| refused.is_none())
             .map(|symbol| Get {
@@ -171,31 +197,6 @@ impl Hub {
             after_read: None,
         }
     }
-}
-
-/// Why the wire's parse would refuse `ask`'s read, or a stamp could not name
-/// its datasets, if either would.
-fn refusal(ask: &HistoryAsk) -> Option<ReadError> {
-    let to = ask.end();
-    let stamped = matches!(
-        ask.product,
-        DataProduct::Bars | DataProduct::Chains | DataProduct::Series | DataProduct::News
-    );
-    let reason = match (ask.limit, ask.from) {
-        _ if !stamped => format!(
-            "{}: a history read names a dataset version only for bars, chains, series and news",
-            ask.product.wire()
-        ),
-        _ if ask.product == DataProduct::News && ask.provider.is_none() => {
-            "news is read pinned to one provider".into()
-        }
-        (Some(limit), _) if !(1..=get::MAX_LIMIT).contains(&limit) => {
-            format!("limit {limit}: 1..{}", get::MAX_LIMIT)
-        }
-        (_, Some(from)) if from >= to => format!("from {from} is not before to {to}"),
-        _ => return None,
-    };
-    Some(ReadError::BadAsk { reason })
 }
 
 /// A page's parts each with its stamps, or why it has none.

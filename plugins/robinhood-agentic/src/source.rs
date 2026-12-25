@@ -38,6 +38,7 @@ use taji_robinhood_reads::{
 use tokio::sync::broadcast;
 
 use taji_plugin::Cx;
+use taji_plugin::vendor::filings::surname;
 use taji_plugin::vendor::types::{Adjustment, OHLCV, px};
 use taji_plugin::vendor::{
     self as plugin, Day, Env, Pair, Plan, Pulled, Seated, Source, Span, TickAsk, TickEvent, TickTx,
@@ -184,7 +185,7 @@ const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
     (
         InstrumentClass::Equity,
         DataProduct::Quotes,
-        &["bid", "ask", "last", "volume"],
+        &["bid", "ask", "last", "volume", "prev_close"],
     ),
     // A side of zero is no side; `open_price` is the pair's `statistics`, and `mark_price` is dropped: the mid is
     // the kernel's, off the bid and ask.
@@ -242,7 +243,7 @@ const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
     (
         InstrumentClass::Option,
         DataProduct::Quotes,
-        &["bid", "ask", "bid_size", "ask_size"],
+        &["bid", "ask", "bid_size", "ask_size", "prev_close"],
     ),
     // An index value is a print: it states no book.
     (InstrumentClass::Index, DataProduct::Quotes, &["last"]),
@@ -1880,8 +1881,8 @@ async fn raw(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Raw, VendorEr
             },
             (Filings, Equity) => mcp::filings::index_raw(session, &rh.filings, symbol).await,
             (PoliticalTrades, Equity) => {
-                let call = mcp::calls::PoliticianTrades::new(None, Some(symbol))
-                    .map(DataCall::PoliticianTrades);
+                let call =
+                    politician_trades(symbol, word("politician")).map(DataCall::PoliticianTrades);
                 single(mcp::political_trades::FORMAT, call).await
             }
             (Search, class) => {
@@ -1931,6 +1932,15 @@ async fn raw(rh: &RobinhoodAgentic, cx: &Cx, ask: &Unit) -> Result<Raw, VendorEr
         raw.map_err(mcp_vendor_error)
     })
     .await
+}
+
+/// The trades disclosed in `symbol`, `politician`'s by [`surname`]: the tool
+/// matches part of a name, and the kernel keeps the rest.
+fn politician_trades(
+    symbol: &str,
+    politician: Option<&str>,
+) -> Result<mcp::calls::PoliticianTrades, String> {
+    mcp::calls::PoliticianTrades::new(politician.and_then(surname), Some(symbol))
 }
 
 /// An MCP refusal as the hub reads it: the throttle keeps its wait, a spent sign-in stays one, the rest is the vendor's words.
@@ -2757,9 +2767,9 @@ pub(crate) mod tests {
 
     /// A polled equity quote is its book, at the later of its bid and ask times, and its last trade at its venue time:
     /// the extended last where it is newer (Robinhood's rule), the regular last where that is absent, older or of the
-    /// same time. A crypto pair's has no trade.
+    /// same time. A crypto pair's has no trade. An equity's and an option's day is its previous close alone.
     #[test]
-    fn a_polled_quote_is_its_book_and_its_newest_trade() {
+    fn a_polled_quote_is_its_book_its_newest_trade_and_its_previous_close() {
         let equity = market::equity_quote_row(&json!({
             "symbol": "ZZA",
             "last_trade_price": "100",
@@ -2794,6 +2804,11 @@ pub(crate) mod tests {
             ]
         );
         assert_eq!(book.ts_event, Some(1_789_480_801_000_000_000));
+        let day = book.day.expect("its day");
+        assert_eq!(
+            (day.prev_close, day.change, day.change_pct),
+            (Some(rust_decimal::Decimal::new(985, 1)), None, None)
+        );
 
         let newer = (Decimal::new(10060, 2), Some(1_793_312_209_000_000_000));
         let regular = (Decimal::new(10000, 2), Some(1_793_303_999_000_000_000));
@@ -2829,6 +2844,33 @@ pub(crate) mod tests {
         assert_eq!(trade, None);
         let book = book.expect("a book");
         assert_eq!(book.ts_event, Some(1_789_480_801_000_000_000));
+
+        // An option's previous close is its official one before the quote's own,
+        // and none where Robinhood interpolated it.
+        let of = ("SPY261218P00500000", InstrumentClass::Option, agentic);
+        let prev_close = |close: Value| {
+            let frame = json!({"results": [{"quote": {
+                "instrument_id": "i-1", "updated_at": "2026-11-19T18:36:22Z",
+                "bid_price": "4.10", "ask_price": "4.25", "previous_close_price": "4.00"},
+                "close": close}]});
+            let rows = market::decode_option_quotes(&frame).expect("a row");
+            let quote = point_row(of, &rows[0], 7).0.expect("a book");
+            quote.day.and_then(|day| day.prev_close)
+        };
+        let cents = |cents| Some(rust_decimal::Decimal::new(cents, 2));
+        for (close, want) in [
+            (Value::Null, cents(400)),
+            (
+                json!({"price": "4.05", "date": "2026-11-18", "interpolated": false}),
+                cents(405),
+            ),
+            (
+                json!({"price": "4.05", "date": "2026-11-18", "interpolated": true}),
+                None,
+            ),
+        ] {
+            assert_eq!(prev_close(close.clone()), want, "{close}");
+        }
     }
 
     /// A pair's `statistics` is its `open_price`, named as Taji names the pair, stamped `updated_at`; a pair the tool
@@ -3730,6 +3772,30 @@ pub(crate) mod tests {
         );
     }
 
+    /// A page is 25 rows, so the member asked for goes out with the symbol: kept
+    /// after the fact, a page of others would read as none.
+    #[test]
+    fn a_politician_is_asked_for_by_last_name_beside_the_symbol() {
+        let arguments = |politician: Option<&str>| {
+            let call = politician_trades("NVDA", politician).expect("a call");
+            DataCall::PoliticianTrades(call).arguments()
+        };
+        assert_eq!(arguments(None), json!({"equity_symbol": "NVDA"}));
+        for (name, surname) in [
+            ("sam q sample", "sample"),
+            ("Sam Sample, IV", "Sample"),
+            ("Sam Sample Jr.", "Sample"),
+            ("Sample,sr", "Sample"),
+            ("V", "V"),
+        ] {
+            assert_eq!(
+                arguments(Some(name)),
+                json!({"equity_symbol": "NVDA", "politician_name": surname}),
+                "{name}"
+            );
+        }
+    }
+
     /// An index's prints, a future's quotes, trades and book and a pair's book are the window's holds, which its lapse
     /// ends; with no window, no source, nor with one for the quotes or trades of a continuous future whose contract it
     /// does not know.
@@ -3862,6 +3928,7 @@ pub(crate) mod tests {
             "symbol": "AAPL", "last_trade_price": "190", "venue_last_trade_time": "2026-09-15T14:00:00Z",
             "bid_price": "189.9", "venue_bid_time": "2026-09-15T14:00:01Z",
             "ask_price": "190.1", "venue_ask_time": "2026-09-15T14:00:00Z",
+            "previous_close": "188",
         }))
         .expect("a row");
         let polled = quote_row(
@@ -4124,7 +4191,7 @@ pub(crate) mod tests {
             "chance_of_profit_long": "0.38", "chance_of_profit_short": "0.62",
             "implied_volatility": "0.1820", "delta": "-0.3100",
             "gamma": "0.0100", "theta": "-0.0500", "vega": "0.2000", "rho": "-0.0400",
-            "open_interest": 900, "volume": 30}}]}))
+            "previous_close_price": "4.00", "open_interest": 900, "volume": 30}}]}))
         .unwrap();
         let of = |symbol, class| (symbol, class, crate::provider());
         let pair = point_row(of("SPY261218P00500000", option), &quotes[0], 7);

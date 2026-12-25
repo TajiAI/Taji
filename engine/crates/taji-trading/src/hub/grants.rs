@@ -453,8 +453,7 @@ pub(crate) fn depth_why_not(
     };
     let said = match depth {
         Depth::Since(first) => {
-            let day = chrono::DateTime::from_timestamp(first, 0)
-                .map_or_else(String::new, |t| t.format("%Y-%m-%d").to_string());
+            let day = super::source::utc_day(first);
             format!("{} has no {bars} bars before {day}", p.wire())
         }
         Depth::Rolling(days) => {

@@ -1,0 +1,11 @@
+{
+  "product": "level",
+  "symbol": "equity:TOY",
+  "words": { "scale": "2" },
+  "from": 1699999200,
+  "to": 1700002800,
+  "by": "hand",
+  "said": "1 * 2 = 2",
+  "tol": "0.001",
+  "rows": [{ "ts_utc": 1700000000, "level": 2 }]
+}

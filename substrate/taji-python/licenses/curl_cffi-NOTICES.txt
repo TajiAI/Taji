@@ -1,12 +1,12 @@
-curl_cffi 0.17.0's compiled module (curl_cffi/_wrapper.* on macOS and Linux, curl_cffi.libs/libcurl-impersonate-*.dll on
-Windows) is libcurl-impersonate 2.3.1, which statically links the libraries below at the versions its CMakeLists.txt
-pins at tag v2.3.1 (https://github.com/lexiforest/curl-impersonate). Each library's source is at the URL under its
+curl_cffi 0.17.1's compiled module (curl_cffi/_wrapper.* on macOS and Linux, curl_cffi.libs/libcurl-impersonate-*.dll on
+Windows) is libcurl-impersonate 2.4.2, which statically links the libraries below at the versions its CMakeLists.txt
+pins at tag v2.4.2 (https://github.com/lexiforest/curl-impersonate). Each library's source is at the URL under its
 name, at no charge; its licence text follows. The Linux wheel also links libidn2, last.
 
 ===============================================================================
-libcurl-impersonate 2.3.1 (curl-impersonate)
+libcurl-impersonate 2.4.2 (curl-impersonate)
 Licence: MIT
-Source: https://github.com/lexiforest/curl-impersonate/archive/refs/tags/v2.3.1.tar.gz
+Source: https://github.com/lexiforest/curl-impersonate/archive/refs/tags/v2.4.2.tar.gz
 
 MIT License
 
@@ -413,9 +413,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ===============================================================================
-zstd 1.5.7
+zstd 1.6.0
 Licence: BSD-3-Clause, chosen from its BSD or GPL-2.0 dual licence
-Source: https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz
+Source: https://github.com/facebook/zstd/releases/download/v1.6.0/zstd-1.6.0.tar.gz
 
 BSD License
 
@@ -449,13 +449,13 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ===============================================================================
-zlib 1.3.1
+zlib 1.4
 Licence: Zlib
-Source: https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz
+Source: https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz
 
 Copyright notice:
 
- (C) 1995-2022 Jean-loup Gailly and Mark Adler
+ (C) 1995-2026 Jean-loup Gailly and Mark Adler
 
   This software is provided 'as-is', without any express or implied
   warranty.  In no event will the authors be held liable for any damages
@@ -511,7 +511,7 @@ libidn2 2.3.7, Linux wheel only (it carries libunistring's modules in its own so
 Licence: Copyright (C) 2011-2024 Simon Josefsson, under the GNU Lesser General Public License version 3 or later
 (chosen from its LGPL-3.0-or-later or GPL-2.0-or-later dual licence), and the Unicode licence for its data
 Source: https://ftp.gnu.org/gnu/libidn/libidn2-2.3.7.tar.gz, sha256 4c21a791b610b9519b9d0e12b8097bf2f359b12f8dd92647611a929e6bfd7d64
-The wheel's source: https://github.com/lexiforest/curl_cffi at tag v0.17.0 with curl-impersonate 2.3.1, whose
+The wheel's source: https://github.com/lexiforest/curl_cffi at tag v0.17.1 with curl-impersonate 2.4.2, whose
 scripts/build-libidn2.sh builds libidn2. To use a modified libidn2, rebuild curl_cffi from that source with yours
 and put the result in python/envs/<name>/curl_cffi/ in place of the shipped one.
 

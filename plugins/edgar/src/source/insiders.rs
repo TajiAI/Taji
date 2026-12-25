@@ -12,6 +12,7 @@ use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use taji_plugin::vendor::brokerage::reference::{insider_trades::Row, knowable};
 use taji_plugin::vendor::brokerage::traits::Raw;
+use taji_plugin::vendor::filings::{holdings_change, insider_kind, sifted, untitled_role};
 
 use super::Edgar;
 use super::filings::{indexed, latest_indexed, latest_of};
@@ -65,7 +66,7 @@ pub(super) async fn raw(
     let mut pages = Pages::new(now);
     match who_of(ask, symbol)? {
         None => {
-            let limit = ask.limit.unwrap_or(DEFAULT_FEED);
+            let limit = most(ask, DEFAULT_FEED);
             latest_indexed(source, cx, &mut pages, &["4"], limit, ask.to).await?;
         }
         Some(who) => indexed(source, cx, &mut pages, &who, ask.to).await?,
@@ -158,11 +159,20 @@ pub(super) fn assemble(
     ))
 }
 
+/// The most filings `ask` reads: its `limit`, a filing holding a trade or more,
+/// but no fewer than the `usual` where the kernel has yet to keep their trades.
+fn most(ask: &Unit, usual: usize) -> usize {
+    match ask.limit {
+        Some(limit) if sifted(ask) => limit.max(usual),
+        limit => limit.unwrap_or(usual),
+    }
+}
+
 /// The filings of `all` that `ask` reads at `at`: the `market`'s newest, else
 /// a filer's in the span.
 fn of_ask(all: Vec<Filing>, ask: &Unit, market: bool, at: i64) -> Vec<Filing> {
     if market {
-        return latest_of(all, ask.limit.unwrap_or(DEFAULT_FEED), ask.to);
+        return latest_of(all, most(ask, DEFAULT_FEED), ask.to);
     }
     let to = ask.to.unwrap_or(at);
     let from = ask.from.unwrap_or(to - DEFAULT_DAYS * 86_400);
@@ -173,20 +183,8 @@ fn of_ask(all: Vec<Filing>, ask: &Unit, market: bool, at: i64) -> Vec<Filing> {
             let filed = date(&json!(f.filed));
             filed >= first && filed <= last
         })
-        .take(ask.limit.unwrap_or(usize::MAX))
+        .take(most(ask, usize::MAX))
         .collect()
-}
-
-fn kind(code: &str) -> &'static str {
-    match code {
-        "P" => "buy",
-        "S" => "sell",
-        "A" => "award",
-        "M" | "X" => "exercise",
-        "F" => "tax",
-        "G" => "gift",
-        _ => "other",
-    }
 }
 
 /// The `insider_trades` rows `raw` (a [`read`] body) holds, a row per line,
@@ -210,18 +208,8 @@ pub(crate) fn insider_trades_rows(raw: &Value, first_seen: i64) -> Vec<Row> {
         let accepted = f["accepted"].as_str().and_then(crate::accepted_utc);
         let owner = &f["owner"];
         let flag = |name: &str| owner[name].as_bool();
-        let role = text(&owner["title"]).or_else(|| {
-            Some(
-                if flag("director") == Some(true) {
-                    "Director"
-                } else if flag("ten_percent") == Some(true) {
-                    "10% owner"
-                } else {
-                    "Other"
-                }
-                .to_string(),
-            )
-        });
+        let role = text(&owner["title"])
+            .unwrap_or_else(|| untitled_role(flag("director"), flag("ten_percent")).to_string());
         let lines = f["lines"].as_array().into_iter().flatten();
         for (line, l) in (1..).zip(lines) {
             let code = text(&l["code"]).unwrap_or_default();
@@ -229,7 +217,6 @@ pub(crate) fn insider_trades_rows(raw: &Value, first_seen: i64) -> Vec<Row> {
             let shares = decimal(&l["shares"]).map(|s| if disposed { -s } else { s });
             let price = decimal(&l["price"]);
             let owned_after = decimal(&l["owned_after"]);
-            let base = owned_after.zip(shares).map(|(after, s)| after - s);
             rows.push(Row {
                 accession: accession.clone(),
                 line,
@@ -243,12 +230,12 @@ pub(crate) fn insider_trades_rows(raw: &Value, first_seen: i64) -> Vec<Row> {
                 form: form.clone(),
                 insider_name: text(&owner["name"]).unwrap_or_default(),
                 insider_cik: text(&owner["cik"]),
-                insider_role: role.clone(),
+                insider_role: Some(role.clone()),
                 director: flag("director"),
                 officer: flag("officer"),
                 ten_percent: flag("ten_percent"),
                 date: date(&l["date"]),
-                kind: Some(kind(&code).to_string()),
+                kind: Some(insider_kind(&code).to_string()),
                 code,
                 security: text(&l["security"]),
                 derivative: l["derivative"].as_bool(),
@@ -258,10 +245,8 @@ pub(crate) fn insider_trades_rows(raw: &Value, first_seen: i64) -> Vec<Row> {
                 owned_after,
                 direct: l["direct"].as_bool(),
                 plan_10b5_1: f["plan_10b5_1"].as_bool(),
-                pct_holdings_change: base
-                    .zip(shares)
-                    .filter(|(base, _)| !base.is_zero())
-                    .map(|(base, s)| (s / base * Decimal::ONE_HUNDRED).round_dp(10)),
+                pct_holdings_change: (shares.zip(owned_after))
+                    .and_then(|(shares, after)| holdings_change(shares, after)),
                 url: text(&f["url"]),
                 ..Default::default()
             });
@@ -318,10 +303,11 @@ mod tests {
             "direct": true })
     }
 
-    /// A buy, a sale, a gift, a derivative exercise, a Form 3 holding and a
-    /// sale of half: the kind off the code, shares and value signed, the
-    /// change against the holding before the line, known at the header's
-    /// New York acceptance; a filing with no issuer has no rows.
+    /// A buy, a sale, a gift, a derivative exercise, a Form 3 holding, a sale
+    /// of half and a first buy: the kind off the code, shares and value signed,
+    /// the change a percent of the holding before the line, none where nothing
+    /// was held, known at the header's New York acceptance; a filing with no
+    /// issuer has no rows.
     #[test]
     fn a_line_is_a_row_with_its_kind_signed_value_and_holdings_change() {
         let lines = json!([
@@ -333,18 +319,22 @@ mod tests {
             { "derivative": false, "security": "Common Stock", "date": "2026-10-01", "code": "holding",
               "shares": null, "acquired_disposed": null, "price": null, "owned_after": "34155", "direct": false },
             line("2026-10-02", "S", "100", true, Some("1"), "100"),
+            line("2026-10-02", "P", "10", false, Some("1"), "10"),
         ]);
         let body = json!({ "symbol": null, "filings": [
             filing("a", "2026-10-05 18:40:00", ("1000001", "Example Pat Q"), lines),
             { "accession": "none", "form": "4", "filed": "2026-10-05", "issuer_cik": null, "lines": [] },
         ]});
         let rows = insider_trades_rows(&body, 1);
-        assert_eq!(rows.len(), 6);
+        assert_eq!(rows.len(), 7);
         let kinds: Vec<_> = rows.iter().map(|r| r.kind.as_deref().unwrap()).collect();
-        assert_eq!(kinds, ["buy", "sell", "gift", "exercise", "other", "sell"]);
+        assert_eq!(
+            kinds,
+            ["buy", "sell", "gift", "exercise", "other", "sell", "buy"]
+        );
         assert_eq!(
             rows.iter().map(|r| r.line).collect::<Vec<_>>(),
-            [1, 2, 3, 4, 5, 6]
+            [1, 2, 3, 4, 5, 6, 7]
         );
         let (buy, sell) = (&rows[0], &rows[1]);
         assert_eq!(
@@ -378,6 +368,7 @@ mod tests {
         );
         assert_eq!(holding.direct, Some(false));
         assert_eq!(rows[5].pct_holdings_change, Some(dec("-50")));
+        assert_eq!(rows[6].pct_holdings_change, None, "none was held");
         assert!(taji_plugin::vendor::brokerage::reference::insider_trades::to_batch(&rows).is_ok());
     }
 
@@ -463,8 +454,9 @@ mod tests {
     /// 2099-02-01. A symbol's read answers its ownership forms of the last 365
     /// days, an amendment its own, and a second parses only the filing its
     /// previous answer lacks. An insider's answers their forms across issuers;
-    /// the feed the market's newest Form 4s, `limit` of them; an insider not in
-    /// digits is refused.
+    /// the feed the market's newest Form 4s, `limit` of them. A `limit` beside a
+    /// word the kernel keeps the trades by leaves out no filing usually read. An
+    /// insider not in digits is refused.
     #[tokio::test]
     async fn a_read_is_a_symbols_an_insiders_or_the_markets_newest() {
         let (hub, edgar) = seated();
@@ -497,6 +489,18 @@ mod tests {
         feed.limit = Some(3);
         let body = read(&edgar, &cx, &feed, None).await.unwrap();
         assert_eq!(of(&body, "accession"), ["1-0", "1-1", "1-2"]);
+        for (symbol, word, want) in [
+            (None, ("kinds", "sell"), DEFAULT_FEED),
+            (Some("AAPL"), ("kinds", "sell"), 3),
+            (Some("AAPL"), ("insider", "7"), 3),
+            (None, ("insider", "7"), 1),
+        ] {
+            let mut one = ask(symbol, &[word], at);
+            one.limit = Some(1);
+            one.to = one.to.filter(|_| symbol.is_some() || word.0 == "insider");
+            let body = read(&edgar, &cx, &one, symbol).await.unwrap();
+            assert_eq!(of(&body, "accession").len(), want, "{symbol:?} {word:?}");
+        }
 
         let refused = read(&edgar, &cx, &ask(None, &[("insider", "x")], at), None).await;
         assert!(matches!(refused, Err(VendorError::Ask(_))));

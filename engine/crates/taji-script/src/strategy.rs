@@ -16,7 +16,7 @@ pub const FUEL: u64 = 50_000_000;
 pub const DEADLINE: u64 = 20;
 const TICK: Duration = Duration::from_millis(10);
 /// Whose per-operator fuel costs [`FUEL`] counts, which a log records beside it.
-pub const COST_TABLE: &str = "wasmtime 51.0.2";
+pub const COST_TABLE: &str = "wasmtime 52.0.1";
 const MEMORY_CAP: usize = 64 << 20;
 const NATIVE_CAP: usize = 16 << 20;
 /// Bounds a hand-built module's table, as the lane's does.
@@ -38,7 +38,8 @@ fn engine() -> &'static Engine {
             .wasm_multi_memory(false)
             .wasm_features(wasmtime::WasmFeatures::FUNCTION_REFERENCES, false)
             .wasm_gc(false)
-            .wasm_tail_call(false);
+            .wasm_tail_call(false)
+            .wasm_wide_arithmetic(false);
         let engine = Engine::new(&config).expect("the strategy engine");
         let ticked = engine.clone();
         std::thread::Builder::new()

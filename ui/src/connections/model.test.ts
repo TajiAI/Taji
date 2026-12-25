@@ -35,7 +35,7 @@ test("marks are the wire's offer, and a silence is unmeasured", () => {
 
 test("providers are every venue and data provider, in the kernel's order, each with its kind", () => {
   const rows = providers(NODE, LINK, FORMS, PLUGINS);
-  expect(rows.map((row) => row.key)).toEqual(["alpaca", "tradestation", "robinhood-agentic", "ibkr", "schwab", "tradovate", "databento", "massive", "unusual-whales", "edgar", "fred", "cboe-daily", "ssga", "coinbase", "kraken", "bitstamp", "yahoo"]);
+  expect(rows.map((row) => row.key)).toEqual(["alpaca", "tradestation", "robinhood-agentic", "ibkr", "schwab", "tradovate", "databento", "massive", "unusual-whales", "fmp", "edgar", "fred", "cboe-daily", "ssga", "coinbase", "kraken", "bitstamp", "yahoo"]);
   expect(rows[0]).toMatchObject({ label: "Alpaca", form: "alpaca-paper", linked: true, tier: "basic", kind: "venue" });
   expect(rows[3]).toMatchObject({ key: "ibkr", label: "Interactive Brokers", form: "ibkr-paper", linked: false, tier: null });
   expect(rows[4]).toMatchObject({ key: "schwab", label: "Schwab", form: "schwab", linked: false, tier: null });
@@ -51,8 +51,8 @@ test("a class's columns: offered or unmeasured venues, linked first; offered fal
 });
 
 test("servers split linked from not", () => {
-  // Every kernel reads EDGAR and Yahoo, keyless.
-  expect(serversOf(NODE, ROWS, "equity")).toEqual({ linked: ["alpaca", "edgar", "yahoo"], others: ["tradestation", "robinhood-agentic", "ibkr", "schwab", "databento", "massive", "unusual-whales"] });
+  // Every kernel reads EDGAR, SSGA (its funds' holdings) and Yahoo, keyless.
+  expect(serversOf(NODE, ROWS, "equity")).toEqual({ linked: ["alpaca", "edgar", "ssga", "yahoo"], others: ["tradestation", "robinhood-agentic", "ibkr", "schwab", "databento", "massive", "unusual-whales", "fmp"] });
   expect(serversOf(NODE, ROWS, "future").linked).toEqual(["yahoo"]);
 });
 

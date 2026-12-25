@@ -2,12 +2,13 @@
 // a right-click, ↓) renames, duplicates, downloads the chart's data, flips the active layout's Sync switches and removes it, and `+` opens a layout
 // on one chart. A tab drags to a new place, or its menu moves it left or right. The tabs scroll inside their tablist in whole
 // tabs (the first one shown starts at the edge), the active one kept in view, a chevron at each end where more lies past it. A
-// pick, rename or remove shows before the kernel answers and a refusal restores it.
+// pick, rename or remove shows before the kernel answers, a picked layout seen before with its grid, and a refusal restores it.
 import { Menu } from "@base-ui/react/menu";
 import { Tabs } from "@base-ui/react/tabs";
 import { Check, ChevronLeft, ChevronRight, Ellipsis, Plus } from "lucide-react";
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import { act as post, invalidate, run as command, useNode, verb } from "@taji/plugin";
+import { act as post, invalidate, run as command, useNode, verb, type Patch } from "@taji/plugin";
+import { queryClient } from "@taji/plugin/window";
 import { refusalLine } from "@taji/kit/trade/refusal";
 import { Item } from "@taji/kit/ui/bar";
 import { MenuPop } from "@taji/kit/ui/Pop";
@@ -15,7 +16,7 @@ import Said, { useSaid } from "@taji/kit/ui/Said";
 import type { LayoutNode, LayoutRow } from "@taji/kit/shell/layout";
 import { tipKeys, useKeymap } from "@taji/kit/shell/keymap";
 import { DangerConfirm, useNaming } from "./LeftBar";
-import { refusedLine, setSyncAct } from "./layout";
+import { heldLayout, layoutOf, markPick, refusedLine, setSyncAct } from "./layout";
 import { orderLayouts, stepped, useReorder } from "./reorder";
 
 /** The active layout's Sync switches, each with the words a tooltip says. */
@@ -29,9 +30,22 @@ const SYNCS = [
 
 type Body = { id?: number; name?: string };
 
-/** The rows a pick, rename or remove leaves in the cache before the kernel hears it; the grid a pick or remove brings is the kernel's. */
+/** The rows a pick, rename or remove leaves in the cache before the kernel hears it, and the grid a pick of a layout seen
+ *  before brings, as it was last; any other grid is the kernel's. */
 export function layoutsAct(deskId: string, name: "pick" | "rename" | "remove", body: { id: number; name?: string }) {
-  return post(`desk/${deskId}/layouts/${name}`, body, [
+  const grid: Patch = {
+    key: `desk/${deskId}/layout`,
+    field: [],
+    apply: (prior) => {
+      const node = prior as LayoutNode | undefined;
+      const rows = queryClient.getQueryData<LayoutRow[]>(["read", `desk/${deskId}/layouts`]);
+      if (!node || layoutOf(rows, node)?.id === body.id) return prior;
+      const held = heldLayout(deskId, rows, body.id);
+      // The answers are the desk's, in no layout.
+      return held ? { ...held, answers: node.answers, shown: node.shown } : prior;
+    },
+  };
+  const answer = post(`desk/${deskId}/layouts/${name}`, body, [
     {
       key: `desk/${deskId}/layouts`,
       field: [],
@@ -46,7 +60,10 @@ export function layoutsAct(deskId: string, name: "pick" | "rename" | "remove", b
         return next.some((row, at) => row !== rows[at]) ? next : prior;
       },
     },
+    ...(name === "pick" ? [grid] : []),
   ]);
+  if (name === "pick") markPick(deskId, answer);
+  return answer;
 }
 
 /** Posts `layouts/<act>`; a refusal comes back as its line. Add and copy wait for the new layout's id, then reread the list and the grid. */

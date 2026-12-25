@@ -3,6 +3,7 @@
 // analog fan). Drawn at a fixed 480-unit width that scales with the card.
 import type { Paths } from "@taji/kit/state/study";
 import { textOf } from "@taji/kit/state/item";
+import { axisTicks } from "@taji/plugin/kit";
 
 const MINUS = "−";
 /** A return as a signed percent: `+1.2%`, `−3.4%`. */
@@ -11,16 +12,6 @@ export const pct = (v: number, digits = 1) => `${v > 0 ? "+" : v < 0 ? MINUS : "
 export const bars = (n: number, bar: string) => `${n} ${bar}${n === 1 ? "" : "s"}`;
 /** A bar's start as its UTC date, as the kernel's text form dates it: `Mar 4, 2024`. */
 export const day = (utc: number) => new Intl.DateTimeFormat("en-US", { timeZone: "UTC", year: "numeric", month: "short", day: "numeric" }).format(utc * 1000);
-
-/** Round values, about `count` of them, across `[lo, hi]`. */
-export function ticks(lo: number, hi: number, count: number): number[] {
-  const raw = (hi - lo) / count;
-  const unit = 10 ** Math.floor(Math.log10(raw));
-  const step = [1, 2, 5, 10].map((m) => m * unit).find((s) => s >= raw)!;
-  const out: number[] = [];
-  for (let i = Math.ceil(lo / step); i * step <= hi; i++) out.push(i * step);
-  return out;
-}
 
 const W = 480;
 const H = 200;
@@ -56,7 +47,7 @@ export default function PathsFigure({ paths, bar }: { paths: Paths; bar: string 
   return (
     <figure className="stock-fig" data-eid="stock.card.paths">
       <svg viewBox={`0 0 ${W} ${H}`} aria-hidden="true">
-        {ticks(lo, hi, 6).map((t) => (
+        {axisTicks(lo, hi, 6).map((t) => (
           <g key={t}>
             <line className={t === 0 ? "zero" : "grid"} x1={LEFT} x2={W - RIGHT} y1={y(t)} y2={y(t)} />
             <text x={LEFT - 6} y={y(t)} dy="0.35em" textAnchor="end">

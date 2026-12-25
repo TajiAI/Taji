@@ -137,6 +137,33 @@ test("a page without taji.frames answers a text ask no_window, even one that can
   expect(posts).toEqual([{ url: "/verb/ui/captured", body: { id: "t", error: "no_window" } }]);
 });
 
+test("the window is held awake through each answer, hidden or not, and let go after one that fails", async () => {
+  posts.length = 0;
+  const said: unknown[] = [];
+  let shots = 0;
+  const png = async () => {
+    said.push("shot");
+    if (shots++ === 0) throw new Error("no pixels");
+    return "UE5H";
+  };
+  Object.assign(globalThis, {
+    taji: { snapshot: { png, awake: async (on: boolean) => void said.push(on) } },
+    document: { querySelectorAll: () => [] },
+    requestAnimationFrame: (next: () => void) => queueMicrotask(next),
+  });
+  globalThis.fetch = (async (url: string, init: { body: string }) => {
+    posts.push({ url, body: JSON.parse(init.body) });
+    return new Response(null, { status: 204 });
+  }) as unknown as typeof fetch;
+  const stop = answerCaptures();
+  for (const id of ["one", "two"]) heard("changed", { type: "changed", path: "ui/capture", record: { id, of: "window", pane: null, as: "png" } });
+  await until(() => posts.length >= 2);
+  stop();
+  for (const name of ["taji", "document", "requestAnimationFrame"]) delete (globalThis as Record<string, unknown>)[name];
+  expect(said).toEqual([true, "shot", false, true, "shot", false]);
+  expect(posts.map((post) => post.body)).toEqual([{ id: "one", error: "no_window" }, { id: "two", png: "UE5H" }]);
+});
+
 const drawn = { text: "AAPL\t190.10", labels: ["open 189"], truncated: false, drawn_by: { plugin: "scan", source: "written" as const } };
 const framedPane = { querySelector: (selector: string) => (selector === "iframe.framed" ? {} : null) } as unknown as HTMLElement;
 const paneOf = async (pane: string) => (pane === "1" ? framedPane : null);

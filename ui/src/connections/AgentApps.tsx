@@ -1,7 +1,7 @@
 // Connections' agent apps, the Your agent card's rows: of the platforms `GET /read/agent` lists, every app set up or pressed this visit, filled to three
 // in `rankApps`' order; the rest named on one line, each a Connect in its More apps menu. Connect posts `agent/connect` for that one and says the
 // kernel's answer on its row until the next press. Mounting posts `agent/detect` once, so an app installed since Taji started is listed. Nothing where
-// this build has no `taji-register` (`platforms` null).
+// this build has no `taji-register` (`platforms` null). With `only` (the Plugins sheet, which detects once itself) the rows are those apps', in that order, and nothing more.
 import { useEffect, useRef, useState } from "react";
 import { Menu } from "@base-ui/react/menu";
 import type { components } from "@taji/wire";
@@ -24,18 +24,24 @@ const LEAD = 3;
 /** The rest's names the More apps line spells out before "and K more". */
 const NAMED = 3;
 
-export default function AgentApps() {
+/** Lists an app installed since Taji started. */
+export const detectAgents = () => void verb("agent/detect", {}).then(() => invalidate("agent"));
+
+export default function AgentApps({ only }: { only?: string[] }) {
   const read = useNode<{ platforms: Platform[] | null }>("agent");
   const [said, setSaid] = useState<Record<string, Said>>({});
   const [busy, setBusy] = useState(false);
   // An app pressed this visit keeps its row, so its answer, a refusal's sentence above all, is read where every other is.
   const [pressed, setPressed] = useState<ReadonlySet<string>>(new Set());
-  useEffect(() => void verb("agent/detect", {}).then(() => invalidate("agent")), []);
+  const alone = !only;
+  useEffect(() => {
+    if (alone) detectAgents();
+  }, [alone]);
   const found = read.data?.platforms;
   // Asked from the desk's Connect an agent: the list scrolls into view once drawn, and stays there while what draws
   // above it later (the provider cards, the channels) grows, until the person scrolls or acts.
   const box = useRef<HTMLDivElement>(null);
-  const [asked] = useState(agentAppsAsked);
+  const [asked] = useState(() => alone && agentAppsAsked());
   const shown = read.error !== null || found != null;
   useEffect(() => {
     if (!shown || !asked) return;
@@ -56,8 +62,8 @@ export default function AgentApps() {
   const ranked = rankApps(found ?? []);
   const keeps = (row: Platform) => row.current || row.registered || pressed.has(row.id);
   const fill = ranked.filter((row) => !keeps(row)).slice(0, Math.max(0, LEAD - ranked.filter(keeps).length));
-  const lead = ranked.filter((row) => keeps(row) || fill.includes(row));
-  const rest = ranked.filter((row) => !lead.includes(row));
+  const lead = only ? only.flatMap((id) => ranked.find((row) => row.id === id) ?? []) : ranked.filter((row) => keeps(row) || fill.includes(row));
+  const rest = only ? [] : ranked.filter((row) => !lead.includes(row));
   const connect = async (row: Platform) => {
     setBusy(true);
     setPressed((was) => new Set(was).add(row.id));

@@ -4,12 +4,12 @@
 // closes it onto that chat's approval card, a started turn's row onto its chat on its desk.
 import { Popover } from "@base-ui/react/popover";
 import { useRef, useState } from "react";
-import { invalidate, say, switchDesk, useNode } from "@taji/plugin";
+import { invalidate, sayRefused, switchDesk, useNode } from "@taji/plugin";
 import { Button } from "@taji/kit/liquikit/button";
 import Float from "@taji/kit/ui/Float";
+import { PopoverTrigger } from "@taji/kit/ui/Pop";
 import { Item } from "@taji/kit/ui/bar";
 import { Updown } from "@taji/kit/ui/Select";
-import { refusalLine } from "@taji/kit/trade/refusal";
 import { badge } from "@taji/kit/chart/alerts";
 import HandStrip, { Quiet } from "../agent/HandStrip";
 import Wakes, { useWakes } from "../agent/Wakes";
@@ -41,14 +41,14 @@ export default function AgentChip({ deskId, onChat }: { deskId: string | null; o
     setOpen(false);
     if (ask.desk !== deskId) {
       const answer = await switchDesk(ask.desk);
-      if (answer.status !== 200) return say(refusalLine(answer.status, answer.body));
+      if (answer.status !== 200) return sayRefused(answer.body);
       await invalidate("ui");
     }
     onChat(ask);
   };
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
-      <Item render={<Popover.Trigger />} className="select hand-trigger" data-eid="toolbar.agent">
+      <Item render={<PopoverTrigger />} className="select hand-trigger" data-eid="toolbar.agent">
         {top ? <HandStrip hand={top} size="chip" /> : last ? <Quiet agent={last.id} name={last.name} /> : <Quiet agent={null} name="Agent" />}
         {unread > 0 && (
           <span className="sd-badge" role="img" aria-label={`${unread} unread`}>

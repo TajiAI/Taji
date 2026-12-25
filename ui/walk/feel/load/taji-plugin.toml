@@ -1,0 +1,18 @@
+id = "loadfeed"
+name = "Loadfeed"
+version = "0.1.0"
+taji = ">=0.4, <0.5"
+
+[process]
+run = ["loadfeed.py"]
+python = {}
+
+[[sources]]
+id = "loadfeed"
+reads = [
+  { class = "equity", product = "bars", span = "history" },
+  { class = "equity", product = "bars", span = "live", delay_s = 0 },
+  { class = "equity", product = "quotes", span = "now" },
+  { class = "equity", product = "quotes", span = "live", delay_s = 0 },
+]
+bars = { timeframes = ["1m", "D"] }

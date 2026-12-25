@@ -110,6 +110,24 @@
     "products": [],
     "version": "0.1.0"
   },
+  "fmp": {
+    "card": {
+      "cost": "Free tier or plan",
+      "feed": "End of day on free",
+      "needs": "API key",
+      "value": "Fundamentals, calendars and prices"
+    },
+    "details": null,
+    "id": "fmp",
+    "layers": [],
+    "mark": {
+      "optical": null,
+      "src": "/plugin/fmp/mark"
+    },
+    "name": "Financial Modeling Prep",
+    "products": [],
+    "version": "0.1.0"
+  },
   "fred": {
     "card": {
       "cost": "Free",

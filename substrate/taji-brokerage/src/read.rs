@@ -31,6 +31,7 @@ use crate::data_request::{
     is_continuous, is_dated_future, is_future_option, parse_legs,
 };
 use crate::intent::{Instrument, Leg, Side, option_parts};
+use crate::reference::counted;
 
 /// Who may set what: the wire and MCP set `provider` and `refresh`, the wire `wait`, `first`, `by_order` and `composite`; `fetch`
 /// sets `buy` and `dry_run`; a seat sets `lagged` and `prefer` (its own
@@ -342,6 +343,64 @@ pub struct QuoteTick {
     /// (`quotes::session_volume`).
     #[serde(default)]
     pub volume: Option<Decimal>,
+    /// The day's figures the vendor states beside it; null where it states none.
+    #[serde(default)]
+    pub day: Option<StatedDay>,
+}
+
+/// The regular session's day as the vendor states it, never Taji's: its
+/// previous close and its last regular price's move off that close. A figure
+/// an extended-hours trade moves is none of these.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct StatedDay {
+    pub prev_close: Option<Decimal>,
+    pub change: Option<Decimal>,
+    /// `change` in percent of `prev_close`.
+    pub change_pct: Option<Decimal>,
+}
+
+impl QuoteTick {
+    /// `quote` with the day its vendor states, `[prev_close, change,
+    /// change_pct]`: a quote of no book where it is `None` (an index has none),
+    /// stamped `ts_init`; `quote` as it was where none of the three is stated.
+    #[must_use]
+    pub fn with_day(
+        quote: Option<Self>,
+        (symbol, class, provider): (&str, InstrumentClass, ProviderId),
+        [prev_close, change, change_pct]: [Option<Decimal>; 3],
+        ts_init: i64,
+        delayed: Option<bool>,
+    ) -> Option<Self> {
+        let day = StatedDay {
+            prev_close,
+            change,
+            change_pct,
+        };
+        if day == StatedDay::default() {
+            return quote;
+        }
+        let quote = quote.unwrap_or_else(|| Self {
+            symbol: symbol.to_string(),
+            class,
+            provider,
+            bid_price: None,
+            ask_price: None,
+            bid_size: None,
+            ask_size: None,
+            ts_event: None,
+            ts_init,
+            delayed,
+            halted: None,
+            session: None,
+            volume: None,
+            day: None,
+        });
+        Some(Self {
+            day: Some(day),
+            ..quote
+        })
+    }
 }
 
 /// A trade print, plus `exchange` (an ISO 10383 MIC, only where the
@@ -475,7 +534,7 @@ impl Filled for TradeTick {
 }
 
 /// The optional columns a provider fills of a `quotes` row ([`quotes_schema`]):
-/// the book's, then its last print's.
+/// the book's, its last print's, then its day's.
 pub const QUOTE_FILLS: &[&str] = &[
     "bid",
     "ask",
@@ -488,10 +547,14 @@ pub const QUOTE_FILLS: &[&str] = &[
     "last_exchange",
     "last_conditions",
     "volume",
+    "prev_close",
+    "change",
+    "change_pct",
 ];
 
 impl Filled for QuoteTick {
     fn filled(&self) -> Vec<&'static str> {
+        let day = self.day.unwrap_or_default();
         named(&[
             ("bid", self.bid_price.is_some()),
             ("ask", self.ask_price.is_some()),
@@ -501,6 +564,9 @@ impl Filled for QuoteTick {
             ("halted", self.halted.is_some()),
             ("session", self.session.is_some()),
             ("volume", self.volume.is_some()),
+            ("prev_close", day.prev_close.is_some()),
+            ("change", day.change.is_some()),
+            ("change_pct", day.change_pct.is_some()),
         ])
     }
 }
@@ -570,6 +636,9 @@ pub fn fills_of(product: DataProduct) -> &'static [&'static str] {
         DataProduct::OwnershipStakes => r::ownership_stakes::FILLS,
         DataProduct::ExecutiveComp => r::executive_comp::FILLS,
         DataProduct::PoliticalTrades => r::political_trades::FILLS,
+        DataProduct::Estimates => r::estimates::FILLS,
+        DataProduct::Ratings => r::ratings::FILLS,
+        DataProduct::Transcripts => r::transcripts::FILLS,
         DataProduct::Search => r::search::FILLS,
         DataProduct::Statistics => r::Stat::WORDS,
         DataProduct::Imbalance => r::imbalance::FILLS,
@@ -1457,6 +1526,11 @@ pub fn utc_micros(name: &str) -> Field {
     )
 }
 
+/// `fields`, each stating its unit as a column of `product` ([`counted`]).
+fn units(product: &str, fields: Vec<Field>) -> impl Iterator<Item = Field> {
+    fields.into_iter().map(move |f| counted(product, f))
+}
+
 /// Bars as rows: `knowable` the instant a reader may act on the bar.
 #[must_use]
 pub fn bars_schema() -> SchemaRef {
@@ -1473,7 +1547,7 @@ pub fn bars_schema() -> SchemaRef {
     for name in ["vwap", "trade_count", "up_volume", "down_volume"] {
         fields.push(Field::new(name, DEC, true));
     }
-    Arc::new(Schema::new(fields))
+    Arc::new(Schema::new(units("bars", fields).collect::<Vec<_>>()))
 }
 
 /// Chain snapshots as rows, [`chain_fields`] each, then the kernel's
@@ -1487,7 +1561,7 @@ pub fn chains_schema() -> SchemaRef {
     ];
     fields.extend(chain_fields());
     fields.extend(CHAIN_DERIVED.map(|name| Field::new(name, DEC, true)));
-    Arc::new(Schema::new(fields))
+    Arc::new(Schema::new(units("chains", fields).collect::<Vec<_>>()))
 }
 
 /// A leg set's net (`quotes` with `legs`), a row per leg in leg order: the
@@ -1499,7 +1573,7 @@ pub fn chains_schema() -> SchemaRef {
 /// ([`crate::spread::Net`]).
 #[must_use]
 pub fn legs_schema() -> SchemaRef {
-    let mut fields = vec![
+    let set = vec![
         Field::new("provider", DataType::Utf8, false),
         Field::new("feed", DataType::Utf8, true),
         Field::new("net_bid", DEC, false),
@@ -1511,8 +1585,8 @@ pub fn legs_schema() -> SchemaRef {
         Field::new("ratio", DataType::UInt32, false),
         Field::new("underlying", DataType::Utf8, false),
     ];
-    fields.extend(chain_fields());
-    Arc::new(Schema::new(fields))
+    let fields = units("legs", set).chain(units("chains", chain_fields()));
+    Arc::new(Schema::new(fields.collect::<Vec<_>>()))
 }
 
 /// Quotes as rows, one a symbol: `ts` the book's instant (else the trade's
@@ -1523,8 +1597,11 @@ pub fn legs_schema() -> SchemaRef {
 /// own instant (null where the vendor dates none), `last_exchange` and
 /// `last_conditions` (empty where none stated) that trade's; each figure null
 /// where it states none.
-/// Then the kernel's day figures ([`QUOTE_DAY`], `market_session`,
-/// `next_session`, `next_at`), off the calendar, which no vendor's quote states.
+/// Then its day figures ([`QUOTE_DAY`]): `prev_close`, `change` and
+/// `change_pct` the vendor's where it states them ([`StatedDay`]) of the session
+/// (`quotes::standing`), every other the kernel's; `market_session`,
+/// `next_session` and `next_at`, off the calendar; and `computed`, the names of
+/// the day figures the kernel worked out in that row (empty where all is stated).
 #[must_use]
 pub fn quotes_schema() -> SchemaRef {
     let mut fields = vec![
@@ -1557,7 +1634,12 @@ pub fn quotes_schema() -> SchemaRef {
         fields.push(Field::new(name, DataType::Utf8, true));
     }
     fields.push(utc_micros("next_at").with_nullable(true));
-    Arc::new(Schema::new(fields))
+    fields.push(Field::new(
+        "computed",
+        DataType::List(Arc::new(Field::new_list_field(DataType::Utf8, true))),
+        false,
+    ));
+    Arc::new(Schema::new(units("quotes", fields).collect::<Vec<_>>()))
 }
 
 /// A `trades` span's rows, one per [`TradeTick`]: `ts_event` the venue's
@@ -1569,7 +1651,7 @@ pub fn quotes_schema() -> SchemaRef {
 /// decides; `delay_s` as [`quotes_schema`]'s. The part names the provider.
 #[must_use]
 pub fn trades_schema() -> SchemaRef {
-    Arc::new(Schema::new(vec![
+    let fields = vec![
         Field::new("symbol", DataType::Utf8, false),
         Field::new("ts_event", DataType::Int64, true),
         Field::new("ts_init", DataType::Int64, false),
@@ -1587,7 +1669,8 @@ pub fn trades_schema() -> SchemaRef {
         Field::new("side", DataType::Int64, true),
         Field::new("side_by", DataType::Utf8, true),
         Field::new("off_exchange", DataType::Boolean, true),
-    ]))
+    ];
+    Arc::new(Schema::new(units("trades", fields).collect::<Vec<_>>()))
 }
 
 /// `ticks` as a [`trades_schema`] batch.
@@ -1709,7 +1792,7 @@ pub struct TapedPrints {
 /// ([`TapedPrints`]).
 #[must_use]
 pub fn trades_tape_schema() -> SchemaRef {
-    Arc::new(Schema::new(vec![
+    let fields = vec![
         Field::new("symbol", DataType::Utf8, false),
         Field::new("ts_init", DataType::Int64, false),
         Field::new("open", DEC, true),
@@ -1720,7 +1803,10 @@ pub fn trades_tape_schema() -> SchemaRef {
         Field::new("buy_volume", DEC, false),
         Field::new("sell_volume", DEC, false),
         Field::new("trades", DataType::Int64, false),
-    ]))
+    ];
+    Arc::new(Schema::new(
+        units("trades_tape", fields).collect::<Vec<_>>(),
+    ))
 }
 
 /// `rows` as a [`trades_tape_schema`] batch.
@@ -1750,7 +1836,8 @@ pub fn trades_tape_batch(rows: &[TapedPrints]) -> RecordBatch {
     RecordBatch::try_new(trades_tape_schema(), columns).expect("the tape schema's columns")
 }
 
-/// A quote's day figures, off the kernel's `quotes::figures`.
+/// A quote's day figures: the vendor's where it states one of the session
+/// (`quotes::standing`), else the kernel's `quotes::figures`.
 pub const QUOTE_DAY: [&str; 6] = [
     "prev_close",
     "change",
@@ -2163,10 +2250,13 @@ pub struct QuoteRow {
     /// The day's volume so far ([`QuoteTick::volume`]): the vendor's tally,
     /// not the kernel's minute-bar sum.
     pub volume: Option<Decimal>,
+    /// The vendor's where its quote states them ([`StatedDay`]) of the session
+    /// (`quotes::standing`), else the kernel's, as `change` and `change_pct` are.
     pub prev_close: Option<Decimal>,
     pub change: Option<Decimal>,
     pub change_pct: Option<Decimal>,
-    /// The session's regular close once it ended, the price `change` is of.
+    /// The session's regular close once it ended, the price a `change` the
+    /// kernel worked out is of.
     pub session_close: Option<Decimal>,
     pub session_change: Option<Decimal>,
     pub session_change_pct: Option<Decimal>,
@@ -2176,6 +2266,8 @@ pub struct QuoteRow {
     pub next_session: Option<String>,
     /// UTC µs.
     pub next_at: Option<i64>,
+    /// The [`QUOTE_DAY`] figures the kernel worked out in this row, by name.
+    pub computed: Vec<String>,
 }
 
 impl QuoteRow {
@@ -2189,6 +2281,7 @@ impl QuoteRow {
     ) -> Self {
         let micros = |ts_event: Option<i64>, ts_init: i64| ts_event.unwrap_or(ts_init) / 1_000;
         let book = q.filter(|q| q.bid_price.is_some() || q.ask_price.is_some());
+        let day = q.and_then(|q| q.day).unwrap_or_default();
         let ts = book
             .map(|q| micros(q.ts_event, q.ts_init))
             .or(t.map(|t| micros(t.ts_event, t.ts_init)))
@@ -2219,6 +2312,9 @@ impl QuoteRow {
             last_exchange: t.and_then(|t| t.exchange.clone()),
             last_conditions: t.map(|t| t.conditions.clone()).unwrap_or_default(),
             volume: q.and_then(|q| q.volume),
+            prev_close: day.prev_close,
+            change: day.change,
+            change_pct: day.change_pct,
             ..Self::default()
         }
     }
@@ -2262,6 +2358,20 @@ impl QuoteRow {
                 .downcast_ref::<BooleanArray>()?;
             c.is_valid(i).then(|| c.value(i))
         };
+        let words = |name: &str| -> Option<Vec<String>> {
+            let c = batch
+                .column_by_name(name)?
+                .as_any()
+                .downcast_ref::<arrow::array::ListArray>()?
+                .value(i);
+            Some(
+                c.as_string::<i32>()
+                    .iter()
+                    .flatten()
+                    .map(str::to_string)
+                    .collect(),
+            )
+        };
         let ts_init = batch
             .column_by_name("ts_init")?
             .as_any()
@@ -2287,16 +2397,7 @@ impl QuoteRow {
             book_ts: utc("book_ts"),
             last_ts: utc("last_ts"),
             last_exchange: text("last_exchange"),
-            last_conditions: batch
-                .column_by_name("last_conditions")?
-                .as_any()
-                .downcast_ref::<arrow::array::ListArray>()?
-                .value(i)
-                .as_string::<i32>()
-                .iter()
-                .flatten()
-                .map(str::to_string)
-                .collect(),
+            last_conditions: words("last_conditions")?,
             volume: dec("volume"),
             prev_close: dec("prev_close"),
             change: dec("change"),
@@ -2307,6 +2408,7 @@ impl QuoteRow {
             market_session: text("market_session"),
             next_session: text("next_session"),
             next_at: utc("next_at"),
+            computed: words("computed")?,
         })
     }
 
@@ -2333,13 +2435,16 @@ pub fn quotes_batch(rows: &[QuoteRow]) -> RecordBatch {
     let dec = |f: fn(&QuoteRow) -> Option<Decimal>| -> ArrayRef {
         Arc::new(dec_array(rows.iter().map(f)))
     };
-    let mut conditions = ListBuilder::new(StringBuilder::new());
-    for r in rows {
-        for c in &r.last_conditions {
-            conditions.values().append_value(c);
+    let words = |f: fn(&QuoteRow) -> &[String]| -> ArrayRef {
+        let mut list = ListBuilder::new(StringBuilder::new());
+        for r in rows {
+            for word in f(r) {
+                list.values().append_value(word);
+            }
+            list.append(true);
         }
-        conditions.append(true);
-    }
+        Arc::new(list.finish())
+    };
     let columns: Vec<ArrayRef> = vec![
         Arc::new(StringArray::from_iter_values(
             rows.iter().map(|r| &r.symbol),
@@ -2377,7 +2482,7 @@ pub fn quotes_batch(rows: &[QuoteRow]) -> RecordBatch {
                 .map(|r| r.last_exchange.as_deref())
                 .collect::<Vec<_>>(),
         )),
-        Arc::new(conditions.finish()),
+        words(|r| &r.last_conditions),
         dec(|r| r.volume),
         dec(|r| r.prev_close),
         dec(|r| r.change),
@@ -2396,6 +2501,7 @@ pub fn quotes_batch(rows: &[QuoteRow]) -> RecordBatch {
                 .collect::<Vec<_>>(),
         )),
         utc(rows.iter().map(|r| r.next_at).collect()),
+        words(|r| &r.computed),
     ];
     RecordBatch::try_new(quotes_schema(), columns).expect("the quotes schema's columns")
 }
@@ -4208,6 +4314,7 @@ mod tests {
     fn quote() -> QuoteTick {
         QuoteTick {
             volume: None,
+            day: None,
             symbol: "SPY".into(),
             class: InstrumentClass::Equity,
             provider: ProviderId::register("alpaca").expect("a provider id"),
@@ -4713,13 +4820,14 @@ mod tests {
                 col("market_session", &s, true),
                 col("next_session", &s, true),
                 col("next_at", &utc, true),
+                col("computed", &list_of_text, false),
             ]
         );
     }
 
     /// A quote's day volume rides its row and survives the batch; one that states none is null.
     #[test]
-    fn a_quotes_day_volume_folds_into_its_row() {
+    fn a_quotes_day_and_its_volume_fold_into_its_row_with_a_book_or_none() {
         let mut q = quote();
         q.volume = Some(Decimal::new(1_234_567, 0));
         assert!(q.filled().contains(&"volume"));
@@ -4731,6 +4839,62 @@ mod tests {
             QuoteRow::of_ticks("SPY", None, Some(&quote()), None).volume,
             None
         );
+
+        // The day a quote states rides its row, nothing `computed` yet; the names
+        // the kernel adds survive the batch.
+        let day = StatedDay {
+            prev_close: Some(Decimal::from(100)),
+            change: Some(Decimal::from(2)),
+            change_pct: Some(Decimal::from(2)),
+        };
+        let q = QuoteTick {
+            day: Some(day),
+            ..quote()
+        };
+        round_trips(&q);
+        for name in ["prev_close", "change", "change_pct"] {
+            assert!(q.filled().contains(&name), "{name}");
+            assert!(!quote().filled().contains(&name), "{name}");
+        }
+        let mut row = QuoteRow::of_ticks("SPY", None, Some(&q), None);
+        assert_eq!(
+            (row.prev_close, row.change, row.change_pct),
+            (day.prev_close, day.change, day.change_pct)
+        );
+        assert!(row.computed.is_empty());
+        row.computed = vec!["session_close".into(), "session_change".into()];
+        let plain = QuoteRow::of_ticks("SPY", None, Some(&quote()), None);
+        assert_eq!(plain.prev_close, None);
+        let batch = quotes_batch(&[row.clone(), plain.clone()]);
+        assert_eq!(QuoteRow::of(&batch, 0), Some(row));
+        assert_eq!(QuoteRow::of(&batch, 1), Some(plain));
+
+        // A symbol with no book (an index) still carries its stated day, its row
+        // dated by its trade; where no figure is stated no quote is made up.
+        let of = (
+            "SPX",
+            InstrumentClass::Index,
+            ProviderId::register("alpaca").expect("a provider id"),
+        );
+        let stated = [Some(Decimal::from(100)), None, None];
+        let q = QuoteTick::with_day(None, of, stated, 60_000_000_000, Some(false));
+        let q = q.expect("a quote of no book");
+        assert_eq!((q.bid_price, q.ask_price), (None, None));
+        assert_eq!(q.day.and_then(|day| day.prev_close), stated[0]);
+        let printed = TradeTick {
+            ts_event: Some(59_900_000_000),
+            ..trade()
+        };
+        let row = QuoteRow::of_ticks("SPX", None, Some(&q), Some(&printed));
+        assert_eq!(
+            (row.ts, row.book_ts, row.prev_close),
+            (59_900_000, None, stated[0])
+        );
+        let with = |book: Option<QuoteTick>, day| QuoteTick::with_day(book, of, day, 1, None);
+        assert_eq!(with(None, [None; 3]), None);
+        assert_eq!(with(Some(quote()), [None; 3]), Some(quote()));
+        let booked = with(Some(quote()), stated).expect("the quote");
+        assert_eq!((booked.bid_price, booked.day), (quote().bid_price, q.day));
     }
 
     /// A delayed row carries the kernel's seconds late, a live row none, and a

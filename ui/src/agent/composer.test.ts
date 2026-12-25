@@ -5,7 +5,7 @@ import type { Config } from "./Options";
 const claude: Config = [
   { id: "mode", name: "Mode", type: "select", currentValue: "default", options: [{ value: "default", name: "Default" }, { value: "plan", name: "Plan" }] },
   { id: "model", name: "Model", category: "model", type: "select", currentValue: "opus", options: [{ value: "opus", name: "Opus" }] },
-  { id: "fast", name: "Fast mode", category: "model_config", type: "boolean", currentValue: false },
+  { id: "fast", name: "Fast mode", category: "speed", type: "boolean", currentValue: false },
 ];
 
 test("`/` lists three groups in order, Window, Plugins, then the agent's commands and Taji's own where the agent lacks the name and the chat offers it, by name", () => {
@@ -62,7 +62,11 @@ test("`/open` and `/split` complete over the gallery's panes by label or kind, a
 test("`/fast` flips the fast switch and `/plan` takes Plan mode's sets", () => {
   expect(ownSets("fast", claude)).toEqual([["fast", true]]);
   expect(ownSets("plan", claude)).toEqual([["mode", "plan"]]);
+  expect(ownSets("fast", [{ id: "fast-mode", name: "Fast", category: "model_config", type: "select", currentValue: "off", options: [{ value: "off", name: "Off" }, { value: "on", name: "On" }] }])).toEqual([["fast-mode", "on"]]);
   expect(ownSets("fast", [])).toBeNull();
+  // Codex's Speed: Standard, Fast and, on some models, Ultrafast.
+  const speed = (currentValue: string): Config => [{ id: "fast-mode", name: "Speed", category: "speed", type: "select", currentValue, options: ["off", "fast", "ultrafast"].map((value) => ({ value, name: value })) }];
+  expect(["off", "fast", "ultrafast"].map((at) => ownSets("fast", speed(at)))).toEqual([[["fast-mode", "fast"]], [["fast-mode", "off"]], [["fast-mode", "off"]]]);
 });
 
 test("the composer says why it cannot send images over the kernel's caps; an image goes alone", () => {

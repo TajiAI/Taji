@@ -7,11 +7,11 @@ import { Menu } from "@base-ui/react/menu";
 import { ArrowDown, ArrowUp, Check, ChevronsDownUp, ChevronsRight, ChevronsUpDown, Copy as CloneIcon, Ellipsis, Layers as LayersIcon } from "lucide-react";
 import { AnimatePresence, useMotionValue } from "motion/react";
 import { Fragment, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type CSSProperties } from "react";
-import { items, useTradingSettings, setView, type ViewPatch, DIVIDENDS, invalidate, onFrame, QUOTED, read, Refused, rereadWhere, subscribeBars, useBarsEach, useChartBars, useDisplayTz, useStyledBars, useNode, useQuote, useQuotes, verb, wantsWebGL, usePaneShown, type BarFrame, type BarRow, type Row, run, act as actOn } from "@taji/plugin";
-import { setDisplayTz, useBookAccount, useUndoNote, openPane, send, type Post, queryClient } from "@taji/plugin/window";
+import { items, useTradingSettings, setView, type ViewPatch, DIVIDENDS, invalidate, onFrame, QUOTED, read, Refused, rereadWhere, subscribeBars, PaneSource, SourceRefused, useBarsEach, useChartBars, useDisplayTz, useStyledBars, useNode, useQuote, useQuotes, verb, wantsWebGL, usePaneShown, type BarFrame, type BarRow, type Row, run, act as actOn } from "@taji/plugin";
+import { setDisplayTz, useBookAccount, openPane, send, type Post, queryClient } from "@taji/plugin/window";
 import { itemOf, type Session, textOf } from "@taji/kit/state/item";
 import { useNow } from "@taji/kit/state/time";
-import { addDrawing, addFib, addHorizontal, addPosition, addRectangle, addText, addTrendline, deleteObject, eraseRuns, pauseAlert, regroup, removeAlert, linkStep, removeIndicator, updateIndicator, repricePosition, restartAlert, setAnchors, setCursor, setTimeframe, unpinned, type Anchors, type Extra, type Style, type TimePrice } from "./acts";
+import { addDrawing, addFib, addHorizontal, addPosition, addRectangle, addText, addTrendline, deleteObject, eraseRuns, pauseAlert, regroup, removeAlert, linkStep, removeIndicator, updateIndicator, repricePosition, restartAlert, setAnchors, setCursor, setTimeframe, barsSource, type Anchors, type Extra, type Style, type TimePrice } from "./acts";
 import type { Plot } from "@taji/kit/chart/alerts";
 import { useIndicatorValues } from "./indicators";
 import { Alert as AlertGlyph, Gear, type Style as ChartStyle } from "@taji/kit/shell/tbglyphs";
@@ -60,9 +60,9 @@ import { brickAt, figureStrokes, type Column, kagiStrokes } from "./bricks";
 import { glider, keptOnReread, releaseSpeed, sampled, type Sample } from "./kinetic";
 import { COMPUTED, figureReads, fitOfValue, numberedDrawings, numberedProfile, profileSpan, valuesById, type DrawingsRead, type ProfileNodeRead } from "./figures";
 import { applyBar, bandIds, boxMethod, BRICKED, brickKey, byBinding, priceLike, styleWords, toMarks, toSeries, unblended, unitFormat, valueColour, volume, withValues, type BoxMethod, type HLine, type Indicator, type ValuesRead } from "./marks";
-import { axisTick, fmtPrice, groupText, grouped, legWords, orderTick, orderedItem, precision, spell, spreadOf, units, type KernelInstrument, specOf } from "@taji/kit/chart/instrument";
+import { axisTick, fmtPrice, groupText, grouped, legWords, named, orderTick, orderedItem, precision, spell, spreadOf, units, type KernelInstrument, specOf } from "@taji/kit/chart/instrument";
 import { asking, atOrAfter, carryOf, covers, echoOf, heldAt, indexOf, keyedIndex, keyedOf, rangePost, timeAt, type Keyed, type RangeAsk } from "./frame";
-import { AUTO_REST_MS, autoStep, burst, detent, holdsOld, landOn, lives, rungRatio, seriesOf, sessionSwitch, warmRungs, type Switch } from "./autozoom";
+import { AUTO_REST_MS, autoStep, burst, detent, holdsOld, landOn, lives, rungRatio, seriesOf, switchedTo, warmRungs, type Switch } from "./autozoom";
 import AutoGate, { type Gate, GATE_HOLD_MS, haptic } from "./AutoGate";
 import { DEFAULT_SPACING, rangeFrame, TimeScale } from "./timescale";
 import { minMax, shownSpan, widened } from "./minmax";
@@ -72,7 +72,7 @@ import { DOCK_GAP, dockLeft, type Drawn, labeledDiscs, LayerLabels, layerTags, L
 import Drawing, { SaveTemplate, VISUAL, visualOrder, type Ask } from "./Drawing";
 import { applyChartPost, chartTemplateOf, droppedChart, useChartTemplates, writeChartTemplates } from "./chartTemplates";
 import { kept as keptTemplate } from "./templates";
-import { barSpan, follow, peerIndex, pointerNow, publish, publishSpan, subscribePointer, subscribeSpan } from "./sync";
+import { barSpan, follow, peerIndex, pointerNow, publish, publishSpan, subscribePointer, subscribeSpan, together } from "./sync";
 import { publishPrices } from "@taji/kit/chart/prices";
 import type { LayoutNode } from "@taji/kit/shell/layout";
 import { axisWheelZoom, editAct, erased, holdAlt, intervalWords, keyAct, locked, paced, magnet, noteKey, nudgeOf, pointerOf, pressAct, resting, scaleAbout, slop, snap45, squared, wheelAct, wheelZoom, ZOOM_STEP } from "./gesture";
@@ -101,7 +101,7 @@ import {
 import Ghost, { type GhostView } from "./Ghost";
 import { acked, deleteDrawing, moveDrawing, onAck, placeDrawing, relabelDrawing, restyleDrawing, seated, seqOf, stillOwed, type Pending } from "./drawact";
 import Orders, { type TagMark } from "./orders";
-import { barsOf, footBands, footLabels, holdsFoot, type Box, type FootBands } from "./layers";
+import { barsOf, footBands, footLabels, holdsFoot, LOADING_MS, type Box, type FootBands } from "./layers";
 import Events from "./events";
 import { drawingOf, drawnOf, hideDrawings, setStrip, toolDone, toolOfObject, useStrip, useTool, ZOOM_OUT, type ToolId } from "./tool";
 import { pickAt, promptOf, usePicking } from "./pick";
@@ -130,8 +130,6 @@ const EDGE_MS = 150;
 /** How long the loading cue stands after the last chunk of older history landed. */
 const LOAD_CAP = 12_000;
 
-/** How long the undo note stands. */
-const NOTE_MS = 4000;
 /** How long a computed drawing's drag rests before the kernel's figures at its anchors are read. */
 const ASK_MS = 50;
 
@@ -173,7 +171,9 @@ const POS_RISK = 0.05;
 /** A cursor held still this long on the plot shows the bar's values (a long press). */
 const LONG_PRESS = 500;
 /** The pane's own controls over the plot: a press there is theirs. */
-const CHROME = ".jump-live, .axis-foot, .axis-unit, .pane-nav";
+const CHROME = ".jump-live, .axis-foot, .axis-unit, .pane-nav, .source-refused";
+/** A refusal's tags for a provider the kernel holds no session on. */
+const UNREACHED = new Set(["not_linked", "vault_locked"]);
 /** What neither pans nor zooms the chart under it. */
 const UNZOOMED = `.pane-hud, .pane-btns, .pane-sep, .orders .ol, .orders .add, .axcross, .orderline, .alertline, .handle, .text-note, ${CHROME}`;
 /** At this plot width and under, the pane buttons fold into one Manage panes menu. */
@@ -310,7 +310,7 @@ type Fill = { id: string | null; execution_id: string; at: number; instrument: K
 type PaneProps = {
   deskId: string;
   paneId: number;
-  /** The focused pane: the one an undo note shows on and the drawing strip draws in. */
+  /** The focused pane: the one the drawing strip draws in. */
   active?: boolean;
   /** The chart the window watches (the focused chart, or the last one focused while another kind's pane is): its state is
    *  what sibling panes read. */
@@ -492,14 +492,6 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
   const [auto, setAuto] = useState(true);
   /** A render: what no camera frame redraws (the profile, a percent scale's new zero) asked for one. */
   const [, redraw] = useReducer((n: number) => n + 1, 0);
-  const undone = useUndoNote();
-  const [note, setNote] = useState(false);
-  useEffect(() => {
-    if (!undone || !active) return;
-    setNote(true);
-    const hide = setTimeout(() => setNote(false), NOTE_MS);
-    return () => clearTimeout(hide);
-  }, [undone?.n]);
 
   // ── the reads ────────────────────────────────────────────────────────────
   const viewPath = `${chart}/view`;
@@ -538,6 +530,8 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
   const syncing = useRef(crossSync);
   syncing.current = crossSync;
   /** Time and Date range: the layout's, applied by the window across its charts. */
+  const beside = useRef(arranged?.panes);
+  beside.current = arranged?.panes;
   const spanSync = useRef({ time: false, date_range: false });
   spanSync.current = { time: sync?.time ?? false, date_range: sync?.date_range ?? false };
 
@@ -551,7 +545,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
     combine: dataOf,
   });
 
-  // ── a switch: the auto timeframe's, or a change of session (`autozoom.ts`) ──
+  // ── a switch: the auto timeframe's, or a change of session or interval (`autozoom.ts`) ──
   const viewIdentity = seriesOf(view.data?.symbol ?? "", view.data?.timeframe ?? "", view.data?.session ?? "");
   const liveBase = bars.data?.rows ?? EMPTY;
   // The camera: the time scale (`timescale.ts`), which every gesture moves
@@ -566,7 +560,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
   const switched = useRef<Switch | null>(null);
   const seen = useRef(viewIdentity);
   if (seen.current !== viewIdentity) {
-    switched.current ??= sessionSwitch(seen.current, viewIdentity, held.current ?? EMPTY, drawnRows.current, time);
+    switched.current = switchedTo(switched.current, seen.current, viewIdentity, held.current ?? EMPTY, drawnRows.current, time);
     seen.current = viewIdentity;
   }
   if (switched.current && !lives(switched.current, viewIdentity, look.auto_timeframe)) switched.current = null;
@@ -579,6 +573,10 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
 
   // ── the tail, which the live stream writes in place ──────────────────────
   const base = holdingOld ? inFlight.rows : liveBase;
+  /** The rows last drawn of a left series (`BarsNode.kept`), which a switch may hold on after its bars are another's. */
+  const keptRows = useRef<Row[] | null>(null);
+  if (bars.data?.kept) keptRows.current = liveBase;
+  const kept = base === keptRows.current;
   if (held.current !== base) {
     held.current = base;
     tail.current = base.slice();
@@ -830,7 +828,8 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
   const [was, same] = [sized.current, sizedIdentity.current === identity];
   sized.current = rows;
   sizedIdentity.current = identity;
-  time.size(plot.w, rows.length, bricked ? undefined : carryOf(was, rows, same));
+  // Bars held from before are here ahead of the pane's measure: framed on it, they would keep its 1 px plot's bar width.
+  if (size !== UNMEASURED) time.size(plot.w, rows.length, bricked ? undefined : carryOf(was, rows, same));
   const x = useMemo(() => Object.assign((i: number) => time.x(i), { invert: (px: number) => time.index(px) }), [time]);
   /** Frames that moved the camera, which the marks placed in React re-render on; those and the frames after a tick rewrote the
    *  last bar, which what shows that bar's price (the axis' tags, the high, low and extended lines) re-renders on; every
@@ -1436,7 +1435,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
     () =>
       subscribeSpan((span) => {
         const rows = drawnRows.current;
-        if (span.from === paneId || rows.length < 2) return;
+        if (span.from === paneId || rows.length < 2 || !together(beside.current, span.from, paneId)) return;
         const next = follow(rows, time.window(), span, spanSync.current, (t) => indexOf(rows, t));
         if (!next) return;
         stopGlide(false);
@@ -1730,7 +1729,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
   const framedBricks = useRef("");
   const framedIdentity = useRef("");
   useLayoutEffect(() => {
-    if (framed.current === window_key && framedW.current === plot.w) return;
+    if (size === UNMEASURED || (framed.current === window_key && framedW.current === plot.w)) return;
     framedW.current = plot.w;
     // The render that brought the change painted the old window.
     cameraMove(false);
@@ -1748,8 +1747,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
     // A switch lands: the new rows framed off the zoom's anchor, then committed; on fewer than two, the default frame.
     const span = switched.current;
     if (span?.to === identity) switched.current = null;
-    if (span?.to === identity && rows.length > 1 && !rebricked) {
-      landOn(time, span, rows);
+    if (span?.to === identity && rows.length > 1 && !rebricked && landOn(time, span, rows)) {
       zoomedAt.current = time.spacing;
       const [i0, i1] = time.window();
       pinned.current = { identity, t0: timeAt(rows, i0), t1: timeAt(rows, i1) };
@@ -1768,11 +1766,15 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
     const added = was > 0 ? Math.max(Math.round(rows.length - 1 - before), 0) : 0;
     // Framed over the bars before the new ones, which then append: a window showing the old last bar scrolls with them.
     time.size(plot.w, rows.length - added);
-    time.frame(...heldAt(rows, mine.t1, time.w / time.spacing));
+    const window = heldAt(rows, mine.t1, time.w / time.spacing);
+    time.frame(...window);
+    const short = Math.abs(time.window()[0] - window[0]) > 1e-6;
     time.append(added);
+    // A reload's newest bars come first: a window they stop short of stays held as it was, for the older ones to fill.
+    if (short) return void (newest.current = was);
     const [i0, i1] = time.window();
     pinned.current = { ...mine, t0: timeAt(rows, i0), t1: timeAt(rows, i1) };
-  }, [window_key, plot.w]);
+  }, [window_key, plot.w, size]);
 
   // And it follows the window the KERNEL holds: an agent's `set_visible_range`
   // is how the pane is framed from outside, and after a pan past the data it is
@@ -1925,10 +1927,6 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
   useEffect(() => {
     if (item && timeframe) void unstrand(chart, item, cls, timeframe, bars.data?.source);
   }, [chart, item, cls, timeframe, bars.data?.source]);
-  useEffect(() => {
-    const post = unpinned(chart, pin ?? null, bars.data?.code);
-    if (post) void verb(post.path, post.body);
-  }, [chart, pin, bars.data?.code]);
 
   // ── the pointer: a drag on a level, else the crosshair ───────────────────
   /** The pane of the stack under the pointer, whose buttons show; a render only when it changes. */
@@ -2692,14 +2690,27 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
   const adjusted = bars.data?.adjusted ?? null;
   // A view never answered reads no bars: its refusal is the pane's, as a feed's is; a failed reread keeps the chart.
   const unread = view.error && view.data === undefined ? view.error : null;
+  const feed = bars.data?.error ?? null;
+  /** The pinned provider refused the series: it cannot answer it, or is no longer there to, whatever it drew before. A lapse is neither. */
+  const pinRefused = pin !== undefined && feed !== null && (rows.length === 0 || UNREACHED.has(bars.data?.code ?? ""));
   const dead = refused
     ? [sentence(refused)]
     : unread
       ? ["Taji could not read this chart", unread instanceof Refused ? refusalLine(unread.status, unread.body) : unread.message]
-      : rows.length === 0 && typeof bars.data?.error === "string"
-        ? feedLines(bars.data.error, bars.data.code, symbol ?? "")
+      : feed !== null && (rows.length === 0 || pinRefused)
+        ? feedLines(feed, bars.data?.code, symbol ?? "")
         : null;
   const alive = rows.length > 0;
+  /** The view's series has no rows yet and no word of why; one a switch holds old rows for too, and bricks yet to be cut. */
+  const waiting = symbol !== null && dead === null && (liveBase.length === 0 ? !bars.data?.whole : bricked && styledBars === undefined);
+  /** The series that has waited `LOADING_MS`. */
+  const [slow, setSlow] = useState<string | null>(null);
+  useEffect(() => {
+    if (!waiting) return setSlow(null);
+    const told = setTimeout(() => setSlow(viewIdentity), LOADING_MS);
+    return () => clearTimeout(told);
+  }, [waiting, viewIdentity]);
+  const loadingWords = waiting && slow === viewIdentity ? `Loading ${named(symbol, spec) ?? symbol}` : loading !== null ? "Loading bars" : null;
   /** The vendor's last bar: in bricks too, the last price is the vendor's close. */
   const last = timeRows.at(-1) ?? null;
   /** Bar `k` rose, as the renderer colours it (`render.ts` `rising`): on its prior close where the bars are so coloured
@@ -2708,12 +2719,14 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
   const upAt = (k: number) => timeRows[k]!.c >= (againstPrev && k > 0 ? timeRows[k - 1]!.c : timeRows[k]!.o);
   /** The last close, read live: a tick rewrites the tail in place and renders no pane (`onBar`), so a render's `last` is as old as the render. */
   const lastC = () => timeRows.at(-1)?.c ?? 0;
+  /** The last close as a price of now, which an order takes: null while the bars drawn are kept ones. */
+  const lastNow = () => (kept ? null : lastC());
   const band = useMemo(() => {
     const series = toSeries(indicators, hidden, strips);
     const one = bandOf(series);
     return one && !one.hidden ? { values: one.values, colors: one.colors, top: (i0: number, i1: number) => bandTop(series, i0, i1), strip: one.strip } : null;
   }, [indicators, hidden, strips]);
-  const chartOrders = useChartOrders(item ?? "", spec, digits, lastC);
+  const chartOrders = useChartOrders(item ?? "", spec, digits, lastNow);
   const [orderSaid, setOrderSaid] = useSaid();
   /** What the axis + follows (`plusAt`): the crosshair's y on the price pane, the + held, the last's y. */
   const plusFollow = (): Follow => {
@@ -2952,7 +2965,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
     // No overlapping labels off: each tag at its own price.
     if (look.no_overlap) stackTags(
       stacking.map(({ tag, tie }) => ({ at: tag.at, tie })),
-      priced && look.last_value ? lastY : null,
+      priced && look.last_value && !kept ? lastY : null,
       counting,
       layout.price.top,
       layout.price.top + layout.price.h,
@@ -2965,7 +2978,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
       ...stacking.map(({ tag }) => tagSpan(tag.tagAt)),
       ...(vol && band!.strip >= 0 ? [tagSpan(vol.tagAt)] : []),
       ...studyTags.map(({ at }) => tagSpan(at)),
-      ...(priced && last && lastY !== null && look.last_value && !seriesHidden ? [tagSpan(lastY, counting)] : []),
+      ...(priced && last && lastY !== null && look.last_value && !seriesHidden && !kept ? [tagSpan(lastY, counting)] : []),
       ...orderTags.map(({ price, lift }) => tagSpan(Math.round(y(price)) + lift)),
     ];
     const drawn = clearOfTags(prices, y, spans);
@@ -3471,7 +3484,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
   /** ⇧T: the ticket on Market, a buy, placing nothing whatever One-click trading says; an open one shut. */
   const ticketKey = () => {
     if (chartOrders.open) void chartOrders.shut();
-    else if (last && chartOrders.kinds.length > 0) void chartOrders.order("market", sidePrice(quote, "buy") ?? lastC(), "Buy", "none").then(setOrderSaid);
+    else if (last && chartOrders.kinds.length > 0) void chartOrders.order("market", sidePrice(quote, "buy") ?? lastNow(), "Buy", "none").then(setOrderSaid);
   };
   const ticketHeard = useEffectEvent(ticketKey);
   useEffect(() => {
@@ -3606,7 +3619,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
           else if (typeof act === "object" && "limit" in act) {
             // At the crosshair, else the side's natural price; at the axis + while it is held, as its tag reads.
             const plus = last && plusAt(plusFollow(), y, inPrice, identity, spec, digits);
-            if (plus) void chartOrders.order("limit", limitAt(plus, quote, act.limit), act.limit).then(setOrderSaid);
+            if (plus) void chartOrders.order("limit", limitAt(plus, quote, act.limit, lastNow()), act.limit).then(setOrderSaid);
           }
           else if (act === "alert") {
             // A selected drawing that takes one is the alert's source, else the crosshair's price.
@@ -3734,9 +3747,9 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
         error={bars.data?.error ?? null}
         code={bars.data?.code ?? null}
         segments={bars.data?.segments ?? []}
+        builtFrom={bars.data?.built_from ?? null}
         gaps={bars.data?.gaps ?? []}
         draws={bars.data?.draws ?? []}
-        providers={bars.data?.providers ?? []}
         down={bars.data?.down ?? []}
         pin={pin ?? null}
         rows={rows}
@@ -3768,7 +3781,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
         {compact === "compact"
           ? chartOrders.inst !== null && (
               // The ticket on that side at Market, placing nothing, as ⇧T opens it on a buy.
-              <Sides bid={quote.bid} ask={quote.ask} price={(px) => fmtPrice(px, spec, digits)} onSide={(side) => last && void chartOrders.order("market", sidePrice(quote, side === "Buy" ? "buy" : "sell") ?? lastC(), side, "none").then(setOrderSaid)} />
+              <Sides bid={quote.bid} ask={quote.ask} price={(px) => fmtPrice(px, spec, digits)} onSide={(side) => last && void chartOrders.order("market", sidePrice(quote, side === "Buy" ? "buy" : "sell") ?? lastNow(), side, "none").then(setOrderSaid)} />
             )
           : active && !compact && <LeftStrip />}
       </Legend>
@@ -4197,7 +4210,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
                     {vol.text}
                   </span>
                 )}
-                {priced && last && lastY !== null && look.last_value && !seriesHidden && (
+                {priced && last && lastY !== null && look.last_value && !seriesHidden && !kept && (
                   <span
                     className={`lasttag ${up ? "u" : "d"}${counting ? " cd" : ""}`}
                     data-eid="pane.last"
@@ -4209,7 +4222,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
                     {counting && <Countdown end={barEnd} />}
                   </span>
                 )}
-                {priced && last && lastY !== null && paneDelay && !seriesHidden && (
+                {priced && last && lastY !== null && paneDelay && !seriesHidden && !kept && (
                   <span className="last-delayed" style={{ top: Math.round(lastY) }}>
                     <DelayedChip eid="pane.last.delayed" delay={paneDelay} short />
                   </span>
@@ -4317,7 +4330,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
           symbol={symbol}
           follow={plusFollow}
           cursor={cursor}
-          last={lastC}
+          last={lastNow}
           scale={y}
           inPrice={inPrice}
           on={identity}
@@ -4401,6 +4414,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
           digits={digits}
           spec={spec}
           last={lastC}
+          kept={kept}
           camera={camera}
           onGesture={(active) => setOrdering(active ? hovered() : false)}
           buttonsTop={alive && stack.length > 1 && buttonsOn !== null ? paneBands[buttonsOn]!.top + BUTTONS_INSET : null}
@@ -4457,14 +4471,13 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
                           <Sep />
                           <Item icon={AlertGlyph} keys="alert" eid="pane.menu.alert" onClick={() => alertAt(onGrid(menu.price))}>{`Add alert on ${symbol} at ${fmtPrice(onGrid(menu.price), spec, digits)}…`}</Item>
                           {chartOrders.kinds.map((kind) => {
-                            const word = chartOrders.word(kind, onGrid(menu.price));
-                            const buy = word.startsWith("Buy");
+                            const side = chartOrders.sideOf(kind, onGrid(menu.price));
                             return (
                               <Item
                                 key={kind}
-                                icon={buy ? BuyRow : SellRow}
+                                icon={side === null ? OrderAdd : side === "Buy" ? BuyRow : SellRow}
                                 // Only the limit row is keyed.
-                                keys={kind === "limit" ? (buy ? "buyLimit" : "sellLimit") : undefined}
+                                keys={kind === "limit" && side ? (side === "Buy" ? "buyLimit" : "sellLimit") : undefined}
                                 eid={`pane.menu.${kind}`}
                                 disabled={chartOrders.wait !== null}
                                 title={chartOrders.wait ?? undefined}
@@ -4473,7 +4486,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
                                   setOrderSaid(await chartOrders.order(kind, onGrid(menu.price)));
                                 }}
                               >
-                                {word}
+                                {chartOrders.word(kind, onGrid(menu.price))}
                               </Item>
                             );
                           })}
@@ -4767,9 +4780,9 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
       </Menu.Root>
       <Said as="div" className="axsaid" data-eid="pane.menu.said" data-tip={orderSaid?.text ?? undefined} said={orderSaid} />
       <Said className="said-unseen" data-eid="pane.bar.said" said={barSaid} />
-      {loading !== null && (
-        <div className="loadcap t-label" data-eid="state.pane.loading">
-          Loading bars
+      {loadingWords !== null && (
+        <div className="loadcap t-label" data-eid="state.pane.loading" role="status">
+          {loadingWords}
         </div>
       )}
       {pickHere && (
@@ -4786,6 +4799,11 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
               {line}
             </span>
           ))}
+          {pinRefused && (
+            <PaneSource value={barsSource(chart, pin)}>
+              <SourceRefused error={new Refused("stream/bars", bars.data?.code === "bad_ask" ? 400 : 422, { error: bars.data?.code })} />
+            </PaneSource>
+          )}
         </div>
       )}
       {selected && picked && selBox && (
@@ -4804,7 +4822,7 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
                   entry: picked.entry.price,
                   stop: picked.stop,
                   target: picked.target,
-                  spot: last.c,
+                  spot: kept ? picked.entry.price : last.c,
                   digits,
                   orderable: spec.trades_as != null,
                 }
@@ -4832,11 +4850,6 @@ export default function Pane({ deskId, paneId, active = false, watched = false, 
         taken={chartTemplates.map((one) => one.name)}
         onSave={(name) => view.data && writeChartTemplates(keptTemplate(chartTemplates, chartTemplateOf(name, view.data)))}
       />
-      {note && undone && (
-        <Float key={undone.n} className="undo-note" data-eid="pane.undo.note">
-          {undone.refused ? <span className="refused">{undone.refused}</span> : undone.text}
-        </Float>
-      )}
       {problem && <span className="problem">{problem}</span>}
       {loss.dead && <Lost onRetry={loss.retry} />}
       {alive && (

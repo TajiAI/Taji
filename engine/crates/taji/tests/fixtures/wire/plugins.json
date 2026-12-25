@@ -383,6 +383,48 @@
     "written": null
   },
   {
+    "card": {
+      "cost": "Free tier or plan",
+      "feed": "End of day on free",
+      "needs": "API key",
+      "value": "Fundamentals, calendars and prices"
+    },
+    "claims": [
+      "fmp"
+    ],
+    "consent": null,
+    "data_budget": "0",
+    "desk_records": false,
+    "details": null,
+    "enabled": true,
+    "fields": [],
+    "free": false,
+    "id": "fmp",
+    "indicators": [],
+    "kind": "data",
+    "layers": [],
+    "live": false,
+    "mark": {
+      "optical": null,
+      "src": "/plugin/fmp/mark"
+    },
+    "name": "Financial Modeling Prep",
+    "nodes": [],
+    "notices": false,
+    "orders": false,
+    "panes": [],
+    "products": [],
+    "reason": null,
+    "relaunch": null,
+    "sidecars": [],
+    "skill": [],
+    "source": "build",
+    "spent_usd": "0",
+    "verbs": [],
+    "version": "0.1.0",
+    "written": null
+  },
+  {
     "card": null,
     "claims": [
       "edgar"
@@ -531,7 +573,7 @@
     "skill": [],
     "source": "build",
     "spent_usd": "0",
-    "terms": "SSGA's disclosure says its holdings content may not be reproduced, copied or transmitted without its written consent, and says nothing of automated reads; Taji fetches the public file once a day for your own screen and keeps no copy outside this device. Connections turns it off.",
+    "terms": "SSGA's disclosure says its holdings content may not be reproduced, copied or transmitted without its written consent, and says nothing of automated reads; Taji fetches a fund's public file once a day for your own screen and keeps no copy outside this device. Connections turns it off.",
     "verbs": [],
     "version": "0.1.0",
     "written": null
@@ -1242,41 +1284,7 @@
         "label": "Table",
         "props": {
           "$defs": {
-            "Dir": {
-              "description": "A sort's direction.",
-              "enum": [
-                "asc",
-                "desc"
-              ],
-              "type": "string"
-            },
-            "Format": {
-              "description": "How a cell prints.",
-              "oneOf": [
-                {
-                  "enum": [
-                    "price",
-                    "percent",
-                    "ratio",
-                    "int",
-                    "date",
-                    "text"
-                  ],
-                  "type": "string"
-                },
-                {
-                  "const": "time",
-                  "description": "HH:MM:SS in the display zone.",
-                  "type": "string"
-                },
-                {
-                  "const": "dollars",
-                  "description": "Signed and compact: `+$1.84B`.",
-                  "type": "string"
-                }
-              ]
-            },
-            "ProductColumn": {
+            "ColumnRead": {
               "additionalProperties": false,
               "description": "One column of a product's rows.",
               "properties": {
@@ -1303,59 +1311,7 @@
               ],
               "type": "object"
             },
-            "ProductRead": {
-              "additionalProperties": false,
-              "description": "A product read: `GET /get/<product>` with these words.",
-              "properties": {
-                "product": {
-                  "description": "Its word, `bars` or `<plugin>.<name>`.",
-                  "type": "string"
-                },
-                "words": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "default": {},
-                  "description": "Its query words, `symbols` among them, each as the query string carries it.",
-                  "type": "object"
-                }
-              },
-              "required": [
-                "product"
-              ],
-              "type": "object"
-            },
-            "Sort": {
-              "additionalProperties": false,
-              "description": "A sort on one column.",
-              "properties": {
-                "column": {
-                  "type": "string"
-                },
-                "dir": {
-                  "$ref": "#/$defs/Dir"
-                }
-              },
-              "required": [
-                "column",
-                "dir"
-              ],
-              "type": "object"
-            },
-            "StoredTable": {
-              "additionalProperties": false,
-              "description": "A stored table, `GET /read/desk/<id>/tables/<table>`.",
-              "properties": {
-                "table": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "table"
-              ],
-              "type": "object"
-            },
-            "TableColumn": {
+            "DrawnColumn": {
               "additionalProperties": false,
               "description": "One drawn column.",
               "properties": {
@@ -1389,6 +1345,103 @@
               ],
               "type": "object"
             },
+            "Format": {
+              "description": "How a cell prints.",
+              "oneOf": [
+                {
+                  "enum": [
+                    "price",
+                    "ratio",
+                    "int",
+                    "date",
+                    "text"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "const": "percent",
+                  "description": "A value already in percent: `7.14` is `7.14%`.",
+                  "type": "string"
+                },
+                {
+                  "const": "fraction",
+                  "description": "A part of one as a percent: `0.0714` is `7.14%`, as `implied_move` is served.",
+                  "type": "string"
+                },
+                {
+                  "const": "time",
+                  "description": "HH:MM:SS in the display zone.",
+                  "type": "string"
+                },
+                {
+                  "const": "dollars",
+                  "description": "Signed and compact: `+$1.84B`.",
+                  "type": "string"
+                }
+              ]
+            },
+            "ProductRead": {
+              "additionalProperties": false,
+              "description": "A product read: `GET /get/<product>` with these words.",
+              "properties": {
+                "product": {
+                  "description": "Its word, `bars` or `<plugin>.<name>`.",
+                  "type": "string"
+                },
+                "words": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "default": {},
+                  "description": "Its query words, `symbols` among them, each as the query string carries it.",
+                  "type": "object"
+                }
+              },
+              "required": [
+                "product"
+              ],
+              "type": "object"
+            },
+            "Sort": {
+              "additionalProperties": false,
+              "description": "A sort on one column.",
+              "properties": {
+                "column": {
+                  "description": "The served column's name.",
+                  "type": "string"
+                },
+                "dir": {
+                  "$ref": "#/$defs/SortDir"
+                }
+              },
+              "required": [
+                "column",
+                "dir"
+              ],
+              "type": "object"
+            },
+            "SortDir": {
+              "description": "A sort's direction.",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "type": "string"
+            },
+            "StoredTable": {
+              "additionalProperties": false,
+              "description": "A stored table, `GET /read/desk/<id>/tables/<table>`.",
+              "properties": {
+                "table": {
+                  "description": "Its id.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "table"
+              ],
+              "type": "object"
+            },
             "TableSource": {
               "anyOf": [
                 {
@@ -1411,14 +1464,14 @@
               "default": [],
               "description": "Drawn in order; empty, every served column in its order.",
               "items": {
-                "$ref": "#/$defs/TableColumn"
+                "$ref": "#/$defs/DrawnColumn"
               },
               "type": "array"
             },
             "line": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/ProductColumn"
+                  "$ref": "#/$defs/ColumnRead"
                 },
                 {
                   "type": "null"
@@ -1518,12 +1571,14 @@
               "additionalProperties": false,
               "properties": {
                 "columns": {
+                  "description": "The served columns drawn, by name, in order.",
                   "items": {
                     "type": "string"
                   },
                   "type": "array"
                 },
                 "product": {
+                  "description": "Its word, `bars` or `<plugin>.<name>`.",
                   "type": "string"
                 },
                 "words": {
@@ -1531,6 +1586,7 @@
                     "type": "string"
                   },
                   "default": {},
+                  "description": "Its query words, `symbols` among them, each as the query string carries it.",
                   "type": "object"
                 }
               },
@@ -1560,6 +1616,7 @@
                 },
                 "table": {
                   "default": null,
+                  "description": "The table it was run over, `GET /read/desk/<id>/tables/<table>`, drawn\nabove the whole card.",
                   "type": [
                     "string",
                     "null"
@@ -1596,18 +1653,61 @@
         "label": "Profile",
         "props": {
           "$defs": {
+            "DrawnColumn": {
+              "additionalProperties": false,
+              "description": "One drawn column.",
+              "properties": {
+                "column": {
+                  "description": "The served column's name.",
+                  "type": "string"
+                },
+                "format": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Format"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "How its cells print; by the column's unit when unset."
+                },
+                "label": {
+                  "default": null,
+                  "description": "Its head; the column's name when unset.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "column"
+              ],
+              "type": "object"
+            },
             "Format": {
               "description": "How a cell prints.",
               "oneOf": [
                 {
                   "enum": [
                     "price",
-                    "percent",
                     "ratio",
                     "int",
                     "date",
                     "text"
                   ],
+                  "type": "string"
+                },
+                {
+                  "const": "percent",
+                  "description": "A value already in percent: `7.14` is `7.14%`.",
+                  "type": "string"
+                },
+                {
+                  "const": "fraction",
+                  "description": "A part of one as a percent: `0.0714` is `7.14%`, as `implied_move` is served.",
                   "type": "string"
                 },
                 {
@@ -1629,7 +1729,7 @@
                 "aside": {
                   "anyOf": [
                     {
-                      "$ref": "#/$defs/TableColumn"
+                      "$ref": "#/$defs/DrawnColumn"
                     },
                     {
                       "type": "null"
@@ -1641,14 +1741,14 @@
                 "columns": {
                   "description": "Price columns of its latest row, a mark each, labelled by `label`, else by the price.",
                   "items": {
-                    "$ref": "#/$defs/TableColumn"
+                    "$ref": "#/$defs/DrawnColumn"
                   },
                   "type": "array"
                 },
                 "foot": {
                   "anyOf": [
                     {
-                      "$ref": "#/$defs/TableColumn"
+                      "$ref": "#/$defs/DrawnColumn"
                     },
                     {
                       "type": "null"
@@ -1721,40 +1821,6 @@
               },
               "required": [
                 "product",
-                "column"
-              ],
-              "type": "object"
-            },
-            "TableColumn": {
-              "additionalProperties": false,
-              "description": "One drawn column.",
-              "properties": {
-                "column": {
-                  "description": "The served column's name.",
-                  "type": "string"
-                },
-                "format": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/Format"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ],
-                  "default": null,
-                  "description": "How its cells print; by the column's unit when unset."
-                },
-                "label": {
-                  "default": null,
-                  "description": "Its head; the column's name when unset.",
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                }
-              },
-              "required": [
                 "column"
               ],
               "type": "object"
@@ -1831,6 +1897,7 @@
                   "type": "string"
                 },
                 "label": {
+                  "description": "The level's name.",
                   "type": "string"
                 },
                 "product": {
@@ -1838,7 +1905,7 @@
                   "type": "string"
                 },
                 "tone": {
-                  "$ref": "#/$defs/Tone"
+                  "$ref": "#/$defs/LevelTone"
                 },
                 "words": {
                   "additionalProperties": {
@@ -1865,6 +1932,7 @@
                   "type": "string"
                 },
                 "label": {
+                  "description": "The level's name.",
                   "type": "string"
                 },
                 "output": {
@@ -1872,7 +1940,7 @@
                   "type": "string"
                 },
                 "tone": {
-                  "$ref": "#/$defs/Tone"
+                  "$ref": "#/$defs/LevelTone"
                 }
               },
               "required": [
@@ -1883,7 +1951,18 @@
               ],
               "type": "object"
             },
-            "Level": {
+            "LevelTone": {
+              "description": "A level's swatch colour.",
+              "enum": [
+                "up",
+                "down",
+                "accent",
+                "blue",
+                "muted"
+              ],
+              "type": "string"
+            },
+            "PaneLevel": {
               "anyOf": [
                 {
                   "$ref": "#/$defs/ColumnLevel",
@@ -1895,17 +1974,6 @@
                 }
               ],
               "description": "One level: a product's column, or a chart binding's output."
-            },
-            "Tone": {
-              "description": "A level's swatch colour.",
-              "enum": [
-                "up",
-                "down",
-                "accent",
-                "blue",
-                "muted"
-              ],
-              "type": "string"
             }
           },
           "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1921,7 +1989,7 @@
             "levels": {
               "description": "One to twelve levels.",
               "items": {
-                "$ref": "#/$defs/Level"
+                "$ref": "#/$defs/PaneLevel"
               },
               "maxItems": 12,
               "minItems": 1,
@@ -1941,6 +2009,1319 @@
             "levels"
           ],
           "title": "LevelsProps",
+          "type": "object"
+        }
+      },
+      {
+        "kind": "taji.view",
+        "label": "View",
+        "props": {
+          "$defs": {
+            "DrawnColumn": {
+              "additionalProperties": false,
+              "description": "One drawn column.",
+              "properties": {
+                "column": {
+                  "description": "The served column's name.",
+                  "type": "string"
+                },
+                "format": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Format"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "How its cells print; by the column's unit when unset."
+                },
+                "label": {
+                  "default": null,
+                  "description": "Its head; the column's name when unset.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "column"
+              ],
+              "type": "object"
+            },
+            "Format": {
+              "description": "How a cell prints.",
+              "oneOf": [
+                {
+                  "enum": [
+                    "price",
+                    "ratio",
+                    "int",
+                    "date",
+                    "text"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "const": "percent",
+                  "description": "A value already in percent: `7.14` is `7.14%`.",
+                  "type": "string"
+                },
+                {
+                  "const": "fraction",
+                  "description": "A part of one as a percent: `0.0714` is `7.14%`, as `implied_move` is served.",
+                  "type": "string"
+                },
+                {
+                  "const": "time",
+                  "description": "HH:MM:SS in the display zone.",
+                  "type": "string"
+                },
+                {
+                  "const": "dollars",
+                  "description": "Signed and compact: `+$1.84B`.",
+                  "type": "string"
+                }
+              ]
+            },
+            "LevelTone": {
+              "description": "A level's swatch colour.",
+              "enum": [
+                "up",
+                "down",
+                "accent",
+                "blue",
+                "muted"
+              ],
+              "type": "string"
+            },
+            "Marks": {
+              "additionalProperties": false,
+              "description": "A product's latest row as marks on a profile's price axis.",
+              "properties": {
+                "aside": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/DrawnColumn"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "A second figure of that row, right-aligned in the foot after `foot`'s."
+                },
+                "columns": {
+                  "description": "Price columns of its latest row, a mark each, labelled by `label`, else by the price.",
+                  "items": {
+                    "$ref": "#/$defs/DrawnColumn"
+                  },
+                  "type": "array"
+                },
+                "foot": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/DrawnColumn"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "One column of that row, printed in the foot."
+                },
+                "product": {
+                  "description": "Its word, `<plugin>.<name>`.",
+                  "type": "string"
+                },
+                "words": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "default": {},
+                  "description": "Its query words, `symbols` among them.",
+                  "type": "object"
+                }
+              },
+              "required": [
+                "product",
+                "columns"
+              ],
+              "type": "object"
+            },
+            "ParamValue": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "format": "double",
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "description": "A param's value."
+            },
+            "ProductRead": {
+              "additionalProperties": false,
+              "description": "A product read: `GET /get/<product>` with these words.",
+              "properties": {
+                "product": {
+                  "description": "Its word, `bars` or `<plugin>.<name>`.",
+                  "type": "string"
+                },
+                "words": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "default": {},
+                  "description": "Its query words, `symbols` among them, each as the query string carries it.",
+                  "type": "object"
+                }
+              },
+              "required": [
+                "product"
+              ],
+              "type": "object"
+            },
+            "ProfileLine": {
+              "additionalProperties": false,
+              "description": "A profile product's list column drawn as a line against its `price` list.",
+              "properties": {
+                "column": {
+                  "description": "The list column drawn.",
+                  "type": "string"
+                },
+                "product": {
+                  "description": "Its word, `<plugin>.<name>`; the latest row holds a `price` list, ascending, beside `column`.",
+                  "type": "string"
+                },
+                "words": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "default": {},
+                  "description": "Its query words, `symbols` among them.",
+                  "type": "object"
+                }
+              },
+              "required": [
+                "product",
+                "column"
+              ],
+              "type": "object"
+            },
+            "RowColumn": {
+              "additionalProperties": false,
+              "description": "A column of the enclosing `repeat`'s row.",
+              "properties": {
+                "column": {
+                  "description": "The served column's name.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "column"
+              ],
+              "type": "object"
+            },
+            "Sort": {
+              "additionalProperties": false,
+              "description": "A sort on one column.",
+              "properties": {
+                "column": {
+                  "description": "The served column's name.",
+                  "type": "string"
+                },
+                "dir": {
+                  "$ref": "#/$defs/SortDir"
+                }
+              },
+              "required": [
+                "column",
+                "dir"
+              ],
+              "type": "object"
+            },
+            "SortDir": {
+              "description": "A sort's direction.",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "type": "string"
+            },
+            "StackDir": {
+              "description": "Which way a `stack` runs.",
+              "enum": [
+                "column",
+                "row"
+              ],
+              "type": "string"
+            },
+            "ViewAction": {
+              "description": "What a press does. None sends a message or an order: `ask_draft` and\n`stage_draft` leave a draft for the person to send.",
+              "oneOf": [
+                {
+                  "additionalProperties": false,
+                  "description": "Sets a param.",
+                  "properties": {
+                    "param": {
+                      "description": "The param's name.",
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "set_param",
+                      "type": "string"
+                    },
+                    "value": {
+                      "$ref": "#/$defs/ParamValue",
+                      "description": "One the param takes."
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "param",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Moves the chart to a symbol.",
+                  "properties": {
+                    "symbol": {
+                      "$ref": "#/$defs/ViewSymbol"
+                    },
+                    "type": {
+                      "const": "set_symbol",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "symbol"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Fills the agent's composer.",
+                  "properties": {
+                    "text": {
+                      "description": "What it says.",
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "ask_draft",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "text"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Fills the ticket.",
+                  "properties": {
+                    "price": {
+                      "default": null,
+                      "description": "The entry price, a decimal above zero, or `$<param>` of a `number` param.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "qty": {
+                      "default": null,
+                      "description": "A decimal above zero, or `$<param>` of a `number` param.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "side": {
+                      "$ref": "#/$defs/ViewSide"
+                    },
+                    "symbol": {
+                      "$ref": "#/$defs/ViewSymbol"
+                    },
+                    "type": {
+                      "const": "stage_draft",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "symbol",
+                    "side"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "ViewBinding": {
+              "additionalProperties": false,
+              "description": "One figure: a column of a product's latest row, or of the row the enclosing `repeat` is at.",
+              "properties": {
+                "column": {
+                  "description": "The served column's name.",
+                  "type": "string"
+                },
+                "product": {
+                  "default": null,
+                  "description": "Its word, `bars` or `<plugin>.<name>`; the `repeat`'s row when unset.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "words": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "default": {},
+                  "description": "Its query words, `symbols` among them; `$<param>` in one is that param's value.",
+                  "type": "object"
+                }
+              },
+              "required": [
+                "column"
+              ],
+              "type": "object"
+            },
+            "ViewFigure": {
+              "additionalProperties": false,
+              "description": "One figure of a `text`.",
+              "properties": {
+                "format": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Format"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "How it prints; as served when unset."
+                },
+                "value": {
+                  "$ref": "#/$defs/ViewBinding"
+                }
+              },
+              "required": [
+                "value"
+              ],
+              "type": "object"
+            },
+            "ViewLevel": {
+              "additionalProperties": false,
+              "description": "One named price of a view's `levels` or `candles`.",
+              "properties": {
+                "label": {
+                  "description": "The price's name.",
+                  "type": "string"
+                },
+                "tone": {
+                  "$ref": "#/$defs/LevelTone"
+                },
+                "value": {
+                  "$ref": "#/$defs/ViewBinding"
+                }
+              },
+              "required": [
+                "label",
+                "tone",
+                "value"
+              ],
+              "type": "object"
+            },
+            "ViewNode": {
+              "description": "One part of a view.",
+              "oneOf": [
+                {
+                  "additionalProperties": false,
+                  "description": "Its children in a line.",
+                  "properties": {
+                    "children": {
+                      "items": {
+                        "$ref": "#/$defs/ViewNode"
+                      },
+                      "type": "array"
+                    },
+                    "dir": {
+                      "$ref": "#/$defs/StackDir",
+                      "default": "column"
+                    },
+                    "type": {
+                      "const": "stack",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "children"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Its children in columns.",
+                  "properties": {
+                    "children": {
+                      "items": {
+                        "$ref": "#/$defs/ViewNode"
+                      },
+                      "type": "array"
+                    },
+                    "columns": {
+                      "default": null,
+                      "description": "As many as fit when unset.",
+                      "format": "uint8",
+                      "maximum": 12,
+                      "minimum": 1,
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "type": {
+                      "const": "grid",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "children"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Its children on a card.",
+                  "properties": {
+                    "action": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/ViewAction"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "description": "What a press does."
+                    },
+                    "children": {
+                      "items": {
+                        "$ref": "#/$defs/ViewNode"
+                      },
+                      "type": "array"
+                    },
+                    "title": {
+                      "default": null,
+                      "description": "Its heading; none when unset.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "type": {
+                      "const": "card",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "children"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Its children under a heading.",
+                  "properties": {
+                    "children": {
+                      "items": {
+                        "$ref": "#/$defs/ViewNode"
+                      },
+                      "type": "array"
+                    },
+                    "title": {
+                      "description": "The heading.",
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "section",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "children"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Sets a `number` param that has both bounds.",
+                  "properties": {
+                    "label": {
+                      "default": null,
+                      "description": "The control's words; the param's name when unset.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "param": {
+                      "description": "The param's name.",
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "slider",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "param"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Sets a `number` param.",
+                  "properties": {
+                    "label": {
+                      "default": null,
+                      "description": "The control's words; the param's name when unset.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "param": {
+                      "description": "The param's name.",
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "number_input",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "param"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Sets a `select` param.",
+                  "properties": {
+                    "label": {
+                      "default": null,
+                      "description": "The control's words; the param's name when unset.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "param": {
+                      "description": "The param's name.",
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "segmented",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "param"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Sets a `toggle` param.",
+                  "properties": {
+                    "label": {
+                      "default": null,
+                      "description": "The control's words; the param's name when unset.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "param": {
+                      "description": "The param's name.",
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "switch",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "param"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Sets a `symbol` param from Taji's symbol search.",
+                  "properties": {
+                    "label": {
+                      "default": null,
+                      "description": "The control's words; the param's name when unset.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "param": {
+                      "description": "The param's name.",
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "symbol_input",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "param"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "A paragraph with live figures in it.",
+                  "properties": {
+                    "figures": {
+                      "additionalProperties": {
+                        "$ref": "#/$defs/ViewFigure"
+                      },
+                      "default": {},
+                      "description": "At most 8, each by the name the text's braces hold.",
+                      "maxProperties": 8,
+                      "type": "object"
+                    },
+                    "text": {
+                      "description": "At most 500 characters: `{<name>}` prints that figure, `$<param>` that param as its control shows it.",
+                      "maxLength": 500,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "text",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "text"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "A labelled figure.",
+                  "properties": {
+                    "action": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/ViewAction"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "description": "What a press does."
+                    },
+                    "delta": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/ViewBinding"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "description": "A signed figure beside it."
+                    },
+                    "delta_format": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/Format"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "format": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/Format"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "description": "How it prints; as served when unset."
+                    },
+                    "label": {
+                      "description": "What the figure is.",
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "stat",
+                      "type": "string"
+                    },
+                    "value": {
+                      "$ref": "#/$defs/ViewBinding"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "label",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "A bare figure that flashes as it moves.",
+                  "properties": {
+                    "action": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/ViewAction"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "description": "What a press does."
+                    },
+                    "format": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/Format"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "description": "How it prints; as served when unset."
+                    },
+                    "type": {
+                      "const": "tick",
+                      "type": "string"
+                    },
+                    "value": {
+                      "$ref": "#/$defs/ViewBinding"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "A product's rows.",
+                  "properties": {
+                    "columns": {
+                      "default": [],
+                      "description": "Drawn in order; empty, every served column in its order.",
+                      "items": {
+                        "$ref": "#/$defs/DrawnColumn"
+                      },
+                      "type": "array"
+                    },
+                    "sort": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/Sort"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "description": "The order rows are drawn in; `null`, as served."
+                    },
+                    "source": {
+                      "$ref": "#/$defs/ProductRead"
+                    },
+                    "type": {
+                      "const": "table",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "source"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "A spread's profit and loss by price.",
+                  "properties": {
+                    "source": {
+                      "$ref": "#/$defs/ProductRead",
+                      "description": "`options/payoff`, `GET /read/options/payoff` with these words."
+                    },
+                    "type": {
+                      "const": "payoff",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "source"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Implied volatility by strike, a line an expiry.",
+                  "properties": {
+                    "source": {
+                      "$ref": "#/$defs/ProductRead",
+                      "description": "`options/surface`, `GET /read/options/surface` with these words."
+                    },
+                    "type": {
+                      "const": "smile",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "source"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Implied volatility by strike and expiry.",
+                  "properties": {
+                    "source": {
+                      "$ref": "#/$defs/ProductRead",
+                      "description": "`options/surface`, `GET /read/options/surface` with these words."
+                    },
+                    "type": {
+                      "const": "surface",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "source"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Columns drawn as lines over one symbol's rows of a product, as served.",
+                  "properties": {
+                    "columns": {
+                      "items": {
+                        "$ref": "#/$defs/DrawnColumn"
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    },
+                    "source": {
+                      "$ref": "#/$defs/ProductRead"
+                    },
+                    "type": {
+                      "const": "paths",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "source",
+                    "columns"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "One column's values over a product's rows, counted in bins.",
+                  "properties": {
+                    "column": {
+                      "description": "The served column's name.",
+                      "type": "string"
+                    },
+                    "source": {
+                      "$ref": "#/$defs/ProductRead"
+                    },
+                    "type": {
+                      "const": "histogram",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "source",
+                    "column"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "A product's latest row as bars by price, as a `taji.profile` pane draws it.",
+                  "properties": {
+                    "columns": {
+                      "description": "One or two list columns: the first drawn left of the price axis, the second right.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "maxItems": 2,
+                      "minItems": 1,
+                      "type": "array"
+                    },
+                    "line": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/ProfileLine"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "marks": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/Marks"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "source": {
+                      "$ref": "#/$defs/ProductRead",
+                      "description": "A product whose latest row holds a `price` list, ascending, beside list columns."
+                    },
+                    "type": {
+                      "const": "profile",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "source",
+                    "columns"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Named prices and their distance from `price`.",
+                  "properties": {
+                    "levels": {
+                      "items": {
+                        "$ref": "#/$defs/ViewLevel"
+                      },
+                      "maxItems": 12,
+                      "minItems": 1,
+                      "type": "array"
+                    },
+                    "price": {
+                      "$ref": "#/$defs/ViewBinding"
+                    },
+                    "type": {
+                      "const": "levels",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "price",
+                    "levels"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "One symbol's bars as candles.",
+                  "properties": {
+                    "levels": {
+                      "default": [],
+                      "description": "Prices drawn as lines across them, at most 4.",
+                      "items": {
+                        "$ref": "#/$defs/ViewLevel"
+                      },
+                      "maxItems": 4,
+                      "type": "array"
+                    },
+                    "source": {
+                      "$ref": "#/$defs/ProductRead",
+                      "description": "`bars` of one symbol, `GET /get/bars` with these words."
+                    },
+                    "type": {
+                      "const": "candles",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "source"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "`template` once a row of a product.",
+                  "properties": {
+                    "source": {
+                      "$ref": "#/$defs/ProductRead"
+                    },
+                    "template": {
+                      "$ref": "#/$defs/ViewNode",
+                      "description": "Its bindings that name no product read the row."
+                    },
+                    "type": {
+                      "const": "repeat",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "source",
+                    "template"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "ViewOption": {
+              "additionalProperties": false,
+              "description": "One choice of a `select` param.",
+              "properties": {
+                "label": {
+                  "default": null,
+                  "description": "What the control shows; the value when unset.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "value": {
+                  "description": "What the param becomes.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "value"
+              ],
+              "type": "object"
+            },
+            "ViewParam": {
+              "description": "A named value: a word of a read, or a `text`, spells it `$<name>`.",
+              "oneOf": [
+                {
+                  "additionalProperties": false,
+                  "description": "A `slider`'s, which needs both bounds, or a `number_input`'s.",
+                  "properties": {
+                    "default": {
+                      "description": "Its value now.",
+                      "format": "double",
+                      "type": "number"
+                    },
+                    "max": {
+                      "default": null,
+                      "description": "The most it takes.",
+                      "format": "double",
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "min": {
+                      "default": null,
+                      "description": "The least it takes.",
+                      "format": "double",
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "step": {
+                      "default": null,
+                      "description": "Above zero.",
+                      "format": "double",
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "type": {
+                      "const": "number",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "default"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "A `segmented`'s.",
+                  "properties": {
+                    "default": {
+                      "description": "Its value now, one of the options'.",
+                      "type": "string"
+                    },
+                    "options": {
+                      "items": {
+                        "$ref": "#/$defs/ViewOption"
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    },
+                    "type": {
+                      "const": "select",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "default",
+                    "options"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "A `switch`'s: `true` or `false` in a word.",
+                  "properties": {
+                    "default": {
+                      "description": "Its value now.",
+                      "type": "boolean"
+                    },
+                    "type": {
+                      "const": "toggle",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "default"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "A `symbol_input`'s: any one item.",
+                  "properties": {
+                    "default": {
+                      "description": "Its value now, an item as `equity:SPY`.",
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "symbol",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "default"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "ViewSide": {
+              "description": "A staged draft's side.",
+              "enum": [
+                "buy",
+                "sell"
+              ],
+              "type": "string"
+            },
+            "ViewSymbol": {
+              "anyOf": [
+                {
+                  "description": "An item, `equity:SPY`, or `$<param>` of a `symbol` or `select` param.",
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/$defs/RowColumn",
+                  "description": "The item in a column of the enclosing `repeat`'s row."
+                }
+              ],
+              "description": "The symbol an action names."
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "description": "A `taji.view` pane's props: a tree of parts over kernel reads.",
+          "properties": {
+            "params": {
+              "additionalProperties": {
+                "$ref": "#/$defs/ViewParam"
+              },
+              "default": {},
+              "description": "Each named value a control sets, by name: a lowercase letter or `_`, then those and digits.",
+              "type": "object"
+            },
+            "root": {
+              "$ref": "#/$defs/ViewNode"
+            },
+            "title": {
+              "default": null,
+              "description": "The head's words; the kind's label when unset.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "v": {
+              "default": null,
+              "description": "The version of this shape; 1 when unset.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "root"
+          ],
+          "title": "ViewProps",
           "type": "object"
         }
       }

@@ -56,7 +56,8 @@ const BR_TABLE_CAP: u32 = 4096;
 const LOCALS_CAP: u64 = 50_000;
 
 /// The one engine (decision 13): metered, and the cap's reservation, so each instance holds little address
-/// space. The proposals rustc never emits for an indicator are off, so no module reaches their compiler paths.
+/// space. The proposals rustc emits for no indicator, or only where its source asks (relaxed SIMD, tail calls, wide
+/// arithmetic), are off, so no module reaches their compiler paths.
 fn engine() -> &'static Engine {
     static ENGINE: LazyLock<Engine> = LazyLock::new(|| {
         let mut config = Config::new();
@@ -70,6 +71,7 @@ fn engine() -> &'static Engine {
             .wasm_features(wasmtime::WasmFeatures::FUNCTION_REFERENCES, false)
             .wasm_gc(false)
             .wasm_tail_call(false)
+            .wasm_wide_arithmetic(false)
             .cranelift_nan_canonicalization(false)
             .memory_reservation(CAP as u64)
             .memory_guard_size(64 << 10)
@@ -2424,19 +2426,28 @@ taji::export!(Forming);
     }
 
     #[test]
-    fn a_module_of_relaxed_simd_or_of_two_memories_is_refused() {
-        use wasm_encoder::{MemorySection, MemoryType};
-        let wasm = module(None, |f| {
-            f.v128_const(0)
-                .v128_const(0)
-                .v128_const(0)
-                .f32x4_relaxed_madd()
-                .drop();
-        });
-        wasmtime::Module::new(&Engine::default(), &wasm).expect("the default engine takes it");
-        let d = Def::new(&wasm).err().expect("relaxed SIMD is refused");
-        assert!(d[0].message.contains("relaxed SIMD"), "{d:?}");
-        assert_eq!((d.len(), d[0].line), (1, 0));
+    fn a_module_of_relaxed_simd_of_wide_arithmetic_or_of_two_memories_is_refused() {
+        use wasm_encoder::{InstructionSink, MemorySection, MemoryType};
+        type Body = fn(&mut InstructionSink);
+        let asked: [(&str, Body); 2] = [
+            ("relaxed SIMD", |f| {
+                f.v128_const(0)
+                    .v128_const(0)
+                    .v128_const(0)
+                    .f32x4_relaxed_madd()
+                    .drop();
+            }),
+            ("wide arithmetic", |f| {
+                f.i64_const(1).i64_const(1).i64_mul_wide_u().drop().drop();
+            }),
+        ];
+        for (proposal, body) in asked {
+            let wasm = module(None, body);
+            wasmtime::Module::new(&Engine::default(), &wasm).expect("the default engine takes it");
+            let d = Def::new(&wasm).err().expect(proposal);
+            assert!(d[0].message.contains(proposal), "{d:?}");
+            assert_eq!((d.len(), d[0].line), (1, 0), "{proposal}");
+        }
 
         let mut memories = MemorySection::new();
         for _ in 0..2 {

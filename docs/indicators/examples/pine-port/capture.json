@@ -1,12 +1,12 @@
 {
   "date": "2026-12-04",
-  "commit": "51d98f526d7506ab8a3c62347a13afbe45f48a13",
-  "ran": "Linux 6.12.118+deb13-amd64 x86_64",
+  "commit": "1cf3b7aaa398d9608593df38ff2ecbc07a21d26f",
+  "ran": "Darwin 27.2.0 arm64",
   "sources": {
     "ema_ribbon.rs": "91b65465f2982b0977620f535163a64394e937327e8d3f5f33fa239adad200f0"
   },
   "outputs": {
-    "ema_ribbon.json": "c45e43247cae7527d4949156a613eb7848feabb0886237ab6957f6e3722a7247",
-    "shot.png": "7d760d11f54b722cf7cbb2ddd480a8bb35af4f2c3894d81601c0c4fc50f0619c"
+    "ema_ribbon.json": "f6f6d27c8f57cc2c71c7f85040f1ab7fe1b555e5d3f7bc4bac63532bf66f3719",
+    "shot.png": "4e891af1b6d401df6ffbdfd32bc19b40bc676f581d197963276407bd5cd1ddea"
   }
 }

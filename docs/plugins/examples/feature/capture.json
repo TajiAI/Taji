@@ -1,25 +1,25 @@
 {
   "date": "2026-12-04",
-  "commit": "69c87b41d45baf579fa5717e0c4c52bd21b2d488",
-  "ran": "Linux 6.12.121+deb13-amd64 x86_64",
+  "commit": "bd6598a1dcffe107ee05f0e1f262fc01471f7f5d",
+  "ran": "Darwin 27.3.0 arm64",
   "sources": {
     "calls.json": "e0bf603b2651c637cd9b762c747c5fc58acf9e98caf567011395bf1dab96d4d1",
     "dev": "68bdbe1477e091263fe031d4b580bd4a90251665e4dd81e0a9e467291e23abc8",
     "toy/.gitignore": "b53ee26e6ff1da219b0563333a76d2c9ec19eec713d6ee54e11a1edacb0e9f3d",
     "toy/AGENTS.md": "a3d6a143bba47d0644faf6d250b9682882481d7bd32881218e3ade8e33f604a6",
-    "toy/Cargo.lock": "f094940a57da343af84ef948a615f17799fe5de0f82c807e281817b26928628b",
+    "toy/Cargo.lock": "1fb13913948b3975c7985d124301c6eaa87e3a925dbce5b84df4895e6d4fb85c",
     "toy/Cargo.toml": "1e0e28629915a03fd3d6c23b1b055a3df01970f8539c120c35ce9666584b236e",
     "toy/README.md": "613201e5e4942d935fe7135e2b45f9ade42627404da9fdf827d235c342fafe71",
     "toy/SKILL.md": "68371ad7f8ed95d682f40d8cb9d9809642a5f0f508194990b4bffb4404e2ce00",
     "toy/build.rs": "72639917b7eb6c8c5752c7e257f90f78c39ecda499a8cd6c57352165b23923b4",
     "toy/fixtures/chains.jsonl": "b238dbf8e9a7c45fa4607d356d8ae18af9618e10729a519dea4cd2eb571053c7",
     "toy/indicators/toy_ratio.rs": "01ed4ba1289dc6aaec91ae9360ade17ce6e6c3ba50d2a5708c8df6b69bec6da7",
-    "toy/rust-toolchain.toml": "dcf45f8fa8ba490fa10af23913eefe029ef908ec66c776b020de0fcfff2799b4",
+    "toy/rust-toolchain.toml": "0b8fad245cfef47b6e5e920eaefe57d35fde034393b4cfdeaa5acde6e870aead",
     "toy/src/main.rs": "dfa0fb50ab32d3ade94a3d909fc868322edc4e2463c747ab2857ec46efefdf8b",
     "toy/taji-plugin.toml": "6fdd1e301a8ba8ef711664a0cf0aec6feb84eb24769e209bbc1579f98c062bbc"
   },
   "outputs": {
     "levels.json": "41932b79a687400ce2a4bab7f84542aca0454f82e3e7664aa13e946af3b6fba4",
-    "shot.png": "8f2fce1490c467426d3271a90bd89653a4f885ea30fba0e447d1c412530f3faa"
+    "shot.png": "63d3c645f12e92840e2e7bd8d1e7d026abb08ce0dac9a54294dc3a6d7785aa21"
   }
 }

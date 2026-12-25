@@ -1,12 +1,16 @@
 // An order card's stage line: a row whose `live` the kernel could not read says so rather than reading as non-live. A
 // waiting call with the kernel's stakes draws the approval card in place of the generic prompt, answered by its own
-// options and the panel's keys; a settled one, a shell call, and a call the kernel answered itself draw no such card.
+// options and the panel's keys, neither as it opens; a settled one, a shell call, and a call the kernel answered itself
+// draw no such card.
 import { mountIn, press, registerDom } from "@taji/kit/test/dom";
-import { expect, mock, test } from "bun:test";
+import { expect, mock, spyOn, test } from "bun:test";
 import type { KeyboardEvent } from "react";
 import type { Acts, CardOrder } from "./transcript";
 
 registerDom("http://localhost/app/");
+// The card's clock, moved by hand.
+let clock = 0;
+spyOn(performance, "now").mockImplementation(() => clock);
 const real = await import("@assistant-ui/react");
 mock.module("@assistant-ui/react", () => ({
   ...real,
@@ -127,19 +131,26 @@ test("a waiting order call with stakes draws the approval card and not the gener
 
 test("its primary sends the request's allow_once option, Decline its reject_once", async () => {
   const approve = await call({ acts: ACTS, approval: { id: "r1", options: OPTIONS } });
+  clock += 500;
   await press(approve.mount.querySelector('[data-eid="approvals.approve"]')!);
   expect(approve.answered).toEqual([{ optionId: "once" }]);
   const decline = await call({ acts: ACTS, approval: { id: "r1", options: OPTIONS } });
+  clock += 500;
   await press(decline.mount.querySelector('[data-eid="approvals.decline"]')!);
   expect(decline.answered).toEqual([{ optionId: "no" }]);
 });
 
-test("the panel's answer keys reach the card's own buttons", async () => {
+test("the panel's answer keys reach the card's own buttons, and answer nothing in its first 500 ms", async () => {
   const { mount, answered } = await call({ acts: ACTS, approval: { id: "r1", options: OPTIONS } });
   const cmd = mac() ? { metaKey: true } : { ctrlKey: true };
   const event = { nativeEvent: { metaKey: false, altKey: false, shiftKey: false, ctrlKey: false, code: "KeyY", key: "y", repeat: false, target: mount, ...cmd }, currentTarget: mount, target: mount, preventDefault() {} };
   expect(keyed(event.nativeEvent as never)).toBe("allow_once");
-  await act(async () => void panelKeys({} as never)(event as unknown as KeyboardEvent<HTMLElement>));
+  const key = () => act(async () => void panelKeys({} as never)(event as unknown as KeyboardEvent<HTMLElement>));
+  clock += 150;
+  await key();
+  expect(answered).toEqual([]);
+  clock += 350;
+  await key();
   expect(answered).toEqual([{ optionId: "once" }]);
   const approve = mount.querySelector('[data-eid="approvals.approve"]')!;
   expect(approve.getAttribute("data-tip-keys")).not.toBeNull();

@@ -1,9 +1,10 @@
 // The page's doors out of its sandbox: a capture PNG for the Agent, and the
 // sound cues the main process decides (`cues.ts`), on a Mac the trackpad's haptic tap (`haptic.ts`), the Agent's own window,
-// the link sheet over the page's pane (`sheet.ts`), a reopen after the page threw (`recover()`), and a hung plugin's frames
+// a pane's mini-monitor, the link sheet over the page's pane (`sheet.ts`), a reopen after the page threw (`recover()`), and a hung plugin's frames
 // stopped (`stop`).
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 import type { ChatAsk } from "./agent";
+import type { MonitorAsk } from "./monitor";
 
 type Rect = { x: number; y: number; width: number; height: number };
 type Cue = { sound: string; volume: number; file?: string };
@@ -18,7 +19,7 @@ contextBridge.exposeInMainWorld("taji", {
   openAtLogin: process.argv.includes("--open-at-login"),
   /** Stops the kernel, `stopExits` the exits it holds too, and closes the window without re-asking what the page already confirmed; the kernel's held exits instead when it refused over them. */
   quit: (stopExits: boolean): Promise<string[] | null> => ipcRenderer.invoke("quit", stopExits),
-  /** Reopens the page, the Agent's own window's too, on a fresh nonce (`recover()`, `loadAgent()` in `main.ts`), for a page that threw while drawing. */
+  /** Reopens the page, the Agent's own window's and a mini-monitor's too, on a fresh nonce (`recover()`, `loadAgent()`, `loadMonitor()` in `main.ts`), for a page that threw while drawing. */
   recover: (): Promise<void> => ipcRenderer.invoke("recover"),
   /** Kills hung `plugin`'s frames process (`stopFrames` in `hung.ts`); the plugins whose frames it held. */
   stop: (plugin: string): Promise<string[]> => ipcRenderer.invoke("frames.stop", plugin),
@@ -29,6 +30,8 @@ contextBridge.exposeInMainWorld("taji", {
   snapshot: {
     /** The rectangle's PNG as base64 (null rect: the whole page), its long edge at most `maxEdge`; null when refused. */
     png: (rect: Rect | null, opts?: { maxEdge?: number }): Promise<string | null> => ipcRenderer.invoke("snapshot.png", rect, opts),
+    /** `on` while a capture is taken: the page paints even with its window hidden. */
+    awake: (on: boolean): Promise<void> => ipcRenderer.invoke("snapshot.awake", on),
   },
   agent: {
     /** Opens the Agent's own window, or fronts it. */
@@ -73,6 +76,12 @@ contextBridge.exposeInMainWorld("taji", {
         ipcRenderer.off("agent.ask", pull);
       };
     },
+  },
+  monitor: {
+    /** Opens the pane's mini-monitor, or fronts it; why not, else null. */
+    open: (ask: MonitorAsk): Promise<string | null> => ipcRenderer.invoke("monitor.open", ask),
+    /** Keeps the pane's mini-monitor above other windows, or lets it under them. */
+    setOnTop: (pane: number, onTop: boolean): Promise<void> => ipcRenderer.invoke("monitor.setOnTop", pane, onTop),
   },
   sheet: {
     /** Opens the link sheet over the page's pane; a second ask replaces it. Answers nothing: a failed open is a close. */

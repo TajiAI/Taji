@@ -567,10 +567,10 @@ mod tests {
 
     /// One approval per strategy key, arm and resume together: a second
     /// ask of that key while one waits is 409 `busy`, nothing more parked.
-    /// Five pending on one account hold: a sixth key's ask is 429
+    /// Twenty pending on one account hold: a twenty-first key's ask is 429
     /// `approvals_full`.
     #[test]
-    fn a_second_ask_of_one_key_is_409_busy_and_a_sixth_on_one_account_429_approvals_full() {
+    fn a_second_ask_of_one_key_is_409_busy_and_a_twenty_first_on_one_account_429_approvals_full() {
         let mut bench = Bench::new(paper_approvals_on);
         bench.open_lane();
         bench.propose("buyer", "child", "");
@@ -590,18 +590,18 @@ mod tests {
         assert_eq!(bench.arm(AGENT, "seller", &digest), (409, json!("busy")));
         assert_eq!(approvals(&bench).len(), 2);
 
-        for n in 2..5 {
+        for n in 2..20 {
             let name = format!("buyer_{n}");
             bench.propose(&name, "child", "");
             parked(&mut bench, "arm", &name);
         }
-        bench.propose("buyer_5", "child", "");
-        let digest = bench.digest("buyer_5");
+        bench.propose("buyer_20", "child", "");
+        let digest = bench.digest("buyer_20");
         assert_eq!(
-            bench.arm(AGENT, "buyer_5", &digest),
+            bench.arm(AGENT, "buyer_20", &digest),
             (429, json!("approvals_full"))
         );
-        assert_eq!(approvals(&bench).len(), 5);
+        assert_eq!(approvals(&bench).len(), 20);
     }
 
     /// Nothing parks that approval could not make succeed: each refusal

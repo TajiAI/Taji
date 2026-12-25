@@ -2,6 +2,7 @@
 // row's symbol sets the followed chart's; a cell takes focus and carries its stamps; a stored table is read off its route;
 // a column a Desk custom computed says "yours"; a column head's menu adds it to the watchlist.
 import { afterAll, beforeAll, beforeEach, expect, jest, test } from "bun:test";
+import { fakeTimers } from "@taji/kit/test/clock";
 import { answered, mountIn, press, quiet, registerDom, until } from "@taji/kit/test/dom";
 import type { StoredTable } from "@taji/kit/state/study";
 import type { TableProps } from "./Table";
@@ -9,10 +10,11 @@ import type { TableProps } from "./Table";
 registerDom();
 const { act, useState } = await import("react");
 const { QueryClientProvider } = await import("@tanstack/react-query");
-const { useNode } = await import("@taji/plugin");
+const { invalidate, useNode } = await import("@taji/plugin");
 const { bindShell, install, live, queryClient, ROW_ARROWS, sent } = await import("@taji/plugin/test");
 const { asOfIn } = await import("@taji/kit/state/time");
 const { default: StockTable } = await import("./Table");
+const { default: Card } = await import("./Card");
 
 const NOW = 1_796_398_200;
 const STORED: StoredTable = {
@@ -27,8 +29,10 @@ const STORED: StoredTable = {
     { symbol: "equity:QRV", cells: [{ value: 412.3, provider: "yahoo", at_utc: NOW - 60 }] },
     { symbol: "equity:ZLM", cells: [{ value: 9.5, provider: null, at_utc: NOW - 120 }] },
   ],
+  filtered: 0,
   gaps: [],
   assumed: [],
+  reading: null,
 };
 const SAID = "Read tilt@2, written on this desk: untested";
 /** Ranked by `score`, its middle column a Desk custom's. */
@@ -61,6 +65,8 @@ const posts: { path: string; body: unknown }[] = [];
 /** Verbs answered with this status and body; every other `{}`. */
 const refusals = new Map<string, { status: number; body: unknown }>();
 const reads: string[] = [];
+/** `t3`'s read, a table still running. */
+let running: { status: number; body: unknown } = { status: 200, body: null };
 const real = globalThis.fetch;
 beforeAll(() => {
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -74,6 +80,7 @@ beforeAll(() => {
     reads.push(url);
     if (url === "/read/desk/d/tables/t1") return Response.json(STORED);
     if (url === "/read/desk/d/tables/t2") return Response.json(RANKED);
+    if (url === "/read/desk/d/tables/t3") return Response.json(running.body, { status: running.status });
     if (url === "/read/plugins") return Response.json(PLUGINS);
     return url === "/read/ui/settings" ? Response.json({}) : Response.json({ error: "not_found" }, { status: 404 });
   }) as typeof fetch;
@@ -123,6 +130,67 @@ test("the stored table is read off its route on the desk", async () => {
   expect(order(host)).toEqual(["QRV", "ZLM"]);
 });
 
+test("a sort of the table over a card is this look's alone: the card's props are never posted over", async () => {
+  const card = { study: "s1", table: "t1" };
+  const host = await mountIn(
+    <QueryClientProvider client={queryClient}>
+      <Card deskId="d" chart={CHART} place="d/7" paneId={7} props={card} active maximized={false} onMaximize={null} linked={false} />
+    </QueryClientProvider>,
+  );
+  await until(() => order(host).length === 2);
+  await answered(queryClient);
+  await press(head(host, "Last").querySelector("button.th-sort")!);
+  expect(head(host, "Last").getAttribute("aria-sort")).toBe("ascending");
+  expect(order(host)).toEqual(["ZLM", "QRV"]);
+  expect(posts).toEqual([]);
+});
+
+/** `t3` as its run left it after `done` of 8 symbols, the kernel's `changed` frame heard. */
+async function readTo(done: number, stored = false) {
+  const names = ["QRV", "ZLM", "ABK", "CDL", "EFM", "GHN", "IJP", "KLQ"];
+  const rows = names.slice(0, done).map((name) => ({ symbol: `equity:${name}`, cells: STORED.rows[0]!.cells }));
+  const gaps = [{ symbol: "equity:ZLM", why: "no filing states it", tried: [], need: null, would: [] }] as unknown as StoredTable["gaps"];
+  running = { status: 200, body: { ...STORED, id: "t3", rows, gaps, reading: stored ? null : { done, of: 8 } } satisfies StoredTable };
+  await act(async () => invalidate("desk/d/tables/t3"));
+}
+const READING_PROPS: TableProps = { source: { table: "t3" }, columns: [], sort: null };
+const headLine = (host: HTMLElement) => host.querySelector('[data-eid="stock.table.head"]')?.textContent;
+
+test("a running table draws its rows as they land under how far it has read, its caveats once every row is in", async () => {
+  await readTo(0);
+  const host = await mount(READING_PROPS);
+  const [line, region] = [host.querySelector('[data-eid="stock.table.head"]')!, host.querySelector("table")!];
+  expect(headLine(host)).toBe("0 of 8 read");
+  expect(host.querySelector("tbody")!.textContent).toBe("");
+  await readTo(1);
+  await until(() => order(host).length === 1 && order(host)[0] === "QRV");
+  expect(headLine(host)).toBe("1 of 8 read");
+  await readTo(3);
+  await until(() => order(host).length === 3);
+  expect(order(host)).toEqual(["QRV", "ZLM", "ABK"]);
+  expect(headLine(host)).toBe("3 of 8 read");
+  expect(host.querySelector(".stk-caveats")).toBeNull();
+  await readTo(8, true);
+  await until(() => order(host).length === 8);
+  expect(headLine(host)).toBe(`8 rows · Computed ${asOfIn("America/New_York")(NOW)}`);
+  expect(host.querySelector(".stk-caveats")).not.toBeNull();
+  // Compared here: a miss would print the document.
+  expect(host.querySelector('[data-eid="stock.table.head"]') === line && host.querySelector("table") === region).toBe(true);
+});
+
+test("a running table that fails says why in the kernel's words, not how far it had read", async () => {
+  await readTo(3);
+  const host = await mount(READING_PROPS);
+  const reason = "no node at desk/d/tables/t3: the disk is full";
+  running = { status: 404, body: { error: "no_node", reason } };
+  await act(async () => invalidate("desk/d/tables/t3"));
+  await until(() => host.querySelector('[data-eid="stock.table.unserved"]') !== null);
+  // The sentence reads who else serves it.
+  await answered(queryClient);
+  expect(host.querySelector('[data-eid="stock.table.unserved"]')!.textContent).toContain("the disk is full");
+  expect(headLine(host)).toBeUndefined();
+});
+
 test("a stored table never computed draws the pending line, not a time from 0", async () => {
   queryClient.setQueryData(["read", "desk/d/tables/t0"], { ...STORED, id: "t0", computed_utc: 0, rows: [] });
   const host = await mountIn(
@@ -139,6 +207,7 @@ test("a head's click posts the whole props with the new sort, drawn before the k
   const host = await mount();
   const button = head(host, "Last").querySelector("button.th-sort")!;
   await press(button);
+  await until(() => order(host)[0] === "ZLM");
   expect(order(host)).toEqual(["ZLM", "QRV"]);
   expect(head(host, "Last").getAttribute("aria-sort")).toBe("ascending");
   await until(() => posts.length === 1);
@@ -170,7 +239,7 @@ test("a cell takes focus and carries who served it, when it was known and how th
   first!.focus();
   expect(document.activeElement).toBe(first!);
   expect(first!.getAttribute("data-tip")).toBe(["From yahoo", `Known at ${asOf(NOW - 60)}`, "bars' last close knowable by computed_utc."].join("\n"));
-  expect(second!.getAttribute("data-tip")?.split("\n")[0]).toBe("Computed by Taji");
+  expect(second!.getAttribute("data-tip")?.split("\n")[0]).toBe("Worked out by Taji");
 });
 
 test("a row's Ask mentions the row under its pane's path with its cells and stamps as text, and sets no symbol", async () => {
@@ -188,7 +257,7 @@ test("a row's Ask mentions the row under its pane's path with its cells and stam
   expect(name).toBe("ZLM · table row");
   expect(JSON.parse(text)).toEqual({
     symbol: "equity:ZLM",
-    cells: [{ column: "Last", value: "9.50", stamps: ["Computed by Taji", `Known at ${asOfIn("America/New_York")(NOW - 120)}`, "bars' last close knowable by computed_utc."] }],
+    cells: [{ column: "Last", value: "9.50", stamps: ["Worked out by Taji", `Known at ${asOfIn("America/New_York")(NOW - 120)}`, "bars' last close knowable by computed_utc."] }],
   });
   expect(posts).toEqual([]);
 });
@@ -267,7 +336,7 @@ test("a table of a live tape asks its stream once, rereads after a push at most 
   const push = () => frame({ type: "rows", id, history: false }, ROW_ARROWS["get/trades"]({ rows: [{ symbol: "NQZ26", price: "101.5", size: "1" }] }));
   expect(gets("taji-orderflow.prints")).toHaveLength(1);
   // The once-a-second throttle runs on the test's clock.
-  jest.useFakeTimers({ now: NOW * 1000 });
+  fakeTimers(NOW * 1000);
   try {
     await push();
     expect(gets("taji-orderflow.prints")).toHaveLength(2);
@@ -301,4 +370,14 @@ test("a table of a product with history asks no stream", async () => {
   await shown({ source: { product: "taji.sessions", words: { symbols: "future:NQZ26" } }, columns: [], sort: null });
   await quiet(() => String(streams().length));
   expect(streams()).toEqual([]);
+});
+
+test("a product's row served with its ticker alone moves the chart to the item asked", async () => {
+  const row = (symbol: string) => ({ symbol, start_dt: NOW, close: "9.55" });
+  const host = await shown({ source: { product: "bars", words: { symbols: "equity:QRV,equity:ZLM", timeframe: "D" } }, columns: [{ column: "close" }], sort: null }, { ...BODY, rows: [row("QRV"), row("ZLM")] });
+  const rows = host.querySelectorAll("tbody tr");
+  expect(rows[0]!.getAttribute("aria-current")).toBe("true");
+  await press(rows[1]!.querySelector("button.row-go")!);
+  await until(() => posts.length === 1);
+  expect(posts[0]).toEqual({ path: `${CHART}/set_symbol`, body: { symbol: "equity:ZLM" } });
 });

@@ -37,7 +37,7 @@ A write is `POST /verb/plugins/<id>/write` with the plugin's files: `taji-plugin
 - **`note`** says what the version changes, 1 KiB at most; it is kept with the version for good.
 - **`from`**, optional, starts a new id from another written plugin's files (`<other>` for its head, `<other>@<n>` for a version), your `files` replacing the ones their paths name; `chain` starts it from Taji's option chain, or, with `base` a fork's head, re-bases that fork ([fork the option chain](#how-do-you-fork-the-option-chain)).
 
-The answer is `PluginWritten`: `name` (`<id>@<N>`), `version`, `seated` (the version now serving, `null` when the plugin is pinned to another or disabled), `hosts` and `added` (the hosts it reaches, and those the version that last ran did not), and `report`, the check's lines. The write runs off the kernel's turn, so the wire stays live while it checks, and a check that outlives its caller still finishes and stores. A second write to the same id while one checks is `409 busy`; writes to different ids run side by side.
+The answer is `PluginWritten`: `name` (`<id>@<N>`), `version`, `seated` (the version now serving, `null` when the plugin is pinned to another or disabled), `hosts` and `added` (the hosts it reaches, and those the version that last ran did not), `expected_changed` (kernel-written sentences for any expected-answer case this write changed or dropped), and `report`, the check's lines. The write runs off the kernel's turn, so the wire stays live while it checks, and a check that outlives its caller still finishes and stores. A second write to the same id while one checks is `409 busy`; writes to different ids run side by side.
 
 Two more verbs work on the same files. `POST /verb/plugins/<id>/edit` takes `{base, edits: [{file, old, new}], note}`: each `old` must occur exactly once in its file, the edits apply in order to the head's files, and the result is written as a write; if any edit misses, nothing changes and the answer is `400 edit {index, found}`. `POST /verb/plugins/<id>/check` takes `{files}` and runs the check a write would, storing nothing.
 
@@ -51,7 +51,7 @@ The manifest decides the kind. A process is a backend or a source, by whether it
 | Declares | `[grants] reads`, no hosts | `[grants.net] hosts`, `[sign_in]` with its own hosts, or both |
 | Its network | none | its own proxy, to the hosts it names |
 | A key | none | a marker the relay swaps for your key toward `[sign_in] hosts` alone |
-| Its check | `packages`, `lint`, `types`, then its rows replayed on fixtures | `packages`, `lint`, `types`, then `manifest` and `hello` alone |
+| Its check | `packages`, `lint`, `types`, its rows replayed on fixtures, then any `expected/` cases | `packages`, `lint`, `types`, `manifest`, `hello`, then any `expected/` cases on recorded bodies |
 | Its `history` rows | stamped when Taji could know them: `stated: false` | dated by the vendor: `stated: true` |
 
 Both serve their own `[[products]]` alone, read as `GET /get/<id>.<name>`; neither serves a core product such as `bars`. That read takes `where` (`score.gt.1,rank.lt.10`) and `sort_by` (`rank.desc`) over the product's own number columns, which Taji applies to the rows served, as on `get/screener`, and never sends to the plugin; a read too long for one page is refused. A backend may draw its product with a `[[ui.layers]]` row on one of Taji's renderers; `taji.marks` draws rects, bands, segments, circles and labels from its columns ([Draw marks](layer.md#draw-marks)). A source whose key is not yet typed waits: its products' readiness reads `<id>@<N>: waiting for you to type its key`, and the link sheet names the hosts the key is sent to, in Taji's own words, above anything the plugin says.
@@ -103,7 +103,7 @@ Every write first runs `packages`: the language's checkers laid, then the versio
 1. **`lint`.** Python: `ruff check --isolated --select E9,F`, syntax errors and pyflakes' findings such as an unused import. TypeScript: Biome's recommended correctness rules and, in `ui/`, `noRestrictedImports`: a pane imports `react`, `@taji/plugin`, `@taji/plugin/chart`, `@taji/plugin/kit`, the packages its `package.json` declares and its own files alone, so an undeclared `lodash`, `react-dom`, `@taji/plugin/window`, `node:*`, a URL or a JSON file is refused at its line.
 2. **`types`.** Python: ty, against Taji's Python, the SDK and the version's environment. TypeScript: `tsc`, strict, with the ES2024 and DOM libraries and `@taji/process` as the only declarations given, so `Bun.*`, `node:*`, `process` and any undeclared package are type errors at their line. A pane's `.tsx` is in the same project, with React's types, the pane's three declarations and its declared packages in place of `@taji/process`, so a member a pane is not given is `TS2305` at its line.
 3. **The fixture steps**, a backend's: `manifest`, `hello`, `rows`, `determinism`, `prefix` and `read`, run as `taji plugin check` runs them ([Build a feature plugin](feature.md)), with `determinism` and `prefix` strict: a skip refuses. Its `get` of `bars` is answered from the kernel's own 1,024 fifteen-minute bars in eight batches of 128, whatever `timeframe` it asks, and of `chains` from the kernel's own option chain; any other product it reads needs a fixture of its own in `fixtures/<product>.jsonl`, or the write is refused naming it.
-   A source runs `manifest` and `hello` alone, with no network and no key (`p.login` is `null`), since without its vendor there is nothing to replay. A pane with no `[process]` runs `manifest` alone.
+   A source runs `manifest` and `hello`, with no network and no key (`p.login` is `null`), then any `expected/<case>/` cases on their recorded `bodies/`. A backend runs any `expected/<case>/` cases after `read`, on each case's own `fixtures/` (the kernel's own bars do not replace them). A pane with no `[process]` runs `manifest` alone and refuses any `expected/` directory.
 
 A pane beside a Python backend is checked in both languages: ruff and ty over its `.py` files, Biome and `tsc` over its `.ts` and `.tsx`, their findings in one `lint` and one `types` line.
 
@@ -112,6 +112,20 @@ With `[[ui.panes]]`, a fourth step, **`pane`**, runs beside `lint` and `types`: 
 Every checker is a native binary run in the sandbox with no network, reading only the files it checks, the runtime and the environments. A finding answers `422 check`, `reason` `<step>: <file>:<line>:<column> <rule>: <message>` and `report` holding every diagnostic. Written code cannot make its own `lint` and `types` lines read `ok`: the checkers are told to ignore `# noqa` and `# type: ignore`, and a mark a checker would honour anyway (`# ty: ignore`, `no_type_check`, `@ts-ignore`, `@ts-expect-error`, `@ts-nocheck`, `biome-ignore`) is itself a finding at its place.
 
 A checker that cannot run answers `500 checker` naming why, as does a lay on a host whose sandbox refuses a process with a proxy, with the sandbox's sentence. Neither answer stores anything.
+
+## How is a version held to an answer you know?
+
+The steps above say a plugin is well behaved, not that it computes what you meant. So a version may carry expected answers: `expected/<case>/answer.json` names a product, an item, a span and the rows somebody knows: a figure as text (`"1.50"`), so its last digit is kept, or a whole number, and an instant as an integer. Beside it, a source keeps what its vendor answered (`bodies/`, handed to the handler as `ask["bodies"]`, since the check has no network), and a backend keeps its own `fixtures/` ([the form](../../agent/skills/taji/references/written.md#expected-answers)). A case shows that a source reads and computes its vendor's answer rightly, not that its fetch works.
+
+Every new version runs its cases before it is stored, and one that answers otherwise is `422 check` and stores nothing, its `reason` naming the case, the instant, both figures and who gave the answer:
+
+```text
+expected: two-prints: `short_interest` at 2026-01-30 expected 1500, got 3000 (the trader said so: 1,500 short on 30 January)
+```
+
+An edit and a fork carry the cases; a write is the whole version, so one that leaves them out drops them. Your agent can also change an answer together with the code, and that version passes, so Taji tells you, in its own words and never the agent's: a notice names each case the write changed or dropped and stays until you close it, and the version menu keeps the same lines under that version's note. Your own answers come first, and an answer respelt so that it is held looser (11 as 11.0) says so: `held to 0.05, was exact`. Where the head's cases do not load, as when a later Taji wrote them, a write is 500 `io` naming that version and stores nothing.
+
+An answer is worth who gave it (`by`). One you gave (`the trader said so`) shows the plugin does what you meant. One your agent worked out (`worked by hand`) shares its reading of your words, and one taken from the version before (`only what the last version answered`) shows only that nothing moved. Taji cannot know what you said; it shows you the claim.
 
 ## What does a write look like at work?
 
@@ -237,6 +251,7 @@ The write answered `place@1`, seated. Its report holds one line a step: `package
   "seated": 1,
   "hosts": [],
   "added": [],
+  "expected_changed": [],
   "report": {
     "lines": [
       {
@@ -355,6 +370,7 @@ An edit with `base: 1` changed `SPAN` to one day, `{"file": "main.py", "old": "S
   "seated": 2,
   "hosts": [],
   "added": [],
+  "expected_changed": [],
   "report": {
     "lines": [
       {
@@ -422,7 +438,8 @@ An edit with `base: 1` changed `SPAN` to one day, `{"file": "main.py", "old": "S
       "note": "Where each minute closed in its range",
       "at_utc": 1796398200,
       "hosts": [],
-      "from": null
+      "from": null,
+      "expected_changed": []
     },
     {
       "version": 2,
@@ -430,7 +447,8 @@ An edit with `base: 1` changed `SPAN` to one day, `{"file": "main.py", "old": "S
       "note": "Read a day back, not a week",
       "at_utc": 1796398200,
       "hosts": [],
-      "from": null
+      "from": null,
+      "expected_changed": []
     }
   ]
 }
@@ -577,6 +595,7 @@ Its write resolved a `bun.lock` for `@uwdata/flechette` and passed the same step
   "seated": 1,
   "hosts": [],
   "added": [],
+  "expected_changed": [],
   "report": {
     "lines": [
       {
@@ -767,6 +786,7 @@ The write's answer: `hosts` names the vendor, and the report holds `packages`, `
     "127.0.0.1:47391"
   ],
   "added": [],
+  "expected_changed": [],
   "report": {
     "lines": [
       {
@@ -835,6 +855,16 @@ Then `GET /get/shorts.interest?symbols=equity:AAPL` over the ten weeks before th
 
 A vendor that needs a key streams to a source over its HTTP stream (SSE or chunked), read through the relay on a `GET` as it arrives, or is polled. A keyed websocket is refused, since a key that rides one can place an order with a broker Taji does not know ([K4](../architecture/constraints.md#k4-a-process-plugin-holds-a-marker-never-a-key)).
 
+## How does your agent draft a pane?
+
+A draft puts a pane in front of you before anything is stored. Your agent sends the pane's TSX to `POST /verb/plugins/<id>/provisional` with the desk to show it on; the kernel writes the manifest itself, bundles the code and floats the pane over the desk. No checker runs, so a pane with no new npm package shows in well under a second.
+
+- **Revising** sends the TSX again under the same id. The open pane takes the new code in place and keeps the state it declared ([how a pane keeps its state](#how-does-a-pane-keep-its-state-across-versions)).
+- **Keep** runs the full check, stores the pane as version 1 and docks it in your layout. If the check refuses it, or your layout has no room for the pane, nothing is stored and the draft goes on floating. Nothing but Keep docks a draft.
+- **Dismiss** removes it and leaves nothing behind. So does a day without a look, a ninth answer opening while the draft is the one you looked at longest ago, deleting its desk, or restarting Taji.
+
+A draft runs in the same sandboxed frame as a stored pane and is marked as written by your agent. With `trades: true` in the call it may stage orders in the ticket, as [a pane that trades](pane.md#trade-from-a-pane) does.
+
 ## How does your agent write a pane?
 
 It declares the pane in `[[ui.panes]]` and writes it as TSX, `<dir>/ui/plugin.tsx`, whose default export is `definePlugin(...)` from `@taji/plugin`. The kernel bundles it at the write and serves the module to the same sandboxed frame an installed pane runs in ([P5](../architecture/constraints.md#p5-a-pane-runs-in-a-frame-with-no-token)), so a pane needs no bundler of its own and no install step. Here the agent writes `moves`, a pane of SPY's and QQQ's day with no process of its own:
@@ -885,7 +915,8 @@ import type { DayQuote } from "@taji/plugin";
 
 export function Row(p: { item: string; quote: DayQuote | undefined }) {
   const q = p.quote;
-  const tone = q?.change?.startsWith("-") ? "var(--down)" : "var(--up)";
+  const move = Number((q?.change ?? "").replace("\u2212", "-"));
+  const tone = move < 0 ? "var(--down)" : move > 0 ? "var(--up)" : "inherit";
   return (
     <tr>
       <th>{p.item.replace("equity:", "")}</th>
@@ -904,7 +935,7 @@ Added right of the desk's chart, it draws in Taji's window:
 1. **`import { Row } from "./row"`** names its own file with no extension. Its sources sit flat in `ui/`, and `<dir>/ui/row.tsx` is served as the module `row.js`.
 2. **`useQuotes(ITEMS)`** streams each item's day over the window's market socket, in the order asked, each `undefined` until its first row. The picture was taken at the pane's first paint, before either item's first row landed, so both rows still read `…`.
 3. **`definePlugin`** names the plugin and its pane, whose `kind` is the manifest's. A written pane has no `Icon`: the window draws its glyph.
-4. **`Row`** lays out the figures the kernel computed, as text. A pane formats; it never computes a figure with trading meaning ([C1](../architecture/constraints.md#c1-the-kernel-computes-every-figure-with-trading-meaning)).
+4. **`Row`** lays out the figures the kernel computed, as text. A pane formats; it never computes a figure with trading meaning ([C1](../architecture/constraints.md#c1-the-kernel-computes-every-figure-with-trading-meaning)): a sum of served figures is [the word `calc`](../reference/wire.md#sums) on its read.
 
 The write answered `moves@1`, seated. `packages` found none declared, its `pane` line ran beside `lint` and `types`, and with no process `manifest` was the only fixture step:
 
@@ -915,6 +946,7 @@ The write answered `moves@1`, seated. `packages` found none declared, its `pane`
   "seated": 1,
   "hosts": [],
   "added": [],
+  "expected_changed": [],
   "report": {
     "lines": [
       {
@@ -1014,7 +1046,7 @@ export default definePlugin({ id: "moves", panes: [{ kind: "moves.board", label:
 }
 ```
 
-It answered `ok: false`: `pane`, Biome's `noRestrictedImports` and `tsc`'s `TS2307` each refuse the `lodash` import at line 2, column 24. A write of them would have answered `422 check` with this report and stored nothing.
+It answered `ok: false`: `pane`, `lint` and `types` each refuse the `lodash` import at line 2, column 24: the transform takes only the packages the pane declares, Biome's `noRestrictedImports` and `tsc`'s `TS2307` the same import. A write of them would have answered `422 check` with this report and stored nothing.
 
 Its health reads `live` and holds one row, `window`, where the faults Taji's window catches in the pane land, and no `main`, since it runs no process:
 
@@ -1040,9 +1072,9 @@ Its health reads `live` and holds one row, `window`, where the faults Taji's win
 
 What it may use from Taji's three entries is three declaration files the kernel holds, `packages/plugin/pane/plugin.d.ts`, `chart.d.ts` and `kit.d.ts`:
 
-- **From `@taji/plugin`:** `definePlugin`, `useProduct`, `useRows`, `useBars`, `useQuotes`, `useNode`, `read` and `Refused`; `useStage`; `keep`, `keepPane`, `setting`, `paneSetting`, `usePaneShown` and `usePaneState` ([across versions](#how-does-a-pane-keep-its-state-across-versions)); `pickSymbol`, `setChartSymbol` (the pane's linked chart), `say`, `ask` ([Ask the agent from a pane](pane.md#ask-the-agent-from-a-pane)) and `Unserved`; `usePickedAccount`, `draft`, `trackTerms` and `STAGE_LOADING`, which stage orders ([below](#what-can-a-written-pane-do-with-orders)); a chain's `useChain`, `useChainEach`, `useTicksEach` (`"chains"`), `rereadChain` and `useDisplayTz`; and the kit's `IconAct`, `Act`, `Logo`, `Updown`, `ChevronDown`, `RefreshCw`, `useScrollRegion`, `refusalLine`, `textOf`, `classOf`, `itemOf`, `asOfIn`, `clockIn`, `decimalNumber`, `compactNumber`, `providerName` and `INDICATIVE`.
+- **From `@taji/plugin`:** `definePlugin`, `useProduct`, `useRows`, `useBars`, `useQuotes`, `useNode`, `read` and `Refused`; `useStage`; `keep`, `keepPane`, `setting`, `paneSetting`, `usePaneShown` and `usePaneState` ([across versions](#how-does-a-pane-keep-its-state-across-versions)); `pickSymbol`, `setChartSymbol` (the pane's linked chart), `say`, `ask` ([Ask the agent from a pane](pane.md#ask-the-agent-from-a-pane)) and `Unserved`; `usePickedAccount`, `draft`, `trackTerms` and `STAGE_LOADING`, which stage orders ([below](#what-can-a-written-pane-do-with-orders)); `useQuote`; a chain's `useChain`, `useChainEach`, `useTicksEach` (`"chains"`), `rereadChain`, `usePin` and `usePinnedNode` (the option pane's own provider pin, which a pane of yours has none of) and `useDisplayTz`; and the kit's `IconAct`, `Act`, `Logo`, `Updown`, `ChevronDown`, `RefreshCw`, `useScrollRegion`, `refusalLine`, `textOf`, `classOf`, `itemOf`, `asOfIn`, `clockIn`, `decimalNumber`, `compactNumber`, `providerName`, `INDICATIVE`, `DelayedChip`, `SourceMark` and `TAJI`.
 - **From `@taji/plugin/chart`:** `Chart`, `treemap` and `stepped` ([Draw with `Chart`](window.md#draw-with-chart)).
-- **From `@taji/plugin/kit`:** Taji's own parts, the window's one copy of each, so a pane looks as Taji's panes do: `Table`, `Dropdown`, `Float`, `Said`, `Switch`, `Segmented`, `TabBar` and their helpers; Base UI's `Dialog`, `Tabs`, `Menu` and `Popover`; twenty lucide icons; and the option pane's types and helpers (`occOption`, `spell`, `runs`, `surfacePath`, `DraftNode`). A part's declared props are the subset Taji's option pane passes, held to the real component by `packages/plugin/pane/held.ts`. It carries Base UI itself because a `Dropdown` inside a `Dialog` shares one dismiss and focus context only if both come from one copy.
+- **From `@taji/plugin/kit`:** Taji's own parts, the window's one copy of each, so a pane looks as Taji's panes do: `Table`, `Dropdown`, `Float`, `Said`, `Switch`, `Segmented`, `TabBar` and their helpers; the layout and trading parts a `taji.view` is drawn with ([`view-kit.md`](../../agent/skills/taji/references/view-kit.md)); Base UI's `Dialog`, `Tabs`, `Menu` and `Popover`; twenty lucide icons; and the option pane's types and helpers (`occOption`, `spell`, `runs`, `surfacePath`, `DraftNode`). A part's declared props are the subset Taji's option pane passes, held to the real component by `packages/plugin/pane/held.ts`. It carries Base UI itself because a `Dropdown` inside a `Dialog` shares one dismiss and focus context only if both come from one copy.
 
 Everything else is left out on purpose, so `tsc` refuses it at the write where the floor would refuse it in the window: `verb`, `verbOnLeave`, `act`, `run`, `items`, `setSymbol`, and every book, position and trading export but the four above.
 
@@ -1071,7 +1103,7 @@ Ask your agent, or press **Fork with your agent** on the Option chain's head, wh
 { "base": null, "from": "chain", "note": "My option chain", "files": [] }
 ```
 
-The kernel starts the plugin from the option pane as Taji embeds it: `taji-plugin.toml` from `plugins/options/ui/fork.toml` and the entry `<dir>/ui/plugin.tsx` (the fork's own container) from `fork.tsx`, with the mode files the window's own option pane runs: the chain's `chain.tsx`, `model.ts`, `strip.tsx`, the strategy builder's `Builder*.tsx`, `door.ts`, `draft.ts` and `legs.ts`, the finder's `Filters.tsx`, `Finder*.tsx` and `parts.tsx`, the volatility and volume panes' `Volatility.tsx`, `Volume.tsx` and `surface.ts`, and their sheets, each under the fork's `ui/`, the token `__ID__` in each filled with the new id. Those files import only what a written pane may, which is why the window and the fork run the same code. The fork is 25 files of about 215 KiB, with no `package.json`, and the write is checked as any other, so it needs nothing from the network (a source build lays the TypeScript checkers once). Its version records `from: "chain@<12 hex>"`, the first 12 hex of the SHA-256 of those files: a Taji release that leaves them alone changes nothing for a fork. `chain@<12 hex>` names that version, and only the current one is served (`404 version` names it).
+The kernel starts the plugin from the option pane as Taji embeds it: `taji-plugin.toml` from `plugins/options/ui/fork.toml` and the entry `<dir>/ui/plugin.tsx` (the fork's own container) from `fork.tsx`, with the mode files the window's own option pane runs: the chain's `chain.tsx`, `model.ts`, `strip.tsx`, the strategy builder's `Builder*.tsx`, `door.ts`, `draft.ts` and `legs.ts`, the finder's `Filters.tsx`, `Finder*.tsx` and `parts.tsx`, the volatility and volume panes' `Volatility.tsx`, `Volume.tsx` and `surface.ts`, and their sheets, each under the fork's `ui/`, the token `__ID__` in each filled with the new id. Those files import only what a written pane may, which is why the window and the fork run the same code. The fork is 26 files, with no `package.json`, and the write is checked as any other, so it needs nothing from the network (a source build lays the TypeScript checkers once). Its version records `from: "chain@<12 hex>"`, the first 12 hex of the SHA-256 of those files: a Taji release that leaves them alone changes nothing for a fork. `chain@<12 hex>` names that version, and only the current one is served (`404 version` names it).
 
 The fork has every mode, Chain, Strategy builder, Strategy finder, Volatility and Volume, and its manifest sets `[ui] trades = true` and reads `chains` and `statistics`; the other modes read the hub's option routes, which the floor admits. In Chain, a click on a bid or an ask stages a one-leg draft in your ticket and says `Staged in your ticket`, or `No paper account trades options` (`live` for a live stage) where the book has none; the Builder and Finder stage spreads there too. The fork never calls `place`: sending is yours, in the ticket. Your agent then edits it as any written pane.
 
@@ -1094,7 +1126,7 @@ The agent's loop is then: write, read the pane's text and its health, write agai
 
 ## What happens when a pane throws?
 
-The frame catches a throw while it draws, an uncaught error or rejection, and a module that fails to load, and tells the window once per message. Before the pane has greeted the window its region reads `<id> did not start; its fault is in health`, never the pane's own words. The window posts the fault to `POST /verb/ui/pane_fault`, and the kernel keeps it in the plugin's health, in its `window` row: kind `throw`, `message` cut to 200 characters, and `where`, `line` and `column` its place in `ui/<name>.tsx`, mapped back through the version's source map. A fault does not change the plugin's `state`.
+The frame catches a throw while it draws, an uncaught error or rejection, and a module that fails to load, and tells the window once per message. A frame that says no hello in 10 s, or is refused at it, is replaced by one sentence saying why. When its module fails to load or it throws while drawing, Taji replaces it with the host fault view (Reload, Fix, Show as table over its own product, and Revert where an older version runs), naming `<id>` in Taji's own sentence and setting the frame's message apart as `<id> said, not Taji:`; three faults in 10 s hold the pane until Reload. The window posts the fault to `POST /verb/ui/pane_fault`, and the kernel keeps it in the plugin's health, in its `window` row: kind `throw`, `message` cut to 200 characters, and `where`, `line` and `column` its place in `ui/<name>.tsx`, mapped back through the version's source map. A fault does not change the plugin's `state`.
 
 A seat of the next version draws the open pane again from that version's modules, its `keep` settings and [declared state](#how-does-a-pane-keep-its-state-across-versions) kept.
 
@@ -1110,13 +1142,13 @@ const rows = useScrollRegion("Contracts");
 - **`usePaneState(key, initial)`** is `useState` whose value the next version starts from. Its first value is the one this frame already holds for `key`, else the one the last version handed over, else `initial`, so it also survives a remount inside the frame.
 - **A value is JSON.** One `JSON.stringify` cannot hold is left out, with one console warning for its key. All of a pane's state together is at most 65,536 characters; past that the next version starts without it.
 - **A key names one value per pane.** Two components using one key: the last write wins. Two panes of one kind each keep their own.
-- **Only what a version uses is carried.** A key no component used during a whole version is not handed past it: renaming a key forgets the old one.
+- **Handed keys survive lazy mounts.** A handed key not yet read on first paint (such as behind an inactive tab) stays carried until the pane drops its state (`Reload` or a throw retry), so switching tabs restores it.
 - **`useScrollRegion(label)`** with a `label` keeps its region's offset under that label, applied once in the next version as its rows arrive, until it holds, you scroll the region, or 2 s pass.
 - **Outside a frame**, in Taji's own panes and in tests, `usePaneState` is `useState` and `useScrollRegion` is the kit's.
 
 One key names one shape: when a value's shape changes, change its key. A body that throws in a frame handed state is drawn once more without it, and its fault still reaches health; a wrong shape that does not throw is a bug the rename fixes.
 
-Not carried: plain `useState`, focus, a selection, an open overlay, and reads, which are asked again. Nothing is kept across a window reload, a pane's close or a tab hiding the pane, and after Taji stops a hung pane its Restart starts clean, since the state may be what hung it. For what must outlive the window or be shared between panes, use `keep` or `keepPane`: settings the kernel holds.
+Not carried: plain `useState`, focus, a selection, an open overlay, and reads, which are asked again. A pane out of sight behind a tab keeps its frame, and so everything, until four others are hidden after it. Nothing is kept across a window reload or a pane's close, and after Taji stops a hung pane its Restart starts clean, since the state may be what hung it. For what must outlive the window or be shared between panes, use `keep` or `keepPane`: settings the kernel holds. A framed pane may keep only keys named `plugin.<id>.<name>`, with its own id, and reads back only those: `keep("sort", v)` is refused `403 scope`, its reason names the prefix, the pane's value is put back and the console says so. `keepPane(key, place, v)` keeps `<key>.<desk>.<pane>` for that pane and `<key>` for the kind's last pick, so two panes of one plugin keep their own value and a pane never kept reads the kind's.
 
 ## How do versions work?
 
@@ -1128,6 +1160,8 @@ Each write that passes is the next version, `<state dir>/plugins/<id>/<N>/`, cou
 - **`GET /read/plugins`** lists the plugin with `source: written` and `written: {head, seated, follow, hosts, added, upstream}`, `upstream` the Taji pane a fork was taken from, and the catalog lists its products as `yours`.
 
 A launch seats each enabled written plugin's seated version. A version that no longer loads, as after an update that changes the plugin contract, is held, and its health reads `fault`, kind `stale`.
+
+Unused for 15 minutes, a plugin's process stops, and its next call starts it again. Unused for 7 days, its `run/` folder goes too, its logs with it. One that starts at boot, has a key, publishes a node or a live read, or is named by a Desk or another plugin is in use.
 
 ## How do you know it is working?
 
@@ -1144,9 +1178,9 @@ A launch seats each enabled written plugin's seated version. A version that no l
 
 ## What does it look like to you?
 
-- **Whose rows.** A pane over a written product names `<id>@<N>` and the hosts it reaches; a table column over one and an alert's note name them with that column's badge. When your agent reads the product and then stages an order, the approval lists `<id>@<N>` with those hosts, as it lists a figure computed on your desk ([A3](../architecture/constraints.md#a3-an-order-your-agent-stages-after-reading-a-figure-written-on-your-desk-or-machine-names-it)).
-- **The hosts.** The plugin's card on the Plugins sheet lists the hosts its seated version reaches. The head of a pane over its product and the approval carry the kernel's sentence: `Reaches api.example.com.`, and after a version that added one, `Reaches api.example.com, data.example.com. New in mysource@2: data.example.com.` until the next seat. The sheet where you type its key reads `Your key is sent only to api.example.com.` A new host needs no approval: it is named, and you can stop the plugin.
-- **Its pane.** The pane's head carries a small mark whose tip reads `<id>, written by your agent`, and, with `[ui] trades`, an order glyph whose tip says the pane reads every account, stages orders in your ticket and asks to send them; a fork's reads `<id>, written by your agent, forked from Option chain`, and once Taji's chain has changed adds `Taji's has changed since.`, beside an act that drafts `What changed in Taji's option chain since I forked <id>, and should my fork take it?` in your composer. A written pane can draw anything, a form that looks like Taji's included: Taji asks for a key only while its window's title reads "Taji is asking", never in a pane, and an order a pane sends is a card in Taji's own approvals or a draft in Taji's own ticket, naming the pane, never a face the pane draws. A note the pane sends with `say` is headed by its id. A written pane draws in Taji's window alone: on your phone ([Remote Control](../../plugins/tailscale/README.md)) its frame, mark and icon are the 404 of a plugin that does not exist, and the phone draws the stock table over the plugin's first own product in its place, or with none `<id>'s pane draws only in Taji's window`.
+- **Whose rows.** A pane over a written product names `<id>@<N>` and the hosts it reaches; a table column over one and an alert's note name them with that column's badge. When your agent reads the product and then asks for an order, the approval lists `<id>@<N>` with those hosts, as it lists a figure computed on your desk ([A3](../architecture/constraints.md#a3-an-order-your-agent-asks-for-after-reading-a-figure-written-on-your-desk-or-machine-names-it)).
+- **The hosts.** The plugin's page and its row under Yours in the Plugins sheet name the hosts its seated version reaches. The head of a pane over its product and the approval carry the kernel's sentence: `Reaches api.example.com.`, and after a version that added one, `Reaches api.example.com, data.example.com. New in mysource@2: data.example.com.` until the next seat. The sheet where you type its key reads `Your key is sent only to api.example.com.` A new host needs no approval: it is named, and you can stop the plugin.
+- **Its pane.** The pane's head carries a small mark whose tip reads `<id>, written by your agent. Taji does not check the figures it draws.`, and, with `[ui] trades`, an order glyph whose tip says the pane reads every account, stages orders in your ticket and asks to send them; a fork's reads `<id>, written by your agent, forked from Option chain. Taji does not check the figures it draws.`, and once Taji's chain has changed adds `Taji's has changed since.`, beside an act that drafts `What changed in Taji's option chain since I forked <id>, and should my fork take it?` in your composer. A written pane can draw anything, a form that looks like Taji's included: Taji asks for a key only while its window's title reads "Taji is asking", never in a pane, and an order a pane sends is a card in Taji's own approvals or a draft in Taji's own ticket, naming the pane, never a face the pane draws. A note the pane sends with `say` is headed by its id. A written pane draws in Taji's window alone: on your phone ([Remote Control](../../plugins/tailscale/README.md)) its frame, mark and icon are the 404 of a plugin that does not exist, and the phone draws the stock table over the plugin's first own product in its place, or with none `<id>'s pane draws only in Taji's window`.
 - **Untested.** A figure reads `untested` until a study over its product replaces that with the study's verdict.
 - **The switch.** `POST /verb/plugins/disable` stops the plugin, and only your window's or `local` token may call it, so your agent cannot start again what you stopped. A write to a disabled plugin stores its version and starts nothing.
 

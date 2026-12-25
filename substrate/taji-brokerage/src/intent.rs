@@ -3348,6 +3348,18 @@ impl Exec {
         )
     }
 
+    /// Waits at a price against its side, or trails one.
+    #[must_use]
+    pub const fn is_stop(&self) -> bool {
+        matches!(
+            self,
+            Exec::Stop(_)
+                | Exec::StopLimit { .. }
+                | Exec::TrailingStop(_)
+                | Exec::TrailingStopLimit { .. }
+        )
+    }
+
     /// An opening or closing auction.
     #[must_use]
     pub const fn is_auction(&self) -> bool {

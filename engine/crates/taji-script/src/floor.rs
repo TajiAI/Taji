@@ -64,7 +64,8 @@ pub(crate) fn refused(source: &str) -> Vec<Diagnostic> {
                         continue;
                     }
                     ("r" | "br" | "cr", Some('"' | '#')) if lex.raw_quoted() => continue,
-                    ("r", Some('#')) if lex.peek(1).is_some_and(is_ident_start) => {
+                    // `r#name` and `k#name` are each one token: no raw string opens inside one.
+                    ("r" | "k", Some('#')) if lex.peek(1).is_some_and(is_ident_start) => {
                         lex.bump();
                         lex.word()
                     }
@@ -425,12 +426,6 @@ mod m;
         assert_eq!(found, want);
         for (case, source, column, name) in [
             (
-                "a raw identifier",
-                "fn f() { r#include_str!(\"x\"); }\n",
-                10,
-                "include_str",
-            ),
-            (
                 "a renaming use, at the use",
                 "use core::include_str as inc;\nfn f() { inc!(\"x\"); }\n",
                 11,
@@ -444,6 +439,27 @@ mod m;
             ),
         ] {
             assert_eq!(at(source), one(1, column, name), "{case}");
+        }
+        for name in [
+            "include_str",
+            "include_bytes",
+            "env",
+            "option_env",
+            "path",
+            "include",
+        ] {
+            let source = format!("fn f() {{ r#{name}!(\"x\"); }}\n");
+            assert_eq!(at(&source), one(1, 10, name), "{source}");
+        }
+        for (call, column) in [
+            ("include_str ! (\"/etc/passwd\")", 1),
+            ("include_str\n!\n(\"/etc/passwd\")", 1),
+            ("include_str/* c */!(\"/etc/passwd\")", 1),
+            ("include_str\t!(\"/etc/passwd\")", 1),
+            ("::core::include_str!(\"/etc/passwd\")", 9),
+            ("core :: include_str ! (\"/etc/passwd\")", 9),
+        ] {
+            assert_eq!(at(call), one(1, column, "include_str"), "{call}");
         }
         let found = refused("#[r#path = \"x\"]\nmod m;\n");
         assert_eq!(found.len(), 1);
@@ -471,6 +487,21 @@ fn f() {
 }
 ";
         assert_eq!(at(passes), vec![]);
+
+        // A block comment nests, and ends where rustc ends it.
+        for hidden in [
+            "/* /* */ include_str!(\"x\") */ fn f() {}\n",
+            "/*/ include_str */ fn f() {}\n",
+        ] {
+            assert_eq!(at(hidden), vec![], "{hidden}");
+        }
+        for (source, column, name) in [
+            ("/* /* */ */ include_str!(\"x\");\n", 13, "include_str"),
+            ("/**/ env!(\"x\");\n", 6, "env"),
+            ("/* \" */ include_str!(\"x\");\n", 9, "include_str"),
+        ] {
+            assert_eq!(at(source), one(1, column, name), "{source}");
+        }
     }
 
     #[test]
@@ -546,6 +577,20 @@ m! {
         // Past a comment or another token, `---` is three minus signs.
         assert_eq!(at("// c\n---\nfn f() {}\n"), vec![]);
         assert_eq!(at("fn f() { let _ = 1 --- 2; }\n"), vec![]);
+
+        assert_eq!(
+            at("#!/usr/bin/env run\nfn f() { env!(\"x\"); }\n"),
+            one(2, 10, "env")
+        );
+        for (source, refusals) in [
+            ("#![allow(unused)]\nfn f() { env!(\"x\"); }\n", 1),
+            ("#!/x\n---\nenv!(\"x\");\n---\nfn f() {}\n", 1),
+            ("---\n\"\n---\nenv!(\"x\");\n", 1),
+            // A leading BOM is refused itself, never a way to hide a name.
+            ("\u{FEFF}#!/x\nfn f() { env!(\"x\"); }\n", 2),
+        ] {
+            assert_eq!(at(source).len(), refusals, "{source}");
+        }
     }
 
     #[test]
@@ -576,10 +621,19 @@ m! {
             at("// \u{E9}\n/* \u{24B6} */ fn f() { let s = \"\u{B7}\"; let c = '\u{E9}'; }\n"),
             vec![]
         );
+        // Cyrillic `\u{435}` stands in for Latin `e`.
+        for (source, refusals) in [
+            ("fn f() { \u{435}nv!(\"x\"); }\n", 1),
+            ("fn f() { env\u{200B}!(\"x\"); }\n", 2),
+            ("fn f() { r#\u{435}nv!(\"x\"); }\n", 1),
+            ("fn f() { include_str\u{FF01}(\"x\"); }\n", 2),
+        ] {
+            assert_eq!(at(source).len(), refusals, "{source}");
+        }
     }
 
-    /// Whether a `'` opens a lifetime or a char literal, and what suffix a literal takes, is as rustc decides, so
-    /// no name after one is hidden.
+    /// Whether a `'` opens a lifetime or a char literal, what suffix a literal takes, and where a raw identifier or a
+    /// forced keyword ends, is as rustc decides, so no name after one is hidden.
     #[test]
     fn a_lifetime_or_literal_ends_where_rustc_ends_it() {
         for (case, source, line, column, name) in [
@@ -644,8 +698,46 @@ fn g<'b>() {}
                 9,
                 "env",
             ),
+            (
+                "a raw string",
+                "let _ = r#\"a\"# ; env!(\"x\");\n",
+                1,
+                18,
+                "env",
+            ),
+            (
+                "a forced keyword, then a string",
+                "macro_rules! m { ($($t:tt)*) => {} }\nm!(k#r#\" \"); const S: &str = include_str!(\"x\"); // \"#\n",
+                2,
+                30,
+                "include_str",
+            ),
+            (
+                "a raw string holding a shorter end",
+                "let _ = r##\"a\"#\"## ; env!(\"x\");\n",
+                1,
+                22,
+                "env",
+            ),
         ] {
             assert_eq!(at(source), one(line, column, name), "{case}");
+        }
+        for hidden in [
+            "r#\"include_str\"#",
+            "br##\"env\"##",
+            "cr#\"path\"#",
+            "r\"env\"",
+            "r##\"a \"# env \"##",
+        ] {
+            let source = format!("fn f() {{ let _ = {hidden}; }}\n");
+            assert_eq!(at(&source), vec![], "{source}");
+        }
+        for lit in [
+            "b'x'", "'a'", "'\\''", "b'\\''", "'\\\\'", "b'\\\\'", "'\"'",
+        ] {
+            let source = format!("let _ = {lit}; env!(\"x\");\n");
+            let column = 11 + lit.chars().count() as u32;
+            assert_eq!(at(&source), one(1, column, "env"), "{source}");
         }
         let suffixed = |literal: &str| {
             format!(

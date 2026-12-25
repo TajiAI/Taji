@@ -164,17 +164,17 @@ if [[ $OS == digest || $OS == check ]]; then
     $OS "$2"
     exit
 fi
-BUN_VERSION="1.4.5"
+BUN_VERSION="1.5.0"
 case "$OS:$(uname -s):$(uname -m)" in
     mac:Darwin:arm64)
         BUN_PKG=bun-darwin-aarch64 EXE=""
-        BUN_SHA512="sha512-4MIFXHmctH2EhAxLXm2/qxNtv17dFtLJylvaOCsrgq6KSqHTs6eW5YSrJjRbJxYUJaR901fsN8JfZOa+CsWpWQ==" ;;
+        BUN_SHA512="sha512-4TxAYZCfVYcbjWLSCJQHnSHy6MO+XcVeyntguKYiUZfuYsQAVb3M0urLb4e6GkUosL6r3hfbZUwvjKTiG3uNNQ==" ;;
     linux:Linux:x86_64 | linux:Darwin:arm64)
         BUN_PKG=bun-linux-x64 EXE=""
-        BUN_SHA512="sha512-IWX9BELoGHAUtMonkeSaNaZwXzRk+oDw6Mk+HBFXd3KHYIBNBsIGRupMZPcgNoDbJpLu6gAJjIoIVPZtt1aJ1g==" ;;
+        BUN_SHA512="sha512-D42dKQKqEJGGJ7ECSHkF8BV2M/nTP6ZJPr1p1ph3LHo79R4WPicLRDewd9O7yLRnExExNmr033YebWE8INHAPg==" ;;
     windows:*)
         BUN_PKG=bun-windows-x64 EXE=.exe
-        BUN_SHA512="sha512-FNvply651vcE/GHgNWz6mZvhmkwBuu8Hw54oNzA+CQog+HW+542rXQmZqNHRkFxazD9L3xi+iTtvO3engAgJfw==" ;;
+        BUN_SHA512="sha512-9iCXtcNoh0fpbjttB6ee1m2nAJ2RNQSWbL4gW9DYW5NQfn61Twx/y3E3Ht5vlyD5eN3DKd5DaNJjkhy/IZ3+Fg==" ;;
     mac:* | linux:*) echo "stage.sh $OS builds on that OS's own host (Apple Silicon, Linux x64); this is $(uname -s) $(uname -m)" >&2; exit 1 ;;
     *) usage ;;
 esac
@@ -206,6 +206,10 @@ if [[ $OS == linux ]]; then
         for tool in zig cargo-zigbuild; do
             command -v "$tool" > /dev/null || { echo "$tool is not on PATH (brew install zig cargo-zigbuild)" >&2; exit 1; }
         done
+        # An older zig's clang builds without evex512, which OpenSSL 4.1's AVX-512 code needs.
+        ZIG=$(zig version)
+        [[ $(printf '0.17\n%s\n' "$ZIG" | sort -V | head -1) == 0.17 ]] ||
+            { echo "zig on PATH is $ZIG; OpenSSL 4.1 needs 0.17 or later (brew upgrade zig)" >&2; exit 1; }
     fi
 fi
 mkdir -p "$2"
@@ -329,7 +333,7 @@ lay_bun() {
     cp "$META/$BUN_PKG/package/bin/bun$EXE" "$DIR/bin/bun$EXE"
     chmod 0755 "$DIR/bin/bun$EXE"
     # The TypeScript checkers: the lock's packages with no `os`, and those for this OS but musl's, each checked against the
-    # lock's sha512 and laid flat, as Bun's isolated layout is links, which Forge's copy makes absolute.
+    # lock's sha512 and laid flat, as Bun's isolated layout is links, which packager's copy makes absolute.
     case $OS in
         mac) NODE=darwin/arm64 ;;
         linux) NODE=linux/x64 ;;
@@ -392,9 +396,9 @@ list_crates() {
         tar -xzf "$META/checkers/$name.tar.gz" -C "$src" --strip-components "$strip"
         cargo about generate --format json -c "$META/checkers-about.toml" -m "$src/$manifest" --locked --fail -o "$META/checkers/$name.json" < /dev/null
     done << 'SOURCES'
-ruff 0.17.6 1 crates/ruff/Cargo.toml 0378ef60356caaad7b84653691a5d57a1d8b57fd59d173cfc27b0fd4a91a13f3 https://github.com/astral-sh/ruff/releases/download/0.17.6/source.tar.gz
-ty 1.3.0 0 ruff/crates/ty/Cargo.toml bae60cad812290dd8539b82effdfa7e5b8ec8ae26aca3d9488ce1cbb0b113a36 https://github.com/astral-sh/ty/releases/download/1.3.0/source.tar.gz
-biome 2.6.10 1 crates/biome_cli/Cargo.toml a506b66b050358b98cc55b1de030557a455d5fbd323c7fc82c9bd2a09607fff7 https://github.com/biomejs/biome/archive/refs/tags/%40biomejs%2Fbiome%402.6.10.tar.gz
+ruff 0.17.8 1 crates/ruff/Cargo.toml 82306349ee9bd3229e85bc2f9f506a4ddb792da614584b84e0d8b28663b3157e https://github.com/astral-sh/ruff/releases/download/0.17.8/source.tar.gz
+ty 1.5.0 0 ruff/crates/ty/Cargo.toml 79eafb83b196babc660f538435de1db18919966d9a77f1e1684b49f4787842ca https://github.com/astral-sh/ty/releases/download/1.5.0/source.tar.gz
+biome 2.6.12 1 crates/biome_cli/Cargo.toml cc09654435a55849d9852af815674501778fa4eb5616f464404ec70e6b537c1e https://github.com/biomejs/biome/archive/refs/tags/%40biomejs%2Fbiome%402.6.12.tar.gz
 SOURCES
 }
 for step in lay_python lay_bun lay_sidecar list_crates; do beside $step; done

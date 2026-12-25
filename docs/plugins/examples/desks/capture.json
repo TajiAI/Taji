@@ -1,16 +1,16 @@
 {
   "date": "2026-12-04",
-  "commit": "98dc86e6180f2faa39cb7f0fbaa93c72fa4c2464",
-  "ran": "Linux 6.12.118+deb13-amd64 x86_64",
+  "commit": "1cf3b7aaa398d9608593df38ff2ecbc07a21d26f",
+  "ran": "Darwin 27.2.0 arm64",
   "sources": {
     "calls.json": "d9d196d1dfdbd2d8345d466a12e0a09d0bb32e16b5c4837e8d3dff7d15454840",
     "plugins": "8f4aa6b27e0e0b4f2015a6893b1670be5a669b6f4d649ef29d2670afa5386358"
   },
   "outputs": {
     "backfill.json": "fd9566031ba5c8d8e07da4c6c01ee7e8ce915d2093d512368023f5fefcb55915",
-    "backfilled.json": "a17df50d11a5d2d19c5b5ae3bf16c6d502580b764f960dc3c0d4f8b9a9fe08c9",
+    "backfilled.json": "121f89802ac61fb2e13b0a173660b550ced1e1a182e2bcd112c7164122af6e5a",
     "describe.json": "1c286e98eb66781b3395c2a2c7f05cde2c85ee9b26867437b494ba088374952a",
-    "levels.json": "665cde0d9494f131b6f8acc0777e41150e1a5925f2742ed138ec3d168b7c47c7",
+    "levels.json": "c32f96a7f8d20674a8ea5bfd85bb526c758c79bb91206d3e5e5bfb74b5b6e0c0",
     "watch.json": "1e3f62134fa3dc2b7a087a9b74f82a8d13d8cf2716a60ed3b7a2e6043d183f12"
   }
 }

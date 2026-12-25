@@ -162,6 +162,7 @@ const UPWARD_SURFACE: &[&str] = &[
     "pub use model::{ExitAt, ExitBy, ExitUnit, Funds, PairAsk};",
     "pub use model::{LOT, PLAN_TRANCHES};",
     "pub use model::{Inferred, LineState, LiveIntent, ModelEvent, live_intent};",
+    "pub use model::{Moved, sells_calls, waits_for_open};",
     "pub use model::{OrderRow, PendingLeg, PendingReprice, Plan, PlanLeg};",
     "pub use model::{Refusal, RepriceAnswer, Reseat};",
     "pub use model::{Size, SymbolView, TradingModel};",

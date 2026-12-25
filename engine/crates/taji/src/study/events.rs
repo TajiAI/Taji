@@ -685,7 +685,7 @@ pub fn picks(
             &served,
             &[],
             &then,
-            &|_: &str, _: usize, _: usize| true,
+            &|_, _| true,
         )?;
         table::ranked(&mut one, rank.clone())?;
         for gap in one.gaps {
@@ -1553,9 +1553,11 @@ mod tests {
             computed_utc: MONDAY,
             columns: Vec::new(),
             rows: Vec::new(),
+            filtered: 0,
             gaps: Vec::new(),
             assumed: Vec::new(),
             due: crate::study::runs::Due::Close,
+            reading: None,
         };
         std::fs::create_dir_all(dir.join(TABLES)).unwrap();
         std::fs::write(
@@ -1825,10 +1827,11 @@ mod tests {
             let cx = run::Context { now, ..*cx };
             let table = |at: i64, served: &dyn table::Reads| {
                 let then = run::Context { now: at, ..cx };
-                let none = |_: &str, _: usize, _: usize| true;
-                table::table("t".into(), spec.clone(), at, served, &[], &then, &none)
-                    .expect("computes")
-                    .0
+                table::table("t".into(), spec.clone(), at, served, &[], &then, &|_, _| {
+                    true
+                })
+                .expect("computes")
+                .0
             };
             let each: Vec<Table> = periods.iter().map(|&at| table(at, &plane)).collect();
             let served = once_each(&plane, *periods.last().unwrap(), now);

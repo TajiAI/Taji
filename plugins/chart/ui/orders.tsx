@@ -376,7 +376,7 @@ export const reprice = (to: [string, string, string][], stage: Stage, oneClick: 
 /** An order act's post by its budget (`send`), `reread` started once it answers and never awaited: a read that never
  *  lands holds no press or confirm. */
 function posted(post: Post, reread: () => Promise<unknown>, answerMs?: number): Promise<Answer> {
-  const got = sendPost(post, answerMs);
+  const got = sendPost(post, { answerMs, worded: true });
   void got.then(reread);
   return got;
 }
@@ -400,6 +400,7 @@ export default function Orders({
   digits,
   spec,
   last,
+  kept = false,
   camera,
   onGesture,
   buttonsTop,
@@ -414,6 +415,8 @@ export default function Orders({
   item: string | null;
   /** The last price now, the spot a working order's replacing draft is staged at. */
   last: () => number;
+  /** The bars drawn are a left series' (`BarsNode.kept`), so `last` is no price of now. */
+  kept?: boolean;
   y: Scale;
   /** How much of the plot's foot is subplot strips, where no order line is drawn. */
   below: number;
@@ -717,7 +720,7 @@ export default function Orders({
     const post = stageOrder(one.acct, {
       symbol: item,
       price: one.price_now!,
-      spot: AT(last()),
+      spot: kept ? one.price_now! : AT(last()),
       side: seed.long ? "buy" : "sell",
       order_type: seed.type,
       live: stage === "live",

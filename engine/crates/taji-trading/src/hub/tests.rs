@@ -1058,9 +1058,9 @@ async fn a_wire_no_linked_provider_streams_is_refused() {
 
 /// A live upstream opens in this order: Databento on a plan, Robinhood,
 /// TradeStation, Alpaca on `atp`, and Alpaca on any other tier never; the
-/// class's `link.prefer.data` beats all but Databento, and the provider the
-/// seat read opens first beats both. A first one that cannot stream here, or is
-/// not linked, is passed over for the rank's pick, which the answer names.
+/// class's `link.prefer.data` beats them all, and the provider the seat read
+/// opens first beats that. A first one that cannot stream here, or is not
+/// linked, is passed over for the rank's pick, which the answer names.
 #[tokio::test]
 async fn a_live_upstream_opens_on_the_seats_first_provider_else_in_the_ruled_order() {
     let [tradestation, alpaca, robinhood, databento] = [
@@ -1095,8 +1095,9 @@ async fn a_live_upstream_opens_on_the_seats_first_provider_else_in_the_ruled_ord
     };
     let unlist = || std::fs::remove_file(dir.path().join(PREFER_FILE)).expect("unpreferred");
 
-    list(tradestation);
     assert_eq!(opened("AAA", None), Some(databento));
+    list(tradestation);
+    assert_eq!(opened("AAB", None), Some(tradestation));
     list(robinhood);
     assert_eq!(
         opened("ABB", Some(tradestation)),
@@ -7323,48 +7324,59 @@ fn a_page_of_grouped_bars_neither_repeats_nor_loses_the_bar_at_its_edge() {
 
 /// An hour read's in-session hours with no bar are its `gaps`, neighbours one
 /// span: a half day's last hour, and hours at an open and running to a close.
-/// None are stated where none are missing, nor for hours its fetch was too
-/// early to hold.
+/// A daily read's are its session days with none between two of its bars, or
+/// its last and the one its `limit` cut: a day before its first may be one
+/// before the listing, a day after its last one after a halt or a delisting.
+/// None are stated where none are missing, nor an hour its fetch was too early
+/// to hold.
 #[test]
-fn an_hour_reads_empty_hours_are_its_gaps() {
+fn a_reads_empty_hours_and_days_are_its_gaps() {
     // 09:30 ET Friday 2026-11-27, a half day, and the Monday after it.
     let half = 1_795_789_800;
     let monday = half + 3 * DAY;
     let close = monday + 390 * 60;
     let day = |open: i64, n: i64| (0..n).map(move |h| open + h * 3_600);
     let full: Vec<i64> = day(half, 4).chain(day(monday, 7)).collect();
-    let gaps = |lacking: &[i64], fetched_at: i64, from: Option<i64>| {
-        let bars: Vec<OHLCV> = (full.iter())
-            .filter(|t| !lacking.contains(t))
-            .map(|&t| minute_at(t, 100.0))
-            .collect();
+    let stated = |interval: Interval,
+                  bars: &[OHLCV],
+                  held: (i64, i64),
+                  fetched_at: i64,
+                  (from, limit): (Option<i64>, Option<usize>)| {
         let series = Series {
-            interval: Interval::Hour,
+            interval,
             ..daily_series()
         };
         let fetch = Fetch {
             at_utc: fetched_at,
-            from: half,
-            to: close,
+            from: held.0,
+            to: held.1,
             rows: bars.len(),
             cost_usd: Decimal::ZERO,
         };
         let (_tmp, store) = store();
         store
-            .seed(&series, &bars, (half, close), false, fetch, None, None)
+            .seed(&series, bars, held, false, fetch, None, None)
             .expect("the series");
         let ask = Get {
-            timeframe: Some(Timeframe::OneHour),
+            timeframe: Some(interval.timeframe()),
             from,
-            limit: from.is_none().then_some(3),
-            ..Get::new(DataProduct::Bars, vec![item(SYMBOL)], close)
+            limit,
+            ..Get::new(DataProduct::Bars, vec![item(SYMBOL)], held.1)
         };
-        let (none, now) = (Grants::default(), close + DAY);
+        let (none, now) = (Grants::default(), held.1 + DAY);
         let answer = super::read::held_bars_at(&store, &ask, &store_only(), true, &none, now)
             .expect("an answer");
         let batch = answer.parts[0].rows.batch().expect("a batch").clone();
         (batch.schema().metadata().get("gaps"))
             .map(|said| serde_json::from_str::<Value>(said).expect("json"))
+    };
+    let gaps = |lacking: &[i64], fetched_at: i64, from: Option<i64>| {
+        let bars: Vec<OHLCV> = (full.iter())
+            .filter(|t| !lacking.contains(t))
+            .map(|&t| minute_at(t, 100.0))
+            .collect();
+        let asked = (from, from.is_none().then_some(3));
+        stated(Interval::Hour, &bars, (half, close), fetched_at, asked)
     };
     let span = |from: i64, to: i64| json!({"from_utc": from, "to_utc": to});
     let last = half + 3 * 3_600;
@@ -7396,6 +7408,63 @@ fn an_hour_reads_empty_hours_are_its_gaps() {
         None,
         "hours after the fetch"
     );
+
+    // Monday 2026-11-23 to Tuesday 2026-12-01, less Thanksgiving and the weekend.
+    let first = 1_795_392_000;
+    let days = [0, 1, 2, 4, 7, 8].map(|n| first + n * DAY);
+    let [_, tuesday, wednesday, friday, monday, newest] = days;
+    let gaps = |lacking: &[i64], from: i64, limit: Option<usize>| {
+        let bars: Vec<OHLCV> = (days.iter())
+            .filter(|t| !lacking.contains(t))
+            .map(|&t| minute_at(t, 100.0))
+            .collect();
+        let held = (first - 7 * DAY, newest + DAY);
+        let after = newest + DAY + 12 * 3_600;
+        stated(Interval::Daily, &bars, held, after, (Some(from), limit))
+    };
+    for (case, lacking, from, limit, want) in [
+        ("none missing", &[][..], first, None, None),
+        (
+            "neighbours one span, the holiday between them and Friday none",
+            &[tuesday, wednesday, friday],
+            first,
+            None,
+            Some(json!([
+                span(tuesday, tuesday + 2 * DAY),
+                span(friday, friday + DAY)
+            ])),
+        ),
+        (
+            "the days after a delisted share's last bar",
+            &[friday, monday, newest],
+            first,
+            None,
+            None,
+        ),
+        (
+            "days before the first bar",
+            &[],
+            first - 7 * DAY,
+            None,
+            None,
+        ),
+        (
+            "a page's edge, to the bar its limit cut",
+            &[wednesday],
+            first,
+            Some(2),
+            Some(json!([span(wednesday, wednesday + DAY)])),
+        ),
+        (
+            "the page after it, from its first bar",
+            &[wednesday],
+            wednesday,
+            Some(2),
+            None,
+        ),
+    ] {
+        assert_eq!(gaps(lacking, from, limit), want, "{case}");
+    }
 }
 
 /// A W and an M tail read while their last bucket runs (Tue 2026-10-13 14:00
@@ -8855,6 +8924,7 @@ fn a_quote_routes_by_the_symbols_class() {
 fn a_quote_tick_is_a_sim_quote() {
     let tick = |bid, ask, ts_event: Option<i64>| taji_brokerage::QuoteTick {
         volume: None,
+        day: None,
         symbol: "AMD".into(),
         class: InstrumentClass::Equity,
         provider: taji_alpaca::provider(),
@@ -9071,6 +9141,7 @@ async fn a_sim_crypto_market_fills_off_the_coins_own_quote() {
     let at = open + jiff::SignedDuration::from_secs(1);
     tx.send(TickEvent::Quote(taji_brokerage::QuoteTick {
         volume: None,
+        day: None,
         symbol: COIN.into(),
         class: InstrumentClass::Crypto,
         provider: taji_alpaca::provider(),
@@ -9151,6 +9222,7 @@ async fn a_coin_bought_at_market_fills_off_the_keyless_quotes_alone() {
     let tx = opened(&slot).await;
     tx.send(TickEvent::Quote(taji_brokerage::QuoteTick {
         volume: None,
+        day: None,
         symbol: COIN.into(),
         class: InstrumentClass::Crypto,
         provider: taji_yahoo::provider(),
@@ -9198,6 +9270,7 @@ async fn a_sim_equity_limit_fills_off_its_quote_stream() {
         [(1, 10010, 10020), (2, 9990, 10000)].map(|(secs, bid, ask)| {
             TickEvent::Quote(taji_brokerage::QuoteTick {
                 volume: None,
+                day: None,
                 symbol: symbol.into(),
                 class: InstrumentClass::Equity,
                 provider: taji_alpaca::provider(),
@@ -9347,6 +9420,7 @@ fn sided_at(secs: i64) -> i64 {
 async fn sided_quote(hub: &Hub, senders: &ProductSenders, secs: i64, [bid, ask]: [i64; 2]) {
     let quote = taji_brokerage::QuoteTick {
         volume: None,
+        day: None,
         symbol: "SPY".into(),
         class: InstrumentClass::Equity,
         provider: taji_tradestation::provider(),
@@ -14870,6 +14944,8 @@ pub(crate) fn massive_products(line: &str) -> (u16, &'static str) {
             200,
             r#"{"results":[{"tickers":["AAPL"],"period_end":"2024-01-02","revenue":1.0}]}"#,
         )
+    } else if path.starts_with("/stocks/financials/v1/ratios?") {
+        (200, r#"{"results":[]}"#)
     } else if path.starts_with("/benzinga/v1/earnings?") && path.contains("ticker=AAPL") {
         (
             200,
@@ -14922,7 +14998,7 @@ pub(crate) fn massive_hub_on(
 }
 
 /// [`massive_hub_on`], registering `more` too.
-fn massive_hub_beside(
+pub(crate) fn massive_hub_beside(
     rt: &tokio::runtime::Runtime,
     dir: &Path,
     answer: fn(&str) -> (u16, &'static str),
@@ -15787,7 +15863,7 @@ fn massive_serves_each_reference_product() {
                 None,
                 &[("kind", "ratios")],
             ),
-            // The three statements in one body, the kernel's ratios off them.
+            // The statements in one body, the kernel's ratios off them.
             "/rows/2/net_cash_from_operating_activities",
         ),
         (
@@ -19042,8 +19118,14 @@ fn a_data_preference_names_a_provider() {
             json!({"data": {"equity": equity}}).to_string(),
         )
         .expect("prefer");
-        assert_eq!(preferred(dir.path(), InstrumentClass::Equity), listed);
-        assert_eq!(preferred(dir.path(), InstrumentClass::Index), vec![]);
+        assert_eq!(
+            preferred(dir.path(), DataProduct::Bars, InstrumentClass::Equity),
+            listed
+        );
+        assert_eq!(
+            preferred(dir.path(), DataProduct::Bars, InstrumentClass::Index),
+            vec![]
+        );
     }
 }
 

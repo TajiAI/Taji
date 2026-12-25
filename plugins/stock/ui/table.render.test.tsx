@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { answered, mountIn, registerDom } from "@taji/kit/test/dom";
+import { setProviders } from "@taji/kit/link/forms";
 import type { StoredTable } from "@taji/kit/state/study";
 import type { TableProps } from "./Table";
 
@@ -8,6 +9,7 @@ const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query
 const { asOfIn } = await import("@taji/kit/state/time");
 const { default: StockTable } = await import("./Table");
 
+setProviders([{ id: "one", name: "One Data" }]);
 const NOW = 1_796_398_200;
 const asOf = asOfIn("America/New_York");
 const cell = (value: number, provider: string | null = "yahoo", at_utc = NOW - 60) => ({ value, provider, at_utc });
@@ -28,8 +30,10 @@ const STORED: StoredTable = {
     { symbol: "equity:QRV", cells: [cell(412.3), cell(0.0123, null), cell(24.31, "edgar", NOW - 86_400), cell(1_234_567)] },
     { symbol: "equity:ZLM", cells: [cell(0.5), cell(-0.004), null, cell(0)] },
   ],
+  filtered: 0,
   gaps: [],
   assumed: [],
+  reading: null,
 };
 
 /** The pane drawn with `props`, the stored table `t1`, no installed plugins (a product source's tape check) and the product reads `reads` answered; `stored` null leaves `t1` to the wire. */
@@ -50,6 +54,11 @@ const drawn = (props: unknown, more?: Parameters<typeof draw>[1]) => draw(props,
 const heads = (host: HTMLElement) => [...host.querySelectorAll("th")].slice(0, -1).map((th) => th.textContent);
 const grid = (host: HTMLElement) => [...host.querySelectorAll("tbody tr")].map((tr) => [...tr.querySelectorAll("td")].slice(0, -1).map((td) => td.textContent));
 
+test("a scan's head says how many names its filter left out", async () => {
+  const host = await drawn({ source: { table: "t1" } } satisfies TableProps, { stored: { ...STORED, filtered: 6 } });
+  expect(host.querySelector('[data-eid="stock.table.head"]')?.textContent).toBe(`2 rows · 6 filtered out · Computed ${asOf(NOW)}`);
+});
+
 test("pane props of null draw one line and no table", async () => {
   const host = await drawn(null);
   expect(host.querySelector('[data-eid="stock.table.empty"]')?.textContent).toBe("No table yet: ask your agent for one");
@@ -62,7 +71,7 @@ test("a stored table: every served column in its unit's format, numbers right-al
   expect(heads(host)).toEqual(["Symbol", "Last", "Change", "P/E", "Volume"]);
   expect(grid(host)).toEqual([
     ["QRV", "412.30", "+1.23%", "24.31", "1,234,567"],
-    ["ZLM", "0.5000", "-0.40%", "", "0"],
+    ["ZLM", "0.5000", "−0.40%", "", "0"],
   ]);
   const second = host.querySelectorAll("tbody tr")[1]!.querySelectorAll("td");
   expect([...second].map((td) => td.classList.contains("n"))).toEqual([false, true, true, true, true, false]);
@@ -93,7 +102,7 @@ test("props' columns pick, relabel and reformat the served ones in their order; 
   expect(heads(host)).toEqual(["Symbol", "PE ratio", "Change", "yield"]);
   expect(grid(host)).toEqual([
     ["QRV", "24.31", "0.01", ""],
-    ["ZLM", "", "-0.00", ""],
+    ["ZLM", "", "−0.00", ""],
   ]);
 });
 
@@ -132,6 +141,15 @@ test("a product's rows: its columns as served but the kernel's stamps, a decimal
   expect(grid(all)[0]).toEqual(["QRV", asOf(NOW - 86_400), "411.50", "1.25"]);
 });
 
+test("a figure Taji worked out says so, one a provider served names it, in a stored table and a product's rows", async () => {
+  const tips = (host: HTMLElement) => [...host.querySelectorAll("tbody .stk-cell")].map((cell) => cell.getAttribute("data-tip")!.split("\n")[0]);
+  const stored = { ...STORED, columns: STORED.columns.slice(0, 3), rows: [{ symbol: "equity:QRV", cells: [cell(412.3, "one"), cell(0.0123, null), cell(24.31, "taji")] }] };
+  expect(tips(await drawn({ source: { table: "t1" } }, { stored }))).toEqual(["From One Data", "Worked out by Taji", "Worked out by Taji"]);
+  const body = { rows: ["one", "taji"].map((provider) => ({ symbol: "equity:QRV", pe_ratio: 24.31, provider })) };
+  const props = { source: { product: "fundamentals", words: { symbols: "equity:QRV" } }, columns: [{ column: "pe_ratio" }] };
+  expect(tips(await drawn(props, { reads: { "get/fundamentals?symbols=equity%3AQRV": body } }))).toEqual(["From One Data", "Worked out by Taji"]);
+});
+
 test("a read refused draws the kernel's reason, never an empty table", async () => {
   const send = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) =>
@@ -149,7 +167,14 @@ test("time and dollars formats: HH:MM:SS in the display zone, a signed compact a
   const body = { rows: [{ ts_utc: 1_796_398_200, symbol: "future:NQZ26", net: "1840000000" }, { ts_utc: 1_796_398_260, symbol: "future:NQZ26", net: "-2500000" }], provider: null, lapsed: null, lost: 0 };
   const props = { source: { product: "taji-orderflow.prints", words: { symbols: "future:NQZ26" } }, columns: [{ column: "ts_utc", format: "time" }, { column: "net", format: "dollars" }] } satisfies TableProps;
   const host = await drawn(props, { reads: { [read]: body } });
-  expect(grid(host)).toEqual([["NQZ26", "10:30:00", "+$1.84B"], ["NQZ26", "10:31:00", "-$2.50M"]]);
+  expect(grid(host)).toEqual([["NQZ26", "10:30:00", "+$1.84B"], ["NQZ26", "10:31:00", "−$2.50M"]]);
+});
+
+test("a price prints at its row's instrument's own decimals, the row naming its item or its text alone", async () => {
+  const of = (symbols: string, rows: object[]) => ({ [`get/bars?${new URLSearchParams({ symbols })}`]: { rows, provider: null, lapsed: null, lost: 0 } });
+  const closes = async (symbols: string, rows: object[]) => grid(await drawn({ source: { product: "bars", words: { symbols } }, columns: [{ column: "close", format: "price" }] } satisfies TableProps, { reads: of(symbols, rows) })).map((row) => row.at(-1));
+  expect(await closes("future:6EZ26", [{ symbol: "6EZ26", close: "1.08525" }])).toEqual(["1.08525"]);
+  expect(await closes("equity:QRV,crypto:SHIB/USD", [{ symbol: "equity:QRV", close: "412.3" }, { symbol: "crypto:SHIB/USD", close: "0.00001234" }])).toEqual(["412.30", "0.00001234"]);
 });
 
 test("a line: the running column over three rows from the regular open; none without line", async () => {

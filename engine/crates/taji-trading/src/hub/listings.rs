@@ -12,10 +12,11 @@
 //! `contracts` (each row's `expiry`, null for an equity, and `facts`).
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use arrow::array::{Array, ArrayRef, AsArray, BooleanArray, RecordBatch, StringArray};
+use arrow::datatypes::Schema;
 use serde_json::{Value, json};
 use taji_brokerage::chain::INDEX_ROOTS;
 use taji_brokerage::reference::details::Row;
@@ -117,6 +118,91 @@ pub fn build(dir: &Path, out: &Path) -> Result<usize, String> {
 /// `path` as a SQL string literal.
 fn quoted(path: &Path) -> String {
     format!("'{}'", path.display().to_string().replace('\'', "''"))
+}
+
+/// The user's Parquet file `path`: its rows in its own order, under its own
+/// column names. Read on a connection of its own, which reaches no store, no
+/// extension and no file but `path`.
+///
+/// # Errors
+/// DuckDB's words for a file it cannot read.
+pub fn parquet(path: &Path) -> Result<RecordBatch, String> {
+    let (path, pattern) = (quoted(path), quoted(&literal(path)));
+    let read = || -> duckdb::Result<_> {
+        // One thread: the engine lives for one file.
+        let config = duckdb::Config::default()
+            .enable_autoload_extension(false)?
+            .threads(1)?
+            .with("async_threads", "1")?;
+        let c = duckdb::Connection::open_in_memory_with_flags(config)?;
+        c.execute_batch(&format!(
+            "SET allowed_paths = [{path}, {pattern}]; SET enable_external_access = false;"
+        ))?;
+        let names = c
+            .prepare(&format!(
+                "SELECT name, coalesce(num_children, 0) FROM parquet_schema({pattern})"
+            ))?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<duckdb::Result<Vec<(String, i64)>>>()?;
+        // `hive_partitioning`: a `year=2024` directory on the way is no column.
+        let mut select = c.prepare(&format!(
+            "SELECT * FROM read_parquet({pattern}, hive_partitioning = false)"
+        ))?;
+        let rows = select.stream_arrow([])?;
+        let schema = rows.get_schema();
+        Ok((names, schema, rows.collect::<duckdb::Result<Vec<_>>>()?))
+    };
+    let (names, schema, rows) = read().map_err(|e| {
+        // Past its first line DuckDB quotes the statement.
+        let words = e.to_string();
+        words.lines().next().unwrap_or_default().to_string()
+    })?;
+    // `read_parquet` renames a column named as an earlier one is, case aside. The
+    // schema lists the root, then each column before what it nests.
+    let (mut own, mut nested) = (Vec::new(), 0);
+    for (name, children) in names.into_iter().skip(1) {
+        if nested == 0 {
+            own.push(name);
+        } else {
+            nested -= 1;
+        }
+        nested += children;
+    }
+    let fields: Vec<_> = (schema.fields().iter().zip(own))
+        .map(|(field, name)| field.as_ref().clone().with_name(name))
+        .collect();
+    let batch = arrow::compute::concat_batches(&schema, &rows).map_err(|e| e.to_string())?;
+    RecordBatch::try_new(Arc::new(Schema::new(fields)), batch.columns().to_vec())
+        .map_err(|e| e.to_string())
+}
+
+/// `path` as a pattern matching it alone: `read_parquet` takes `*`, `?` and `[`
+/// in a path for a glob, whose one escape is a bracket.
+fn literal(path: &Path) -> PathBuf {
+    path.components()
+        .map(|part| match part {
+            Component::Normal(name) => PathBuf::from(
+                name.to_string_lossy()
+                    .replace('[', "[[]")
+                    .replace('*', "[*]")
+                    .replace('?', "[?]"),
+            ),
+            part => PathBuf::from(part.as_os_str()),
+        })
+        .collect()
+}
+
+/// The rows of `select` as the Parquet file `out`, whole or a panic.
+#[cfg(any(test, feature = "test-support"))]
+pub fn write_parquet(select: &str, out: &Path) {
+    duckdb::Connection::open_in_memory()
+        .and_then(|c| {
+            c.execute_batch(&format!(
+                "COPY ({select}) TO {} (FORMAT parquet)",
+                quoted(out)
+            ))
+        })
+        .unwrap_or_else(|e| panic!("{select}: {e}"));
 }
 
 /// One row off the curated files or [`INDEX_ROOTS`].

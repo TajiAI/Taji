@@ -4,10 +4,12 @@ import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useState } from "react";
 import IconAct from "../ui/IconAct";
 
-export type Unit = "money" | "count" | "ratio" | "pct" | "price";
+/** `share`: an amount a share, a dividend's, whose third decimal and on are said. */
+export type Unit = "money" | "count" | "ratio" | "pct" | "price" | "share";
 
 const MINUS = "−";
 const THIN = " ";
+const SHARE = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 6 });
 
 /** A figure: `100.00${THIN}B`, a unicode minus, `—` for none. */
 export function figure(n: number | null, unit: Unit = "money"): string {
@@ -15,6 +17,7 @@ export function figure(n: number | null, unit: Unit = "money"): string {
   const sign = n < 0 ? MINUS : "";
   const a = Math.abs(n);
   if (unit === "pct") return `${sign}${a.toFixed(2)}%`;
+  if (unit === "share") return `${sign}${SHARE.format(a)}`;
   if (unit === "ratio" || unit === "price") return `${sign}${a.toFixed(2)}`;
   const [scale, word] = ([[1e12, "T"], [1e9, "B"], [1e6, "M"], [1e3, "K"]] as const).find(([at]) => a >= at) ?? [1, ""];
   if (!word) return `${sign}${unit === "count" ? Math.round(a) : a.toFixed(2)}`;
@@ -42,7 +45,7 @@ const H = 140;
 
 function Axis({ s, unit, side }: { s: ReturnType<typeof scale>; unit: Unit; side: "l" | "r" }) {
   return (
-    <div className={`fc-axis fc-axis-${side}`}>
+    <div className={`fc-axis fc-axis-${side}`} aria-hidden="true">
       {ticks(s).map((v) => (
         <span key={v} style={{ top: ((s.hi - v) / (s.hi - s.lo)) * H }}>
           {unit === "pct" ? `${v.toFixed(1)}%` : figure(v, unit)}
@@ -65,6 +68,9 @@ export function Legend({ series }: { series: { name: string; color: number; sign
   );
 }
 
+/** `Reported: Q2 '26 1.20, Q3 '26 —`: a series said to a reader that sees no bar. */
+const seriesSaid = (name: string, periods: string[], values: (number | null)[], unit?: Unit) => `${name}: ${periods.map((period, i) => `${period} ${figure(values[i] ?? null, unit)}`).join(", ")}.`;
+
 /** Bars (and lines) over `periods`, the last `shown` at a time, the arrows paging back through the rest. */
 export function Chart({ periods, series, stacked, shown = 7, eid }: { periods: string[]; series: Series[]; stacked?: boolean; shown?: number; eid?: string }) {
   const [back, setBack] = useState(0);
@@ -84,18 +90,20 @@ export function Chart({ periods, series, stacked, shown = 7, eid }: { periods: s
   const slot = 100 / n;
   const width = stacked ? slot * 0.55 : (slot * 0.7) / Math.max(1, bars.length);
   return (
-    <div className="fc" data-eid={eid}>
+    // A narrow pane draws every other label longer than a year's.
+    <div className="fc" data-long={at.some((period) => period.length > 4) || undefined} data-eid={eid}>
       <div className="fc-row">
         <IconAct className="fc-page" label="Earlier periods" eid="financials.chart.earlier" icon={ChevronLeft} disabled={from === 0} onClick={() => setBack(back + 1)} />
         {lineScale && bars.length > 0 && <Axis s={lineScale} unit={lines[0]!.unit ?? "ratio"} side="l" />}
-        <div className="fc-plot" style={{ height: H + 20 }}>
+        <div className="fc-plot" role="img" aria-label={series.map((one) => seriesSaid(one.name, at, cut(one), one.unit)).join(" ")} style={{ height: H + 20 }}>
           {ticks(barScale).map((v) => (
             <i key={v} className="fc-grid" style={{ top: y(barScale, v) }} data-zero={v === 0 || undefined} />
           ))}
           {at.map((period, i) => {
             let stack = 0;
             return (
-              <div key={period}>
+              // Two of its days or quarters may read alike.
+              <div key={from + i}>
                 {bars.map((one, k) => {
                   const v = cut(one)[i];
                   if (v === null || v === undefined) return null;
@@ -159,7 +167,7 @@ export function Waterfall({ steps }: { steps: { name: string; value: number; tot
   return (
     <div className="fc" data-eid="financials.waterfall">
       <div className="fc-row">
-        <div className="fc-plot" style={{ height: H + 34 }}>
+        <div className="fc-plot" role="img" aria-label={`${steps.map((one) => `${one.name} ${figure(one.value)}`).join(", ")}.`} style={{ height: H + 34 }}>
           {ticks(s).map((v) => (
             <i key={v} className="fc-grid" style={{ top: y(v) }} />
           ))}

@@ -6,7 +6,7 @@ import { textOf } from "@taji/kit/state/item";
 import { wordsOf } from "@taji/plugin/layer";
 import { panes } from "@taji/plugin/host";
 import { refusalLine, said } from "@taji/kit/trade/refusal";
-import type { Dir, Link, LayoutNode, Node, PaneKind, Rect, Tree } from "@taji/kit/shell/layout";
+import type { Dir, Link, LayoutNode, LayoutRow, Node, PaneKind, Rect, Tree } from "@taji/kit/shell/layout";
 import type { Size } from "@taji/kit/ui/Corner";
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
 import type { components } from "@taji/wire";
@@ -94,13 +94,20 @@ export function rects(tree: Tree): { panes: Map<number, Rect>; splits: Map<numbe
   return { panes: paneRects, splits: splitRects };
 }
 
+/** The right edge, in canvas lines, an answer opens against: of `tiles`, the panes drawn, the largest chart's, the rightmost of
+ *  equals, so a press on another chart moves none; the canvas's with no chart. */
+export function chartEdge(tiles: { chart: boolean; rect: Rect }[]): number {
+  const [most] = tiles.filter((tile) => tile.chart).sort(({ rect: a }, { rect: b }) => b.w * b.h - a.w * a.h || b.x - a.x);
+  return most ? most.rect.x + most.rect.w : LINES;
+}
+
 /** The pane whose foot holds the agent's orb (prompt.css), of `tiles`, the panes drawn: the bottom chart nearest the
  *  canvas's middle, whose bar has free space, else the bottom pane under the middle (a split there gives the right one),
  *  which leaves the orb a row. `aside`, the orb at the canvas's right quarter, takes the pane under it. */
 export function footPane(tiles: { paneId: number; chart: boolean; rect: Rect }[], aside: boolean): number | null {
   const at = aside ? (LINES * 3) / 4 : LINES / 2;
   const off = ({ rect }: { rect: Rect }) => Math.abs(rect.x + rect.w / 2 - at);
-  const foot = tiles.filter(({ rect }) => rect.y + rect.h === LINES);
+  const foot = tiles.filter(({ rect }) => rect.y + rect.h > LINES - 1);
   const charts = aside ? [] : foot.filter((one) => one.chart).sort((a, b) => off(a) - off(b));
   return (charts[0] ?? foot.find(({ rect }) => rect.x <= at && rect.x + rect.w > at))?.paneId ?? null;
 }
@@ -302,6 +309,50 @@ export function focusPane(deskId: string, paneId: number) {
 
 const layoutKey = (deskId: string) => `desk/${deskId}/layout`;
 
+/** The one of `rows` that `node` is, as a layout's read names none: the row holding most of its panes, or for an empty
+ *  layout the active one where that holds none. */
+export function layoutOf(rows: LayoutRow[] | undefined, node: LayoutNode): LayoutRow | undefined {
+  if (node.panes.length === 0) return rows?.find((row) => row.active && row.panes.length === 0);
+  const shared = (row: LayoutRow) => node.panes.filter((pane) => row.panes.includes(pane.paneId)).length;
+  return rows?.filter(shared).sort((a, b) => shared(b) - shared(a))[0];
+}
+
+/** Each desk's last drawn node by its id, and each layout's by `<desk>/<layout>`. */
+const held = new Map<string, LayoutNode>();
+export function holdNode(deskId: string, rows: LayoutRow[] | undefined, node: LayoutNode): void {
+  held.set(deskId, node);
+  const row = layoutOf(rows, node);
+  if (row) held.set(`${deskId}/${row.id}`, node);
+}
+export const heldDesk = (deskId: string) => held.get(deskId);
+/** Layout `id`'s last node, unless its panes have since gone to another layout. */
+export function heldLayout(deskId: string, rows: LayoutRow[] | undefined, id: number): LayoutNode | undefined {
+  const node = held.get(`${deskId}/${id}`);
+  return node && layoutOf(rows, node)?.id === id ? node : undefined;
+}
+
+/** What the canvas draws ahead of the kernel: the picks still out by desk, and the popup a press asked for. */
+const picks = new Map<string, object>();
+let asked: { deskId: string; kind: PaneKind } | null = null;
+const ahead = new Set<() => void>();
+const wake = () => {
+  for (const hear of ahead) hear();
+};
+export const onAhead = (hear: () => void) => (ahead.add(hear), () => void ahead.delete(hear));
+/** Whether a pick is out on `deskId`: until its answer the kernel refuses the reads of the picked layout's charts. */
+export const picking = (deskId: string) => picks.has(deskId);
+export const askedPopup = () => asked;
+export function markPick(deskId: string, post: Promise<unknown>): void {
+  const mine = {};
+  picks.set(deskId, mine);
+  wake();
+  void post.finally(() => {
+    if (picks.get(deskId) !== mine) return;
+    picks.delete(deskId);
+    wake();
+  });
+}
+
 /** The refusal's line, or null for a 200. */
 export const refusedLine = (answer: { status: number; body: unknown }): string | null => (answer.status === 200 ? null : refusalLine(answer.status, answer.body));
 
@@ -483,16 +534,25 @@ export async function openKind(deskId: string, kind: PaneKind, node: LayoutNode 
 }
 
 /** `kind` in view: the popup of it stays; one in the canvas is focused (the kernel's `popup` answers it); else it opens as
- *  the popup, one of another kind closed first, so the kernel's `popup_open` is never the user's to read. */
+ *  the popup, its frame drawn from the press (`askedPopup`), one of another kind closed first, so the kernel's `popup_open`
+ *  is never the user's to read. */
 export async function showKind(deskId: string, kind: PaneKind, node: LayoutNode | undefined): Promise<string | null> {
   const open = node?.panes.find((pane) => pane.paneId === node.popup);
   if (open?.kind === kind) return null;
   const placed = node?.layout.kind === "tree" && panesOf(node.layout.value.root).some((id) => node.panes.find((pane) => pane.paneId === id)?.kind === kind);
-  if (open && !placed) {
-    const line = refusedLine(await closePaneAct(deskId, open.paneId));
-    if (line !== null) return line;
+  if (placed) return layoutAct(deskId, popup(deskId, kind));
+  const mine = { deskId, kind };
+  asked = mine;
+  wake();
+  try {
+    const line = open ? refusedLine(await closePaneAct(deskId, open.paneId)) : null;
+    return line ?? (await layoutAct(deskId, popup(deskId, kind)));
+  } finally {
+    if (asked === mine) {
+      asked = null;
+      wake();
+    }
   }
-  return layoutAct(deskId, popup(deskId, kind));
 }
 
 const PINS_KEY = "taji.dock.pins";
@@ -576,8 +636,8 @@ export const POPUP_LEAST: Size = { w: 200, h: 120 };
 const POPUP_INSET = 16;
 
 /** The popup's rectangle in a `canvas`-sized canvas, in px: the kept one held to `least` and the canvas (the hold never
- *  written back), else `size` within 70% of the canvas each way, at its right edge and centred top to bottom. */
-export function popupBox(kept: unknown, size: Size, canvas: Size, least: Size = POPUP_LEAST): Box {
+ *  written back), else `size` within 70% of the canvas each way, `inset` from its right edge and centred top to bottom. */
+export function popupBox(kept: unknown, size: Size, canvas: Size, least: Size = POPUP_LEAST, inset = POPUP_INSET): Box {
   const held = kept as Partial<Box> | null;
   if (typeof held?.x === "number" && typeof held.y === "number" && typeof held.w === "number" && typeof held.h === "number") {
     const w = Math.min(Math.max(held.w, least.w), canvas.w);
@@ -586,7 +646,7 @@ export function popupBox(kept: unknown, size: Size, canvas: Size, least: Size = 
   }
   const w = Math.round(Math.min(size.w, canvas.w * 0.7));
   const h = Math.round(Math.min(size.h, canvas.h * 0.7));
-  return { w, h, x: Math.max(0, canvas.w - POPUP_INSET - w), y: Math.round((canvas.h - h) / 2) };
+  return { w, h, x: Math.max(0, canvas.w - inset - w), y: Math.round((canvas.h - h) / 2) };
 }
 
 export const boxPx = (r: Box): CSSProperties => ({ position: "absolute", left: r.x, top: r.y, width: r.w, height: r.h });

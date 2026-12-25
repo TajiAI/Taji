@@ -29,7 +29,7 @@ export function drawingBuffer(renderer: WebGPURenderer, canvas: HTMLCanvasElemen
 }
 
 /**
- * Disposes `renderer`, then loses its WebGL context if `canvas` has left the page: three 0.187 loses one only for a
+ * Disposes `renderer`, then loses its WebGL context if `canvas` has left the page: three 0.188 loses one only for a
  * canvas it made (`WebGLBackend.dispose`), and an unreleased context counts against Chromium's cap until the canvas is
  * collected. A canvas still in the page is React's double effect, whose next renderer takes that same context.
  */
@@ -40,7 +40,7 @@ export async function disposeRenderer(renderer: WebGPURenderer, canvas: HTMLCanv
 }
 
 /**
- * Stops three 0.187's animation loop, which every `render` starts and nothing stops: a settled renderer would wake the
+ * Stops three 0.188's animation loop, which every `render` starts and nothing stops: a settled renderer would wake the
  * page every frame and draw nothing. Call it right after a paint: that paint's frame update has already run, and the next
  * `render` starts the loop again, for one more paint.
  */

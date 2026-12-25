@@ -32,6 +32,7 @@ use taji_plugin::vendor::brokerage::traits::HistoricalData;
 use taji_plugin::vendor::brokerage::{
     BrokerageError, DataProduct, InstrumentClass, Interval, ProviderId, Subject, calendar,
 };
+use taji_plugin::vendor::read;
 use taji_plugin::vendor::releases::Role;
 use taji_plugin::vendor::types::{Adjustment, OHLCV, Timeframe};
 use taji_plugin::vendor::{
@@ -343,9 +344,15 @@ fn planted_rows(ask: &Unit) -> Option<Result<Value, VendorError>> {
     } else {
         planted_symbol_rows(ask.product, planted(asked)?, stat)?
     };
+    // As a vendor: a fundamentals ask of no kind is refused, and one answers its kind's rows alone.
+    let kind = match (ask.product == DataProduct::Fundamentals).then(|| read::kind(ask)) {
+        Some(Err(refusal)) => return Some(Err(refusal)),
+        kind => kind.and_then(Result::ok).map(FundamentalKind::word),
+    };
     let (from, to) = (ask.from.unwrap_or(i64::MIN), ask.to.unwrap_or(i64::MAX));
     let rows: Vec<Value> = (rows.into_iter())
         .filter(|row| (from..to).contains(&row["ts_utc"].as_i64().unwrap_or_default()))
+        .filter(|row| kind.is_none_or(|kind| row["kind"] == kind))
         .collect();
     Some(Ok(json!({ "rows": rows })))
 }
@@ -738,7 +745,7 @@ static FACTS: Facts = Facts {
         (DataProduct::Screener, Span::History, "scan"),
     ],
     own_details: &[InstrumentClass::Equity],
-    kinds: &[FundamentalKind::Income],
+    kinds: &[FundamentalKind::Income, FundamentalKind::Ratios],
     releases: Some(Role::Calendar(&[("cpi.mom", &["Fake Index MoM"])])),
     permits: 4,
     bars_cap: Some(&CAP),

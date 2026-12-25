@@ -1,6 +1,6 @@
 //! Arrow row schemas of the reference and tick products: `instrument`, `search`, `details`, `fundamentals`, `news`,
 //! `corporate_actions`, `earnings`, `filings`, `filing_sections`,
-//! `insider_trades`, `holdings`, `ownership_stakes`, `executive_comp`, `political_trades`, `economic`, `screener`,
+//! `insider_trades`, `holdings`, `ownership_stakes`, `executive_comp`, `political_trades`, `estimates`, `ratings`, `transcripts`, `economic`, `screener`,
 //! `statistics`, `imbalance`, `status`, `depth`, `index_daily`, `constituents`. Each module holds its `Row`, `schema()` and `to_batch`. A field a
 //! vendor lacks is `None`, null in the batch; prices and quantities are
 //! `Decimal128(38,10)` ([`crate::read::DEC`]), instants `Int64`, calendar
@@ -100,7 +100,8 @@ macro_rules! word_enum {
         }
 
         impl Col for Option<$name> {
-            const NULLABLE: bool = false;
+            const NULLABLE_KEY: bool = false;
+            fn set(&self) -> bool { self.is_some() }
             fn dtype() -> DataType { DataType::Utf8 }
             fn array<'a>(v: impl Iterator<Item = &'a Self>) -> ArrayRef {
                 Arc::new(v.map(|x| x.map($name::word)).collect::<StringArray>())
@@ -123,6 +124,23 @@ word_enum! {
     Period {
         Annual = "annual", Quarterly = "quarterly", Ttm = "ttm", Snapshot = "snapshot",
         Day = "day",
+    }
+}
+
+word_enum! {
+    /// `estimates.line`; `eps` is analysts' EPS, usually normalized, not the
+    /// statement's diluted line.
+    EstimateLine {
+        Revenue = "revenue", Eps = "eps", Ebitda = "ebitda", Ebit = "ebit",
+        NetIncome = "net_income",
+    }
+}
+
+word_enum! {
+    /// `ratings.action`.
+    RatingAction {
+        Upgrade = "upgrade", Downgrade = "downgrade", Initiate = "initiate",
+        Maintain = "maintain", Reiterate = "reiterate",
     }
 }
 
@@ -208,7 +226,10 @@ impl Key for Option<Unit> {
 }
 
 impl Col for Option<Unit> {
-    const NULLABLE: bool = false;
+    const NULLABLE_KEY: bool = false;
+    fn set(&self) -> bool {
+        self.is_some()
+    }
     fn dtype() -> DataType {
         DataType::Utf8
     }
@@ -356,6 +377,122 @@ impl Line {
             | CommonDividendsPaid | TreasuryStock => -value.abs(),
             CostOfRevenue | TotalOperatingExpenses | IncomeTaxes => -value,
             _ => value,
+        }
+    }
+
+    /// The `fundamentals` kind whose rows state the line: a `fundamentals` read names one kind.
+    #[must_use]
+    pub const fn kind(self) -> FundamentalKind {
+        match self {
+            Self::Revenue
+            | Self::CostOfRevenue
+            | Self::GrossProfit
+            | Self::TotalOperatingExpenses
+            | Self::OperatingIncome
+            | Self::TotalOtherIncomeExpense
+            | Self::IncomeBeforeIncomeTaxes
+            | Self::EquityInAffiliates
+            | Self::IncomeTaxes
+            | Self::NoncontrollingInterest
+            | Self::DiscontinuedOperations
+            | Self::NetIncome
+            | Self::NetIncomeCommon
+            | Self::PreferredDividends
+            | Self::NetMargin => FundamentalKind::Income,
+            Self::CashAndEquivalents
+            | Self::TotalCurrentAssets
+            | Self::TotalAssets
+            | Self::TotalCurrentLiabilities
+            | Self::DebtCurrent
+            | Self::LongTermDebt
+            | Self::TotalLiabilities
+            | Self::TotalEquity
+            | Self::TotalLiabilitiesAndEquity
+            | Self::TotalDebt
+            | Self::NetDebt
+            | Self::ShortTermInvestments
+            | Self::AccountsReceivable
+            | Self::OtherReceivables
+            | Self::Inventories
+            | Self::OtherCurrentAssets
+            | Self::TotalNonCurrentAssets
+            | Self::LongTermInvestments
+            | Self::PropertyPlantEquipmentNet
+            | Self::DeferredTaxAssets
+            | Self::Goodwill
+            | Self::IntangibleAssetsNet
+            | Self::OtherNonCurrentAssets
+            | Self::CurrentPortionOfLongTermDebt
+            | Self::ShortTermBorrowings
+            | Self::AccountsPayable
+            | Self::IncomeTaxPayable
+            | Self::AccruedPayroll
+            | Self::DeferredRevenueCurrent
+            | Self::OtherCurrentLiabilities
+            | Self::TotalNonCurrentLiabilities
+            | Self::OperatingLeaseLiabilities
+            | Self::DeferredTaxLiabilities
+            | Self::OtherNonCurrentLiabilities
+            | Self::ShareholdersEquity
+            | Self::RetainedEarnings
+            | Self::CommonStock
+            | Self::AdditionalPaidInCapital
+            | Self::TreasuryStock
+            | Self::AccumulatedOtherComprehensiveIncome
+            | Self::PreferredStock
+            | Self::MinorityInterest => FundamentalKind::Balance,
+            Self::OperatingCashFlow
+            | Self::InvestingCashFlow
+            | Self::FinancingCashFlow
+            | Self::Capex
+            | Self::FreeCashFlow
+            | Self::CashFlowNetIncome
+            | Self::DepreciationAndAmortization
+            | Self::DeferredIncomeTaxes
+            | Self::ChangeInAccountsReceivable
+            | Self::ChangeInTaxesPayable
+            | Self::ChangeInAccountsPayable
+            | Self::ChangeInAccruedExpenses
+            | Self::ChangeInInventories
+            | Self::SaleOfFixedAssets
+            | Self::PurchaseOfBusiness
+            | Self::OtherInvestingActivities
+            | Self::SaleOfStock
+            | Self::RepurchaseOfStock
+            | Self::IssuanceOfLongTermDebt
+            | Self::DividendsPaid
+            | Self::CommonDividendsPaid => FundamentalKind::CashFlow,
+            Self::MarketCap
+            | Self::Pe
+            | Self::Pb
+            | Self::Ps
+            | Self::Pfcf
+            | Self::EnterpriseValue
+            | Self::SharesOutstanding
+            | Self::High52w
+            | Self::Low52w
+            | Self::AvgVolume10d
+            | Self::AvgVolume30d
+            | Self::DividendYield
+            | Self::DividendPerShare
+            | Self::EpsTtm
+            | Self::Beta
+            | Self::GrossMargin
+            | Self::OperatingMargin
+            | Self::ReturnOnEquity
+            | Self::ReturnOnAssets
+            | Self::CurrentRatio
+            | Self::DebtToEquity => FundamentalKind::Ratios,
+            Self::ShortInterest | Self::DaysToCover => FundamentalKind::ShortInterest,
+            Self::ShortVolume => FundamentalKind::ShortVolume,
+            Self::Float => FundamentalKind::Float,
+            Self::TargetPrice
+            | Self::TargetHigh
+            | Self::TargetLow
+            | Self::TargetUpside
+            | Self::AnalystBuy
+            | Self::AnalystHold
+            | Self::AnalystSell => FundamentalKind::Analyst,
         }
     }
 
@@ -514,9 +651,17 @@ impl Key for Option<i64> {
     }
 }
 
+impl Key for Option<NaiveDate> {
+    fn bad(&self) -> bool {
+        self.is_none()
+    }
+}
+
 /// A column's Rust type: its Arrow type and how a run of values becomes one array.
 trait Col: Sized {
     const NULLABLE: bool = true;
+    /// [`Self::NULLABLE`] of a key column: false where [`Key::bad`] refuses a null.
+    const NULLABLE_KEY: bool = Self::NULLABLE;
     /// Whether a nullable column's value is there.
     fn set(&self) -> bool {
         true
@@ -606,6 +751,7 @@ impl Col for Option<Decimal> {
 }
 
 impl Col for Option<NaiveDate> {
+    const NULLABLE_KEY: bool = false;
     fn set(&self) -> bool {
         self.is_some()
     }
@@ -742,6 +888,24 @@ impl Col for Vec<Source> {
     }
 }
 
+/// Whether column `name` of a row keyed by `keys` may be null.
+const fn nulls<C: Col>(name: &str, keys: &[&str]) -> bool {
+    let name = name.as_bytes();
+    let mut i = 0;
+    while i < keys.len() {
+        let key = keys[i].as_bytes();
+        let mut at = 0;
+        while at < key.len() && at < name.len() && key[at] == name[at] {
+            at += 1;
+        }
+        if at == key.len() && at == name.len() {
+            return C::NULLABLE_KEY;
+        }
+        i += 1;
+    }
+    C::NULLABLE
+}
+
 const fn count_nullable(columns: &[(&str, bool)]) -> usize {
     let (mut n, mut i) = (0, 0);
     while i < columns.len() {
@@ -767,6 +931,84 @@ const fn nullable<const N: usize>(columns: &[(&'static str, bool)]) -> [&'static
     out
 }
 
+/// `product`'s `column`, its `unit` metadata what its number counts, in the
+/// words of a plugin's manifest (`taji_plugin`'s `Unit`), where that is one
+/// thing on every row. `chains` names an option's row on a leg set too.
+pub(crate) fn counted(product: &str, column: Field) -> Field {
+    let unit = match (product, column.name().as_str()) {
+        ("details", "strike" | "eps_ttm" | "high_52w" | "low_52w" | "dividend_per_share")
+        | ("bars" | "trades_tape" | "index_daily", "open" | "high" | "low" | "close" | "vwap")
+        | (
+            "quotes",
+            "bid" | "ask" | "last" | "prev_close" | "change" | "session_close" | "session_change",
+        )
+        | ("trades" | "insider_trades", "price")
+        | (
+            "chains",
+            "strike" | "bid" | "ask" | "mid" | "last" | "spot" | "theo" | "breakeven" | "intrinsic"
+            | "time_value" | "distance",
+        )
+        | ("legs", "net_bid" | "net_ask" | "net_mid")
+        | ("instrument", "tick_size" | "strike")
+        | ("ipos", "price_low" | "price_high" | "offer_price")
+        | ("ratings", "target_from" | "target_to" | "price_then")
+        | ("screener" | "constituents", "last" | "change")
+        | ("imbalance", "ref_price" | "indicative_price" | "auction_price")
+        | ("depth", "price" | "step")
+        | ("option_flow", "strike" | "price" | "bid" | "ask") => "price",
+        ("details", "market_cap")
+        | ("insider_trades" | "holdings", "value")
+        | (
+            "executive_comp",
+            "salary" | "bonus" | "stock_awards" | "option_awards" | "non_equity" | "other"
+            | "total",
+        )
+        | ("political_trades", "amount_min" | "amount_max")
+        | ("option_flow", "premium") => "usd",
+        ("details", "pe" | "pb" | "beta")
+        | (
+            "chains",
+            "iv" | "bid_iv" | "ask_iv" | "iv_spread" | "delta" | "std_dev" | "p_itm" | "p_otm"
+            | "p_be" | "p_itm_iv" | "p_otm_iv" | "p_be_iv" | "p_be_short_iv",
+        ) => "ratio",
+        ("details", "dividend_yield")
+        | ("quotes", "change_pct" | "session_change_pct")
+        | (
+            "chains",
+            "to_breakeven_pct" | "distance_pct" | "spread_pct" | "bid_yield_pct" | "ask_yield_pct"
+            | "bid_yield_ann_pct" | "ask_yield_ann_pct",
+        )
+        | ("fundamentals", "growth_pct")
+        | ("earnings", "eps_surprise_pct" | "revenue_surprise_pct")
+        | ("insider_trades", "pct_holdings_change" | "return_since")
+        | ("holdings", "change_pct" | "pct_of_portfolio" | "pct_of_shares_out")
+        | ("ownership_stakes", "pct_of_class")
+        | ("screener", "change_pct")
+        | ("constituents", "weight" | "change_pct") => "percent",
+        (
+            "details",
+            "shares_outstanding" | "float" | "avg_volume_30d" | "avg_volume_2w" | "avg_volume_3m"
+            | "avg_volume_1y",
+        )
+        | ("ownership_stakes" | "ipos", "shares")
+        | ("imbalance", "paired_qty" | "imbalance_qty") => "shares",
+        (
+            "chains",
+            "volume" | "open_interest" | "bid_size" | "ask_size" | "last_size" | "qty_step"
+            | "min_qty",
+        )
+        | ("legs", "ratio")
+        | ("option_flow", "size") => "contracts",
+        ("bars" | "screener", "trade_count")
+        | ("trades_tape", "trades")
+        | ("depth", "count")
+        | ("estimates", "analysts")
+        | ("news", "reactions") => "count",
+        _ => return column,
+    };
+    column.with_metadata([("unit".to_owned(), unit.to_owned())])
+}
+
 macro_rules! product {
     // A product whose fills are not its nullable columns: its `Filled` is written beside it.
     (filled_apart $(#[$m:meta])* $name:ident keys[$($k:ident),+] { $($(#[$cm:meta])* $col:ident : $t:ty),+ $(,)? }) => {
@@ -782,12 +1024,14 @@ macro_rules! product {
             #[serde(deny_unknown_fields)]
             pub struct Row { $($(#[$cm])* pub $col: $t),+ }
 
+            const KEYS: &[&str] = &[$(stringify!($k)),+];
+
             $($fills)*
 
             #[must_use]
             pub fn schema() -> SchemaRef {
                 Arc::new(Schema::new(vec![
-                    $(Field::new(stringify!($col), <$t as Col>::dtype(), <$t as Col>::NULLABLE)),+
+                    $(counted(stringify!($name), Field::new(stringify!($col), <$t as Col>::dtype(), nulls::<$t>(stringify!($col), KEYS)))),+
                 ]))
             }
 
@@ -812,14 +1056,14 @@ macro_rules! product {
     };
     ($(#[$m:meta])* $name:ident keys[$($k:ident),+] { $($col:ident : $t:ty),+ $(,)? }) => {
         product!(@mod $(#[$m])* $name keys[$($k),+] { $($col: $t),+ } {
-            const COLUMNS: &[(&str, bool)] = &[$((stringify!($col), <$t as Col>::NULLABLE)),+];
+            const COLUMNS: &[(&str, bool)] = &[$((stringify!($col), nulls::<$t>(stringify!($col), KEYS))),+];
 
             /// The optional columns a provider fills: every nullable one.
             pub const FILLS: &[&str] = &nullable::<{ count_nullable(COLUMNS) }>(COLUMNS);
 
             impl crate::read::Filled for Row {
                 fn filled(&self) -> Vec<&'static str> {
-                    [$((<$t as Col>::NULLABLE && Col::set(&self.$col)).then_some(stringify!($col))),+]
+                    [$((nulls::<$t>(stringify!($col), KEYS) && Col::set(&self.$col)).then_some(stringify!($col))),+]
                         .into_iter()
                         .flatten()
                         .collect()
@@ -880,10 +1124,14 @@ product! {
     }
 }
 
+/// The `provider` of a row the kernel worked out.
+pub const TAJI: &str = "taji";
+
 product! {
     /// `kind`: income|balance|cash_flow|ratios|short_interest|short_volume|float|analyst;
     /// `period`: annual|quarterly|ttm|snapshot|day; `unit`: a money line's ISO 4217 code
-    /// (usd, jpy)|shares|ratio|percent|count; `provider` the row's.
+    /// (usd, jpy)|shares|ratio|percent|count; `provider` the row's, `taji` one
+    /// the kernel worked out.
     fundamentals keys[symbol, knowable_utc, kind, period, unit, line] {
         symbol: String, item: String, knowable_utc: i64, kind: Option<FundamentalKind>, period: Option<Period>, period_end_date: Date,
         fiscal_year: T, fiscal_quarter: T, line: Option<Line>, value: D, unit: Option<Unit>,
@@ -1000,6 +1248,39 @@ product! {
 }
 
 product! {
+    /// Analysts' consensus of one `line` (revenue|eps|ebitda|ebit|net_income)
+    /// of one fiscal period, as it stands when read; `period`:
+    /// annual|quarterly; `analysts` how many it is of; `unit` as in
+    /// `fundamentals`, null where the provider does not say.
+    estimates keys[symbol, knowable_utc, period, period_end_date, line] {
+        symbol: String, item: String, knowable_utc: i64, period: Option<Period>,
+        period_end_date: Date, fiscal_year: T, fiscal_quarter: T, line: Option<EstimateLine>,
+        low: D, mean: D, high: D, analysts: T, unit: Option<Unit>, provider: S,
+    }
+}
+
+product! {
+    /// One firm's action on one stock; `action`:
+    /// upgrade|downgrade|initiate|maintain|reiterate, null on a target alone;
+    /// `target_*` in the stock's currency, `price_then` its price when the
+    /// action was published; `date` New York's.
+    ratings keys[symbol, knowable_utc, firm] {
+        symbol: String, item: String, knowable_utc: i64, date: Date, firm: String, analyst: S,
+        action: Option<RatingAction>, grade_from: S, grade_to: S, target_from: D, target_to: D,
+        price_then: D, url: S, provider: S,
+    }
+}
+
+product! {
+    /// One turn of one earnings call, in order; on a list of calls `turn`,
+    /// `speaker` and `text` are null.
+    transcripts keys[symbol, knowable_utc, fiscal_year, fiscal_quarter] {
+        symbol: String, item: String, knowable_utc: i64, fiscal_year: T, fiscal_quarter: T,
+        date: Date, turn: T, speaker: S, text: S, provider: S,
+    }
+}
+
+product! {
     /// One economic event of one instant: `event` is a headline event's
     /// `<release>.<event>`, else the calendar's `<country lower>.<slug of its
     /// name>`. `title` is the event's own name (`CPI MoM`); `name` the
@@ -1009,9 +1290,9 @@ product! {
     /// whose `actual`, `prior` and `prior_revised_from` they are; `estimate` is
     /// the calendar's. `verdict` is beat|miss|inline of `actual` against
     /// `estimate` by the event's direction, null where either is missing or the
-    /// event has none. On a release-dated row `unit` is
-    /// percent|thousands|count|usd_millions and `transform` lin|chg|pch|pc1,
-    /// what `actual` and `prior` are of `series`.
+    /// event has none. `unit` is percent|thousands|count|usd_millions, null
+    /// where the provider does not say which; on a release-dated row `transform`
+    /// lin|chg|pch|pc1 is what `actual` and `prior` are of `series`.
     economic keys[event, knowable_utc] {
         event: String, knowable_utc: i64, release: S, release_id: T, name: S, title: String,
         country: S, date: Date, time_utc: T, period: Date, actual: D, estimate: D, prior: D,
@@ -1135,8 +1416,8 @@ product! {
 }
 
 product! {
-    /// One member of an index, largest `weight` first; `weight` a percent of
-    /// the index; `last`, `change`, `change_pct` and `delayed` the day's
+    /// One member of an index or a fund, largest `weight` first; `weight` a
+    /// percent of the whole; `last`, `change`, `change_pct` and `delayed` the day's
     /// figures, null where no quote answers; `sources` as in `details`.
     constituents keys[symbol, knowable_utc] {
         symbol: String, name: S, sector: S, industry: S, weight: D, last: D, change: D,
@@ -1200,6 +1481,9 @@ mod tests {
             ownership_stakes,
             executive_comp,
             political_trades,
+            estimates,
+            ratings,
+            transcripts,
             constituents,
             ipos,
             screener,
@@ -1704,7 +1988,7 @@ mod tests {
     }
 
     #[test]
-    fn a_row_without_its_key_is_refused() {
+    fn a_row_without_its_key_is_refused_and_a_key_is_not_nullable_and_no_fill() {
         let ok = |r: Result<RecordBatch, ArrowError>| assert!(r.is_ok());
         let no = |r: Result<RecordBatch, ArrowError>| assert!(r.is_err());
         let i = instrument::Row {
@@ -1842,6 +2126,486 @@ mod tests {
             symbol: String::new(),
             ..e
         }]));
+
+        // An estimate names its period, that period's end and its line; its unit,
+        // a bare target's action and a listed call's turn may be null.
+        let estimate = estimates::Row {
+            symbol: "SYNA".into(),
+            knowable_utc: 1,
+            period: Some(Period::Quarterly),
+            period_end_date: Some(ymd(2027, 3, 31)),
+            line: Some(EstimateLine::Eps),
+            mean: Some(dec("1.25")),
+            ..Default::default()
+        };
+        let batch = estimates::to_batch(std::slice::from_ref(&estimate)).unwrap();
+        round_trip(&batch, &estimates::schema(), 1);
+        assert_eq!(batch.column_by_name("unit").unwrap().null_count(), 1);
+        for unkeyed in [
+            estimates::Row {
+                period: None,
+                ..estimate.clone()
+            },
+            estimates::Row {
+                period_end_date: None,
+                ..estimate.clone()
+            },
+            estimates::Row {
+                line: None,
+                ..estimate
+            },
+        ] {
+            assert!(
+                estimates::to_batch(std::slice::from_ref(&unkeyed)).is_err(),
+                "{unkeyed:?}"
+            );
+        }
+        let rating = ratings::Row {
+            symbol: "SYNA".into(),
+            knowable_utc: 1,
+            firm: "Example Securities".into(),
+            target_to: Some(dec("120")),
+            ..Default::default()
+        };
+        let batch = ratings::to_batch(std::slice::from_ref(&rating)).unwrap();
+        round_trip(&batch, &ratings::schema(), 1);
+        assert_eq!(batch.column_by_name("action").unwrap().null_count(), 1);
+        no(ratings::to_batch(&[ratings::Row {
+            firm: String::new(),
+            ..rating
+        }]));
+        let call = transcripts::Row {
+            symbol: "SYNA".into(),
+            knowable_utc: 1,
+            fiscal_year: Some(2026),
+            fiscal_quarter: Some(3),
+            ..Default::default()
+        };
+        let batch = transcripts::to_batch(&[call]).unwrap();
+        round_trip(&batch, &transcripts::schema(), 1);
+
+        // Nor is a key column nullable, or one a provider declares it fills; the
+        // same type outside the keys is both.
+        let nullable = |schema: SchemaRef, name: &str| {
+            let field = schema.field_with_name(name).expect("a column");
+            field.is_nullable()
+        };
+        for key in ["kind", "period", "unit", "line"] {
+            assert!(!nullable(fundamentals::schema(), key), "{key}");
+            assert!(!fundamentals::FILLS.contains(&key), "{key}");
+        }
+        for key in ["period", "period_end_date", "line"] {
+            assert!(!nullable(estimates::schema(), key), "{key}");
+            assert!(!estimates::FILLS.contains(&key), "{key}");
+        }
+        assert!(nullable(estimates::schema(), "unit") && estimates::FILLS.contains(&"unit"));
+        assert!(nullable(ratings::schema(), "action") && ratings::FILLS.contains(&"action"));
+        let filled = crate::read::Filled::filled(&ratings::Row {
+            action: Some(RatingAction::Upgrade),
+            ..Default::default()
+        });
+        assert_eq!(filled, ["action"]);
+    }
+
+    /// Every numeric column of every core product: what it counts, or why it
+    /// states no unit. A new column fails here until it is in one or the other.
+    #[test]
+    fn every_numeric_column_states_its_unit_or_why_it_has_none() {
+        use crate::capabilities::{DataProduct, UNLISTED};
+        use crate::read;
+        const INSTANT: &str = "an instant";
+        const ORDINAL: &str = "names a year, a quarter or a place in an order";
+        const DELAY: &str = "seconds";
+        const SIDE: &str = "a sign, 1 or -1";
+        const BY_CLASS: &str = "shares, contracts or coins by the row's class, a currency pair's as its provider counts";
+        const BY_ROW: &str = "the row's own `unit` or `stat` says";
+        const MULTIPLIER: &str = "dollars per 1.0 of price per contract";
+        const LADDER: &str = "prices inside a list, each rung's `from` and `increment`";
+        const GREEK: &str =
+            "price per day, per point of volatility or rate, or per price: no unit's word";
+        const ISSUERS: &str = "the issuer's reporting currency, which the row does not name";
+        const ROW_CURRENCY: &str = "in the row's own `currency`, not always the quote's";
+        const RATIO_SIDE: &str = "one side of a ratio, nothing alone";
+        const SECURITIES: &str = "shares, or a derivative's or a bond's own amount, by row";
+        const NOT_A_FIGURE: &str = "a vendor's score, an id or a count of decimals";
+        const FACT: &str = "a company's fact, no figure of its stock";
+        let chain = [
+            ("price", "strike bid ask mid last spot theo breakeven"),
+            ("ratio", "iv bid_iv ask_iv delta std_dev"),
+            (
+                "ratio",
+                "p_itm p_otm p_be p_itm_iv p_otm_iv p_be_iv p_be_short_iv",
+            ),
+            (
+                "contracts",
+                "volume open_interest bid_size ask_size last_size qty_step min_qty",
+            ),
+            (MULTIPLIER, "multiplier"),
+            (GREEK, "gamma theta vega rho"),
+            (LADDER, "ticks spread_ticks"),
+        ];
+        let with = |own: &[(&'static str, &'static str)]| [&chain[..], own].concat();
+        let bars = vec![
+            ("price", "open high low close vwap"),
+            ("count", "trade_count"),
+            (BY_CLASS, "volume up_volume down_volume"),
+        ];
+        /// A product, its schema, then columns under their unit or their reason.
+        type Listed = (&'static str, SchemaRef, Vec<(&'static str, &'static str)>);
+        let listed: Vec<Listed> = vec![
+            ("bars", read::bars_schema(), bars.clone()),
+            ("bars stream", read::bars_stream_schema(), bars),
+            (
+                "chains",
+                read::chains_schema(),
+                with(&[
+                    ("price", "intrinsic time_value distance"),
+                    ("percent", "to_breakeven_pct distance_pct spread_pct"),
+                    (
+                        "percent",
+                        "bid_yield_pct ask_yield_pct bid_yield_ann_pct ask_yield_ann_pct",
+                    ),
+                    ("ratio", "iv_spread"),
+                ]),
+            ),
+            (
+                "legs",
+                read::legs_schema(),
+                with(&[("price", "net_bid net_ask net_mid"), ("contracts", "ratio")]),
+            ),
+            (
+                "quotes",
+                read::quotes_schema(),
+                vec![
+                    (
+                        "price",
+                        "bid ask last prev_close change session_close session_change",
+                    ),
+                    ("percent", "change_pct session_change_pct"),
+                    (BY_CLASS, "bid_size ask_size volume"),
+                    (INSTANT, "ts_init"),
+                    (DELAY, "delay_s"),
+                ],
+            ),
+            (
+                "trades",
+                read::trades_schema(),
+                vec![
+                    ("price", "price"),
+                    (BY_CLASS, "size"),
+                    (SIDE, "side"),
+                    (INSTANT, "ts_event ts_init"),
+                    (DELAY, "delay_s"),
+                ],
+            ),
+            (
+                "trades tape",
+                read::trades_tape_schema(),
+                vec![
+                    ("price", "open high low close"),
+                    ("count", "trades"),
+                    (BY_CLASS, "volume buy_volume sell_volume"),
+                    (INSTANT, "ts_init"),
+                ],
+            ),
+            (
+                "series",
+                read::series_schema(),
+                vec![("the row's `column` says", "value")],
+            ),
+            (
+                "instrument",
+                instrument::schema(),
+                vec![
+                    ("price", "tick_size strike"),
+                    (LADDER, "tick_schedule"),
+                    (MULTIPLIER, "multiplier"),
+                    (BY_CLASS, "quantity_step min_quantity"),
+                    (INSTANT, "knowable_utc last_trade_utc"),
+                ],
+            ),
+            ("search", search::schema(), vec![(INSTANT, "knowable_utc")]),
+            (
+                "details",
+                details::schema(),
+                vec![
+                    (
+                        "price",
+                        "strike eps_ttm high_52w low_52w dividend_per_share",
+                    ),
+                    ("usd", "market_cap"),
+                    ("ratio", "pe pb beta"),
+                    ("percent", "dividend_yield"),
+                    ("shares", "shares_outstanding float avg_volume_30d"),
+                    ("shares", "avg_volume_2w avg_volume_3m avg_volume_1y"),
+                    (BY_CLASS, "avg_volume_10d"),
+                    (FACT, "employees founded_year"),
+                    (NOT_A_FIGURE, "price_decimals price_fraction"),
+                    (INSTANT, "knowable_utc"),
+                ],
+            ),
+            (
+                "fundamentals",
+                fundamentals::schema(),
+                vec![
+                    ("percent", "growth_pct"),
+                    (BY_ROW, "value"),
+                    (ORDINAL, "fiscal_year fiscal_quarter"),
+                    (INSTANT, "knowable_utc"),
+                ],
+            ),
+            (
+                "news",
+                news::schema(),
+                vec![
+                    ("count", "reactions"),
+                    (NOT_A_FIGURE, "popularity"),
+                    (INSTANT, "knowable_utc published_utc updated_utc"),
+                ],
+            ),
+            (
+                "corporate_actions",
+                corporate_actions::schema(),
+                vec![
+                    (ROW_CURRENCY, "amount"),
+                    (RATIO_SIDE, "ratio_from ratio_to"),
+                    (INSTANT, "knowable_utc"),
+                ],
+            ),
+            (
+                "earnings",
+                earnings::schema(),
+                vec![
+                    ("percent", "eps_surprise_pct revenue_surprise_pct"),
+                    (ISSUERS, "eps_estimate eps_actual eps_surprise"),
+                    (ISSUERS, "revenue_estimate revenue_actual revenue_surprise"),
+                    (ORDINAL, "fiscal_year"),
+                    (INSTANT, "knowable_utc call_utc"),
+                ],
+            ),
+            (
+                "filings",
+                filings::schema(),
+                vec![(INSTANT, "knowable_utc")],
+            ),
+            (
+                "filing_sections",
+                filing_sections::schema(),
+                vec![(ORDINAL, "level"), (INSTANT, "knowable_utc")],
+            ),
+            (
+                "insider_trades",
+                insider_trades::schema(),
+                vec![
+                    ("price", "price"),
+                    ("usd", "value"),
+                    ("percent", "pct_holdings_change return_since"),
+                    (SECURITIES, "shares owned_after"),
+                    (ORDINAL, "line"),
+                    (INSTANT, "knowable_utc"),
+                ],
+            ),
+            (
+                "holdings",
+                holdings::schema(),
+                vec![
+                    ("usd", "value"),
+                    ("percent", "change_pct pct_of_portfolio pct_of_shares_out"),
+                    (SECURITIES, "shares change_shares"),
+                    (INSTANT, "knowable_utc"),
+                ],
+            ),
+            (
+                "ownership_stakes",
+                ownership_stakes::schema(),
+                vec![
+                    ("shares", "shares"),
+                    ("percent", "pct_of_class"),
+                    (ORDINAL, "amendment_number"),
+                    (INSTANT, "knowable_utc"),
+                ],
+            ),
+            (
+                "executive_comp",
+                executive_comp::schema(),
+                vec![
+                    (
+                        "usd",
+                        "salary bonus stock_awards option_awards non_equity other total",
+                    ),
+                    (ORDINAL, "year"),
+                    (INSTANT, "knowable_utc"),
+                ],
+            ),
+            (
+                "political_trades",
+                political_trades::schema(),
+                vec![("usd", "amount_min amount_max"), (INSTANT, "knowable_utc")],
+            ),
+            (
+                "estimates",
+                estimates::schema(),
+                vec![
+                    ("count", "analysts"),
+                    (BY_ROW, "low mean high"),
+                    (ORDINAL, "fiscal_year fiscal_quarter"),
+                    (INSTANT, "knowable_utc"),
+                ],
+            ),
+            (
+                "ratings",
+                ratings::schema(),
+                vec![
+                    ("price", "target_from target_to price_then"),
+                    (INSTANT, "knowable_utc"),
+                ],
+            ),
+            (
+                "transcripts",
+                transcripts::schema(),
+                vec![
+                    (ORDINAL, "fiscal_year fiscal_quarter turn"),
+                    (INSTANT, "knowable_utc"),
+                ],
+            ),
+            (
+                "economic",
+                economic::schema(),
+                vec![
+                    (BY_ROW, "actual estimate prior prior_revised_from"),
+                    (NOT_A_FIGURE, "release_id decimals"),
+                    (INSTANT, "knowable_utc time_utc"),
+                ],
+            ),
+            (
+                "ipos",
+                ipos::schema(),
+                vec![
+                    ("price", "price_low price_high offer_price"),
+                    ("shares", "shares"),
+                    (INSTANT, "knowable_utc"),
+                ],
+            ),
+            (
+                "screener",
+                screener::schema(),
+                vec![
+                    ("price", "last change"),
+                    ("percent", "change_pct"),
+                    ("count", "trade_count"),
+                    (BY_CLASS, "volume"),
+                    (ORDINAL, "rank"),
+                    (INSTANT, "knowable_utc"),
+                ],
+            ),
+            (
+                "statistics",
+                statistics::schema(),
+                vec![
+                    (BY_ROW, "price quantity"),
+                    (INSTANT, "ts_event ts_init ts_ref"),
+                    (DELAY, "delay_s"),
+                ],
+            ),
+            (
+                "imbalance",
+                imbalance::schema(),
+                vec![
+                    ("price", "ref_price indicative_price auction_price"),
+                    ("shares", "paired_qty imbalance_qty"),
+                    (INSTANT, "ts_event ts_init"),
+                ],
+            ),
+            (
+                "status",
+                status::schema(),
+                vec![(INSTANT, "ts_event ts_init")],
+            ),
+            (
+                "depth",
+                depth::schema(),
+                vec![
+                    ("price", "price step"),
+                    ("count", "count"),
+                    (BY_CLASS, "size peak largest refilled"),
+                    (ORDINAL, "level"),
+                    (INSTANT, "ts_event ts_init oldest confirmed"),
+                ],
+            ),
+            (
+                "option_flow",
+                option_flow::schema(),
+                vec![
+                    ("price", "strike price bid ask"),
+                    ("contracts", "size"),
+                    ("usd", "premium"),
+                    (MULTIPLIER, "multiplier"),
+                    (SIDE, "side"),
+                    (INSTANT, "ts_event ts_init ts_utc"),
+                ],
+            ),
+            (
+                "index_daily",
+                index_daily::schema(),
+                vec![
+                    ("price", "open high low close"),
+                    (INSTANT, "ts_utc knowable_utc"),
+                ],
+            ),
+            (
+                "constituents",
+                constituents::schema(),
+                vec![
+                    ("price", "last change"),
+                    ("percent", "weight change_pct"),
+                    (INSTANT, "knowable_utc"),
+                ],
+            ),
+        ];
+        const UNITS: [&str; 7] = [
+            "price",
+            "usd",
+            "shares",
+            "contracts",
+            "ratio",
+            "percent",
+            "count",
+        ];
+        /// Whether a column holds numbers, alone or within a list.
+        fn numbers(held: &DataType) -> bool {
+            match held {
+                DataType::List(item) => numbers(item.data_type()),
+                DataType::Struct(fields) => fields.iter().any(|f| numbers(f.data_type())),
+                held => held.is_numeric(),
+            }
+        }
+        for (product, schema, says) in &listed {
+            let mut want: Vec<(&str, Option<&str>)> = says
+                .iter()
+                .flat_map(|(said, columns)| {
+                    let unit = UNITS.contains(said).then_some(*said);
+                    columns.split(' ').map(move |column| (column, unit))
+                })
+                .collect();
+            let mut states: Vec<(&str, Option<&str>)> = (schema.fields().iter())
+                .map(|f| (f, f.metadata().get("unit").map(String::as_str)))
+                .filter(|(f, unit)| numbers(f.data_type()) || unit.is_some())
+                .map(|(f, unit)| (f.name().as_str(), unit))
+                .collect();
+            want.sort_unstable();
+            states.sort_unstable();
+            assert_eq!(
+                states, want,
+                "{product}: a stored sum is worked out by its columns' units, so moving one is breaking (docs/reference/compatibility.md)"
+            );
+        }
+        for product in DataProduct::ALL.iter().chain(&UNLISTED) {
+            assert!(
+                listed.iter().any(|(name, ..)| *name == product.wire()),
+                "{} lists no column",
+                product.wire()
+            );
+        }
     }
 
     #[test]

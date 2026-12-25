@@ -14,7 +14,7 @@ const { bindShell } = await import("@taji/plugin/test");
 const { useUndoNote } = await import("@taji/plugin/window");
 const { defaultKeys } = await import("@taji/kit/shell/keymap");
 
-/** The pane's note as a chart draws it: a refusal in red, else its words. */
+/** The window's note. */
 let note: ReturnType<typeof useUndoNote> = null;
 function Note() {
   note = useUndoNote();
@@ -78,7 +78,7 @@ afterEach(async () => {
 const legendProps = (indicators: unknown[]) =>
   ({
     chart: CHART, item: "equity:AAPL", symbol: "AAPL", timeframe: "5m", listing: { description: null, exchange: null }, liveness: "live", delay: null, source: "alpaca", lastTick: 1_790_710_200,
-    error: null, code: null, segments: [], gaps: [], draws: [], providers: [], pin: null, rows: [{ t: 1_790_709_900, o: 1, h: 1, l: 1, c: 1, v: 1 }], ha: null, style: "candles", boxSize: null, boxMethod: "ATR(14)",
+    error: null, code: null, segments: [], gaps: [], draws: [], pin: null, rows: [{ t: 1_790_709_900, o: 1, h: 1, l: 1, c: 1, v: 1 }], ha: null, style: "candles", boxSize: null, boxMethod: "ATR(14)",
     onBox: () => {}, hover: () => null, cursor: signal(), indicators, colours: ["#2962ff"], digits: 2, spec: { ...EQUITY, trades_as: { Equity: { symbol: "AAPL" } } }, strips: indicators.map(() => -1), bands: [],
     compares: [], legs: [], zeroAt: 0, onUncompare: () => {}, hidden: new Set(), onHide: () => {}, moves: () => [], quoted: null, onTitle: () => {},
   }) as never;
@@ -118,7 +118,7 @@ test("the bare-name custom's chevron reads desk/<desk>/indicators/<name>/version
   await act(async () => items[1]!.click());
   expect(posts).toEqual([{ path: "desk/d/indicators/pulse/seat", body: { version: 1 } }]);
   await until(() => note?.text === "Now runs @1.");
-  expect([note?.refused, said]).toEqual([null, []]);
+  expect([note?.refused, said]).toEqual([false, []]);
 });
 
 test("a refused pick says the kernel's sentence: a version held uncompiled is 422", async () => {
@@ -127,7 +127,7 @@ test("a refused pick says the kernel's sentence: a version held uncompiled is 42
   answer = { status: 422, body: { error: "compile", reason: "@1 did not compile; write it again" } };
   await pick(1);
   await until(() => said.length > 0);
-  expect(said).toEqual(["422 · compile: @1 did not compile; write it again"]);
+  expect(said).toEqual(["@1 did not compile; write it again"]);
 });
 
 async function faultCard() {
@@ -155,7 +155,7 @@ test("a faulted custom's card offers Revert to the newest version below the seat
   await act(async () => revert.click());
   expect(posts).toEqual([{ path: "desk/d/indicators/pulse/seat", body: { version: 1 } }]);
   await until(() => note?.text === "Now runs @1.");
-  expect([note?.refused, said]).toEqual([null, []]);
+  expect([note?.refused, said]).toEqual([false, []]);
 });
 
 test("a faulted custom with no version below the seated one that runs offers no Revert", async () => {
@@ -216,7 +216,7 @@ test("a faulted custom's Show as table opens a provisional table of its input ba
   const again = await faultCard();
   await act(async () => again.querySelector<HTMLButtonElement>('[data-eid="pane.legend.table"]')!.click());
   await until(() => said.length > 0);
-  expect(said).toEqual(["422 · bad_props: no such column"]);
+  expect(said).toEqual(["No such column"]);
 });
 
 test("a faulted custom's card names any other kind as the kernel does", async () => {

@@ -1346,6 +1346,27 @@ const COVERS: &[(&str, &str, &str, &str, &str)] = &[
     ),
     (
         "product",
+        "estimates",
+        "docs/api/README.md#the-catalog",
+        "",
+        "references/data.md#every-product",
+    ),
+    (
+        "product",
+        "ratings",
+        "docs/api/README.md#the-catalog",
+        "",
+        "references/data.md#every-product",
+    ),
+    (
+        "product",
+        "transcripts",
+        "docs/api/README.md#the-catalog",
+        "",
+        "references/data.md#every-product",
+    ),
+    (
+        "product",
         "fundamentals",
         "docs/api/README.md#the-catalog",
         "",
@@ -1678,6 +1699,24 @@ const UNCOVERED: &[(&str, &str, &[&str], &str)] = &[
     (
         "product",
         "political_trades",
+        &["example"],
+        "no keyless source to capture: only a linked provider serves it",
+    ),
+    (
+        "product",
+        "estimates",
+        &["example"],
+        "no keyless source to capture: Yahoo serves it keyless off the network, which a capture turns off",
+    ),
+    (
+        "product",
+        "ratings",
+        &["example"],
+        "no keyless source to capture: Yahoo serves it keyless off the network, which a capture turns off",
+    ),
+    (
+        "product",
+        "transcripts",
         &["example"],
         "no keyless source to capture: only a linked provider serves it",
     ),

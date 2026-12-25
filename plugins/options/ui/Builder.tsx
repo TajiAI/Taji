@@ -4,7 +4,7 @@
 // is saved: Create strategy, Rename and the snapshot are disabled, saying so. Every draft write waits on the stage (null
 // stage: disabled, saying so) and on an option account.
 import { useEffect, useState } from "react";
-import { Act, textOf, useNode } from "@taji/plugin";
+import { Act, textOf, useNode, usePinnedNode } from "@taji/plugin";
 import type { DraftNode } from "@taji/plugin/kit";
 import BuilderEditor from "./BuilderEditor";
 import BuilderPresets, { INTRO, type PresetsAnswer } from "./BuilderPresets";
@@ -21,7 +21,7 @@ export default function Builder({ underlying: item, onUnderlying }: { underlying
   const underlying = textOf(item);
   const door = useDraftDoor();
   const draft = useNode<DraftNode | null>(door.account ? `trading/${door.account}/draft` : null).data;
-  const legs = draftLegs(draft, underlying);
+  const legs = draftLegs(draft, item);
   const [page, setPage] = useState<Page>(() => (legs.length ? "editor" : "home"));
   // The draft read lands after the first render: a held spread opens the editor.
   const held = legs.length > 0;
@@ -30,7 +30,7 @@ export default function Builder({ underlying: item, onUnderlying }: { underlying
   }, [held]);
   const [from, setFrom] = useState<Page>("home");
   const [named, setNamed] = useState<{ id: string; name: string } | null>(null);
-  const presets = useNode<PresetsAnswer>(page === "presets" ? presetsPath(item) : null);
+  const presets = usePinnedNode<PresetsAnswer>("chains", page === "presets" ? presetsPath(item) : null);
 
   const open = (to: Page, came: Page) => {
     setFrom(came);

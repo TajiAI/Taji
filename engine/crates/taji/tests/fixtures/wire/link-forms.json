@@ -1341,6 +1341,84 @@
       "after_open": null,
       "again": null,
       "brief": {
+        "need": "A Financial Modeling Prep account and its API key. The free plan has statements, earnings and daily prices; news, the economic calendar and live prices need a paid one.",
+        "never": "Financial Modeling Prep is data, not a brokerage: this key places no orders and reads no account.",
+        "reads": "Taji reads market data only.",
+        "why": "Company financials, analyst targets, earnings, news, disclosures and the economic calendar from one key, with prices of stocks, indexes, crypto and forex."
+      },
+      "env": null,
+      "fields": [
+        {
+          "default": null,
+          "held": false,
+          "help": null,
+          "kind": "secret",
+          "label": "API key",
+          "name": "key",
+          "on": null
+        }
+      ],
+      "form": "fmp",
+      "group": "Data providers",
+      "holds": {},
+      "hosts": [],
+      "kind": "fields",
+      "lede": "Paste the API key; Taji seals it in your vault.",
+      "next": "Paste the API key",
+      "opens": [],
+      "pairs": false,
+      "paste": false,
+      "plugin": "fmp",
+      "post": {
+        "body": {
+          "provider": "fmp"
+        },
+        "route": "link/data/link"
+      },
+      "record": null,
+      "redo": null,
+      "refusals": {},
+      "relink": null,
+      "risk": "Your plan's own limits apply: the free plan answers 250 requests a day. What your plan lacks passes to your next provider.",
+      "sources": [
+        [
+          "Choose a plan",
+          "https://site.financialmodelingprep.com/developer/docs/pricing"
+        ],
+        [
+          "Get a key",
+          "https://site.financialmodelingprep.com/developer/docs/dashboard"
+        ]
+      ],
+      "steps": [
+        {
+          "fails": [],
+          "id": "plan",
+          "open": "https://site.financialmodelingprep.com/developer/docs/pricing",
+          "say": "Make a Financial Modeling Prep account and pick a plan; the free one works.",
+          "title": "Choose a plan",
+          "wait_s": null,
+          "yours": true
+        },
+        {
+          "fails": [],
+          "id": "key",
+          "open": "https://site.financialmodelingprep.com/developer/docs/dashboard",
+          "say": "In your Financial Modeling Prep dashboard, copy your API key.",
+          "title": "Copy your API key",
+          "wait_s": null,
+          "yours": false
+        }
+      ],
+      "title": "Financial Modeling Prep",
+      "waiting": null
+    },
+    {
+      "act": "Link",
+      "after": null,
+      "after_open": null,
+      "again": null,
+      "brief": {
         "need": "A free FRED API key from the St. Louis Fed.",
         "never": "FRED is data, not a brokerage: this key places no orders and reads no account.",
         "reads": "Taji reads economic series only.",

@@ -40,6 +40,8 @@ const realFetch = globalThis.fetch;
 let posts: { path: string; body: unknown }[] = [];
 let moveStatus = 200;
 let moveBody: unknown = { node: "desk/d/layout" };
+/** The reads out: a test that needs one answered answers it. */
+let reads: { path: string; answer: (response: Response) => void }[] = [];
 let host: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 
@@ -49,7 +51,7 @@ beforeAll(() => {
     return this.matches(".grid") ? ({ x: 0, y: 0, left: 0, top: 0, width: 960, height: 480, right: 960, bottom: 480 } as DOMRect) : realRect.call(this);
   };
   globalThis.fetch = ((url: RequestInfo | URL, init?: RequestInit) => {
-    if (init?.method !== "POST") return new Promise<Response>(() => {});
+    if (init?.method !== "POST") return new Promise<Response>((answer) => void reads.push({ path: String(url).replace("/read/", ""), answer }));
     const path = String(url).replace("/verb/", "");
     posts.push({ path, body: JSON.parse(String(init.body)) });
     const isMove = path.endsWith("/move_pane");
@@ -62,6 +64,7 @@ afterAll(() => {
 });
 beforeEach(async () => {
   posts = [];
+  reads = [];
   moveStatus = 200;
   moveBody = { node: "desk/d/layout" };
   host = document.body.appendChild(document.createElement("div"));
@@ -132,7 +135,6 @@ test("release posts one move_pane: right of the target's active pane, and a tab 
   await settle();
   expect(moves()).toEqual([{ path: "desk/d/layout/move_pane", body: { pane_id: 2, position: "right", anchor_pane_id: 1 } }]);
   expect(ghost()).toBeNull();
-  expect(dropEl().hidden).toBe(true);
 
   posts = [];
   await press(tabOf(4), 800, 260);
@@ -140,6 +142,34 @@ test("release posts one move_pane: right of the target's active pane, and a tab 
   await release(200, 10);
   await settle();
   expect(moves()).toEqual([{ path: "desk/d/layout/move_pane", body: { pane_id: 4, position: "tab", anchor_pane_id: 1 } }]);
+});
+
+test("a dropped pane's preview stays through its post and the reread until the layout lands, never cleared by a press after it", async () => {
+  await press(headOf(2), 600, 100);
+  await move(440, 200);
+  await release(440, 200);
+  const at = `calc(25% + ${gap} / 2)`;
+  expect([dropEl().hidden, dropEl().style.left]).toEqual([false, at]);
+  await settle();
+  expect(moves().length).toBe(1);
+  await press(headOf(1), 100, 10);
+  await release(100, 10);
+  expect([dropEl().hidden, dropEl().style.left]).toEqual([false, at]);
+  await act(async () => {
+    for (const read of reads.filter((one) => one.path === "desk/d/layout")) read.answer(new Response(JSON.stringify(desk())));
+  });
+  await until(() => dropEl().hidden === true);
+  expect(dropEl().hidden).toBe(true);
+});
+
+test("a refused drop's preview goes with the refusal", async () => {
+  moveStatus = 409;
+  moveBody = { error: "no_room", reason: "a pane there would sit under its least size" };
+  await press(headOf(2), 600, 100);
+  await move(440, 200);
+  await release(440, 200);
+  await until(() => dropEl().hidden === true);
+  expect(dropEl().hidden).toBe(true);
 });
 
 test("Escape, a release off every pane, and a pane's own stack post nothing", async () => {
@@ -273,8 +303,8 @@ test("a drop on another layout's tab is move_pane {layout} with no anchor, and a
   bar.dataset.eid = "toolbar.layouts";
   bar.innerHTML = '<button role="tab" data-eid="toolbar.layouts.2"></button><button role="tab" data-eid="toolbar.layouts.1"></button>';
   queryClient.setQueryData(["read", "desk/d/layouts"], [
-    { id: 1, name: "One", active: true, symbol: null, timeframe: null },
-    { id: 2, name: "Two", active: false, symbol: null, timeframe: null },
+    { id: 1, name: "One", active: true, symbol: null, timeframe: null, panes: [1, 2, 3, 4] },
+    { id: 2, name: "Two", active: false, symbol: null, timeframe: null, panes: [7] },
   ]);
   await settle();
   const [two, one] = [...bar.children] as HTMLElement[];
@@ -303,15 +333,15 @@ test("held 500 ms on another layout's tab it is picked once; a drop on that tab 
   bar.dataset.eid = "toolbar.layouts";
   bar.innerHTML = '<button role="tab" data-eid="toolbar.layouts.2"></button>';
   queryClient.setQueryData(["read", "desk/d/layouts"], [
-    { id: 1, name: "One", active: true, symbol: null, timeframe: null },
-    { id: 2, name: "Two", active: false, symbol: null, timeframe: null },
+    { id: 1, name: "One", active: true, symbol: null, timeframe: null, panes: [1, 2, 3, 4] },
+    { id: 2, name: "Two", active: false, symbol: null, timeframe: null, panes: [7] },
   ]);
   await settle();
   const picks = () => posts.filter((post) => post.path.endsWith("/layouts/pick"));
   const rows = () =>
     queryClient.setQueryData(["read", "desk/d/layouts"], [
-      { id: 1, name: "One", active: true, symbol: null, timeframe: null },
-      { id: 2, name: "Two", active: false, symbol: null, timeframe: null },
+      { id: 1, name: "One", active: true, symbol: null, timeframe: null, panes: [1, 2, 3, 4] },
+      { id: 2, name: "Two", active: false, symbol: null, timeframe: null, panes: [7] },
     ]);
   // The tab's hold timer on a fake clock: not picked a tick short of HOLD_MS, picked at it.
   const held = async () => {

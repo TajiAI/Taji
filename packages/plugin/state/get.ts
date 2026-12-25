@@ -9,7 +9,8 @@ import type { MarketEvent } from "./socket";
 export type Refusal = { status: number; body: unknown };
 /** A `json` frame's parsed body; `done` gets it beside an empty table. */
 type Body = { body: unknown };
-type Asked = { product: string; query: string; done(table: Table, refusal: Refusal | null, json?: Body): void };
+/** `cursor`: where the next page of `table` starts, null where it is the whole answer. */
+type Asked = { product: string; query: string; done(table: Table, refusal: Refusal | null, json?: Body, cursor?: string | null): void };
 
 const asked = new Map<string, Asked>();
 const TOKEN_REFUSED: Refusal = { status: 401, body: { error: "unauthorized", reason: "the kernel refused this page's token (it was relaunched); open Taji again" } };
@@ -23,7 +24,7 @@ function frame(header: MarketEvent, arrow: Uint8Array | null): void {
   const one = asked.get(id);
   if (!one || (header.type !== "rows" && header.type !== "json" && header.type !== "error")) return;
   asked.delete(id);
-  if (header.type === "rows") one.done(arrow ? tableFromIPC(arrow) : new Table(), null);
+  if (header.type === "rows") one.done(arrow ? tableFromIPC(arrow) : new Table(), null, undefined, header.cursor);
   else if (header.type === "json") one.done(new Table(), null, { body: header.body });
   else one.done(new Table(), { status: Number(header.status), body: header.error });
 }

@@ -1,0 +1,27 @@
+id = "madepy"
+name = "Made level"
+version = "0.1.0"
+taji = ">=0.4, <0.5"
+
+[process]
+run = ["main.py"]
+
+[process.python]
+
+[grants]
+reads = ["bars"]
+
+[[sources]]
+id = "madepy"
+reads = [{ class = "equity", product = "madepy.level", span = "history" }]
+
+[[products]]
+name = "level"
+description = "One fixed level, scaled."
+shape = "values"
+needs = [{ product = "bars", span = "history" }]
+words = [{ name = "scale", type = "float", default = 1.0, min = 0.0, doc = "What the level is multiplied by." }]
+columns = [
+  { name = "ts_utc", type = "int" },
+  { name = "level", type = "float" },
+]

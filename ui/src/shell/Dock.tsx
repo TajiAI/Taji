@@ -20,7 +20,7 @@ import { Item } from "@taji/kit/ui/bar";
 import Float from "@taji/kit/ui/Float";
 import { drawer } from "@taji/kit/shell/motion";
 import { tipKeys, useKeymap } from "@taji/kit/shell/keymap";
-import { MenuPop } from "@taji/kit/ui/Pop";
+import { MenuPop, PopoverTrigger } from "@taji/kit/ui/Pop";
 import Said, { useSaid } from "@taji/kit/ui/Said";
 import { dragKind, isKindDragging, landKind, onKindDrag } from "./dragPane";
 import { GalleryPop, placed, useGalleryDrawn, usePins } from "./Gallery";
@@ -222,7 +222,7 @@ export default function Dock({ deskId, onAgent }: { deskId: string; onAgent: () 
             </>
           )}
           <Popover.Root open={gallery} onOpenChange={setGallery}>
-            <Item render={<Popover.Trigger />} className="dock-app" data-eid="dock.library" aria-label="All panes" data-tip="All panes" data-tip-side={toward}>
+            <Item render={<PopoverTrigger />} className="dock-app" data-eid="dock.library" aria-label="All panes" data-tip="All panes" data-tip-side={toward}>
               <LayoutGrid size={16} strokeWidth={1.75} aria-hidden="true" />
             </Item>
             <GalleryPop deskId={deskId} side={toward} onLeave={() => setGallery(false)} />

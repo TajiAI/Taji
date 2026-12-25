@@ -1,6 +1,7 @@
 // A range preset sets the interval, then the window: the view, the new series, its older bars and the kernel's range each
 // land on their own. Whichever order they come in, the pane ends on the range the kernel holds.
 import { afterAll, afterEach, beforeAll, expect, jest, test } from "bun:test";
+import { fakeTimers } from "@taji/kit/test/clock";
 import { quiet, registerDom, until } from "@taji/kit/test/dom";
 
 registerDom();
@@ -74,7 +75,12 @@ async function mount() {
     const asked = () => sent.findLast((ask) => ask.type === "stream" && ask.product === "bars" && ask.timeframe === timeframe);
     await until(() => asked() !== undefined);
     const bars = Array.from({ length: from - to }, (_, i) => ({ symbol: "SPY", timeframe, t: at(name, from - 1 - i), o: 100, h: 101, l: 99, c: 100, v: 10, closed: true }));
-    await act(async () => live().frame({ type: "rows", id: asked()!.id, history: true, ...(load && { load: true }) }, barRows(bars)));
+    const { id } = asked()!;
+    await act(async () => {
+      live().frame({ type: "rows", id, history: true, ...(load && { load: true }) }, barRows(bars));
+      // The kernel says a load's status right after its rows (`drain`, wire/ws.rs).
+      live().frame({ type: "status", id, provider: "alpaca", liveness: "live", delay_s: null, last_tick_utc: null, session: "regular", adjusted: true, error: null, code: null });
+    });
   };
   const settled = async () => {
     await quiet(() => JSON.stringify([box.querySelector<HTMLElement>("[data-i0]")?.dataset.i0, box.querySelector<HTMLElement>("canvas[data-bars]")?.dataset.bars]));
@@ -122,6 +128,13 @@ test("a range landing with an interval the pane still draws the old bars of is n
   expect(pane.drawn()).toEqual(wanted("1Y"));
 });
 
+test("a reload, whose newest bars come before its older ones, leaves the window where it was", async () => {
+  const pane = await mount();
+  for (const step of ["interval", "recent", "older", "range"] as const) await pane.land("1Y", step);
+  for (const step of ["recent", "older"] as const) await pane.land("1Y", step);
+  expect(pane.drawn()).toEqual(wanted("1Y"));
+});
+
 test("a preset picked again after another interval draws its range again", async () => {
   const pane = await mount();
   for (const step of ["interval", "recent", "older", "range"] as const) await pane.land("1Y", step);
@@ -144,7 +157,7 @@ test("a preset picked again after a zoom draws its range, though the kernel held
   for (const step of ["interval", "recent", "older", "range"] as const) await pane.land("1Y", step);
   const before = posted;
   const plot = pane.box.querySelector<HTMLElement>("[data-i0]")!;
-  jest.useFakeTimers();
+  fakeTimers();
   try {
     await act(async () => void plot.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 200, ctrlKey: true, clientX: 300, clientY: 100 })));
     // The zoom is posted once it has rested 250 ms.

@@ -8,12 +8,32 @@ import type * as DK from "./kit.d.ts";
 
 type Is<Real extends Declared, Declared> = Real;
 type None<K extends never> = K;
+type Every<T extends Record<keyof T, true>> = T;
+/** Per declared value: whether the real export of that name is assignable to it, so a value added to a declaration is checked without a line here. */
+type Assignable<Real, Declared, Skip extends PropertyKey = never> = { [K in Exclude<keyof Declared, Skip>]: K extends keyof Real ? (Real[K] extends Declared[K] ? true : false) : false };
 
 // Every declared value is a real export, the five held by name included.
 type Named = [None<Exclude<keyof typeof D, keyof typeof R>>, None<Exclude<keyof typeof DC, keyof typeof RC>>, None<Exclude<keyof typeof DK, keyof typeof RK>>];
 
+// Every value `@taji/plugin/kit` exports is declared, so `Values` holds each new one with no line here.
+type Whole = None<Exclude<keyof typeof RK, keyof typeof DK>>;
+
+/** A real prop the declaration leaves out: `Assignable` passes it, and a pane that takes it from the guide does not compile. */
+type PropsOf<F> = F extends (p: infer P) => unknown ? P : never;
+type Undeclared<K extends keyof typeof RK & keyof typeof DK> = Exclude<keyof PropsOf<(typeof RK)[K]>, keyof PropsOf<(typeof DK)[K]>>;
+// `deltaTip` is a sum's formula, which `Figure` alone fills.
+type Parts = None<Undeclared<"Stack" | "Grid" | "Card" | "Section" | "Slider" | "NumberInput" | "Tick" | "TakeawayRow"> | Exclude<Undeclared<"Stat">, "deltaTip">>;
+
 // Held by name alone: the declared signature differs from the real one on purpose.
 type ByName = [typeof R.definePlugin, typeof R.useProduct, typeof R.useRows, typeof R.useNode, typeof R.read];
+type ByNameKeys = { definePlugin: 0; useProduct: 0; useRows: 0; useNode: 0; read: 0 };
+
+type Values = [
+  Every<Assignable<typeof R, typeof D, keyof ByNameKeys>>,
+  Every<Assignable<typeof RC, typeof DC>>,
+  // `Table` is generic over its row: held by instantiation in `KitEntry`.
+  Every<Assignable<typeof RK, typeof DK, "Table">>,
+];
 
 type Plugin = [
   Is<R.PaneProps, D.PaneProps>,
@@ -27,6 +47,10 @@ type Plugin = [
   Is<R.DayQuote, D.DayQuote>,
   Is<typeof R.useBars, typeof D.useBars>,
   Is<typeof R.useQuotes, typeof D.useQuotes>,
+  Is<R.Quote, D.Quote>,
+  Is<typeof R.useQuote, typeof D.useQuote>,
+  Is<typeof R.usePin, typeof D.usePin>,
+  Is<typeof R.usePinnedNode, typeof D.usePinnedNode>,
   Is<typeof R.Refused, typeof D.Refused>,
   Is<typeof R.keep, typeof D.keep>,
   Is<typeof R.keepPane, typeof D.keepPane>,
@@ -77,6 +101,9 @@ type Kit = [
   Is<typeof R.compactNumber, typeof D.compactNumber>,
   Is<typeof R.providerName, typeof D.providerName>,
   Is<typeof R.INDICATIVE, typeof D.INDICATIVE>,
+  Is<typeof R.DelayedChip, typeof D.DelayedChip>,
+  Is<typeof R.TAJI, typeof D.TAJI>,
+  Is<typeof R.SourceMark, typeof D.SourceMark>,
 ];
 
 type Chart = [
@@ -103,6 +130,40 @@ type KitEntry = [
   Is<typeof RK.Segmented, typeof DK.Segmented>,
   Is<RK.TabItem, DK.TabItem>,
   Is<typeof RK.TabBar, typeof DK.TabBar>,
+  Is<RK.StackProps, DK.StackProps>,
+  Is<RK.GridProps, DK.GridProps>,
+  Is<RK.CardProps, DK.CardProps>,
+  Is<RK.SectionProps, DK.SectionProps>,
+  Is<RK.StatProps, DK.StatProps>,
+  Is<RK.SliderProps, DK.SliderProps>,
+  Is<RK.NumberInputProps, DK.NumberInputProps>,
+  Is<RK.TakeawayRowProps, DK.TakeawayRowProps>,
+  Is<RK.Format, DK.Format>,
+  Is<RK.Source, DK.Source>,
+  Is<RK.Binding, DK.Binding>,
+  Is<RK.Column, DK.Column>,
+  Is<RK.Tone, DK.Tone>,
+  Is<typeof RK.Figure, typeof DK.Figure>,
+  Is<typeof RK.Live, typeof DK.Live>,
+  Is<typeof RK.Words, typeof DK.Words>,
+  Is<typeof RK.Each, typeof DK.Each>,
+  Is<typeof RK.Listing, typeof DK.Listing>,
+  Is<typeof RK.Lines, typeof DK.Lines>,
+  Is<typeof RK.Candles, typeof DK.Candles>,
+  Is<typeof RK.Histogram, typeof DK.Histogram>,
+  Is<typeof RK.Profile, typeof DK.Profile>,
+  Is<typeof RK.Levels, typeof DK.Levels>,
+  Is<typeof RK.LevelTable, typeof DK.LevelTable>,
+  Is<typeof RK.Payoff, typeof DK.Payoff>,
+  Is<typeof RK.Smile, typeof DK.Smile>,
+  Is<typeof RK.SymbolInput, typeof DK.SymbolInput>,
+  Is<typeof RK.Choice, typeof DK.Choice>,
+  Is<typeof RK.Do, typeof DK.Do>,
+  Is<typeof RK.Show, typeof DK.Show>,
+  Is<typeof RK.AskAgent, typeof DK.AskAgent>,
+  Is<typeof RK.DraftOrder, typeof DK.DraftOrder>,
+  Is<typeof RK.printed, typeof DK.printed>,
+  Is<typeof RK.axisTicks, typeof DK.axisTicks>,
   Is<typeof RK.useScoped, typeof DK.useScoped>,
   Is<typeof RK.sortLine, typeof DK.sortLine>,
   Is<RK.Meta, DK.Meta>,
@@ -149,4 +210,4 @@ type KitEntry = [
   Is<typeof RK.X, typeof DK.X>,
 ];
 
-export type Held = [Named, ByName, Plugin, Kit, Chart, KitEntry];
+export type Held = [Named, Whole, Parts, ByName, Values, Plugin, Kit, Chart, KitEntry];

@@ -255,7 +255,7 @@ impl Tree {
                 refused: HashMap::new(),
                 zone: "America/New_York".into(),
                 store: None,
-                device_budget: None,
+                budget_under: None,
                 undo: (false, false),
                 looks,
                 defs: HashMap::new(),
@@ -355,6 +355,7 @@ pub fn boot_from_snapshot(
                         id: record.pane_id,
                         kind: kind.clone(),
                         props: record.props.clone(),
+                        unread: crate::stock_panes::unread(kind, &record.props),
                     }),
                 );
             }
@@ -379,6 +380,9 @@ pub fn boot_from_snapshot(
         |record: &IndicatorRecord| crate::kernel::rebind_indicator(host, tree.desk_id, record);
     let mut desk = Desk::from_record(meta, &tree.record, panes, &mut rebind)?;
     desk.notes = tree.notes.clone();
+    for answer in &mut desk.answers {
+        answer.unread = crate::stock_panes::unread(&answer.kind, &answer.props);
+    }
     let desks = Desks::from_records(vec![desk], Some(tree.desk_id))?;
     Ok((desks, tree, trading))
 }

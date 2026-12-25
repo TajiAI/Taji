@@ -18,17 +18,22 @@ export type DayQuote = {
   session_change: string | null;
   session_change_pct: string | null;
   next: { session: string; at: number } | null;
+  /** Who serves it, live or late, where the kernel says. */
+  provider?: string;
   delayed?: true;
   /** With `delayed`: who and how late. */
   delay?: Delay;
-  /** The stream is refused (`provider: "failed"` or an `error` frame): the kernel's words; a day shown is the seed's
-   *  one read, not live. */
+  /** The stream is refused (`provider: "failed"` or an `error` frame), or its seed is and no row has come: the kernel's
+   *  words; a day shown is the seed's one read, not live. */
   refused?: string;
   /** The refusal's `ReadError` tag (`not_served`), where the kernel gives one. */
   refused_code?: string;
   /** The stream's upstream lapsed (`liveness: "disconnected"`): its words. */
   lapsed?: string;
 };
+
+/** The session an extended move trades in, as a price line names it. */
+export const extendedWords = (session: DayQuote["session"]) => (session === "pre" ? "Pre-market" : session === "overnight" ? "Overnight" : session === "closed" ? "Closed" : "Post-market");
 
 /** The price `change` is of, beside it on every surface: the session's regular close once it ended, else the last. */
 export const priceOf = <T extends string | number>(quote: { session_close: T | null; last: T | null }): T | null => quote.session_close ?? quote.last;

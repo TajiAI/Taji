@@ -1,6 +1,6 @@
 // With no layer bound, `useLayers` renders its pane for nothing: its list is empty whatever the renderer does. The shown
 // answer's lease layers draw beside the chart's bindings, on the lease's chart and symbol only, and leave when another is recalled.
-import { afterAll, beforeAll, expect, mock, spyOn, test } from "bun:test";
+import { afterAll, beforeAll, expect, jest, mock, spyOn, test } from "bun:test";
 import { tableFromArrays, tableToIPC } from "apache-arrow";
 import * as windowSdk from "@taji/plugin/window";
 import { answered, registerDom } from "@taji/kit/test/dom";
@@ -224,6 +224,41 @@ test.each([
   // The legend's `.lg-fault` is a layer's `error` or `need` (Legend.tsx).
   expect(drawn.map((one) => [one.id, one.error, one.need])).toEqual([["b1", fault, null]]);
   await act(async () => root.unmount());
+});
+
+test("a new layer's legend row says what it reads while its first read waits, and its first streamed row draws before that read answers", async () => {
+  const OPEN = Date.UTC(2026, 8, 29, 13, 30) / 1000;
+  const bars = [0, 1, 2].map((k) => OPEN + k * 300);
+  const view = { view: { x0: OPEN * 1000, x1: (OPEN + 900) * 1000, y0: 90, y1: 110 }, lod: { msPerPx: 1000, pricePerPx: 0.01 } };
+  const walls = {
+    id: "toy",
+    version: "0.1.0",
+    layers: [{ id: "toy.walls", label: "Walls", product: "toy.levels", renderer: "taji.levels", shader: null, slot: "above", streams: true, style: [{ name: "emphasis", default: "wall" }], readiness: [{ class: "equity", missing: [], sentence: "Ready: option chains from Toy", short: "Ready · Toy" }] }],
+    products: [{ product: "toy.levels", shape: "values", columns: [{ name: "ts_utc" }, { name: "wall", ...PRICE }] }],
+  };
+  const bound = [{ id: "w1", meta: { definition: "toy.walls", reads: [{ product: "toy.levels", query: "symbols=equity:AAPL" }] } }] as unknown as Indicator[];
+  let drawn: Drawn[] = [];
+  function Probe() {
+    drawn = useLayers({ chart: "desk/d/chart/1", engine, canvas, lost: 0, indicators: bound, leased: none, hidden, times: bars, timeframe: "5m", session: null, mode: "linear", flip: false, palette: documentPalette(), camera, frame: () => view, price: String, onRasterStep: () => {}, onOverPrice: () => {}, foot: NO_FOOT });
+    return null;
+  }
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
+  client.setQueryData(["read", "plugins"], [walls]);
+  client.setQueryData(["read", "desk/d/chart/1/view"], { symbol: "equity:AAPL" });
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  jest.useFakeTimers();
+  try {
+    act(() => root.render(h(QueryClientProvider, { client }, h(Probe))));
+    act(() => void jest.advanceTimersByTime(100));
+    expect(drawn.map((one) => [one.note, one.built])).toEqual([["Reading option chains from Toy…", null]]);
+    const stream = sent.find((msg) => msg.type === "stream" && msg.product === "toy.levels")!;
+    const rows = tableFromArrays({ ts_utc: Float64Array.of(OPEN), knowable_utc: Float64Array.of(OPEN), wall: Float64Array.of(100) });
+    act(() => hear!.frame({ type: "rows", id: stream.id, seq: 1 } as never, tableToIPC(rows)));
+    expect([drawn[0]!.note, drawn[0]!.built?.shapes.segments?.[0]?.y0[0]]).toEqual([null, 100]);
+    act(() => root.unmount());
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 test("a bound taji.stats layer's drawn carries its foot band and its rows' names before any build", async () => {

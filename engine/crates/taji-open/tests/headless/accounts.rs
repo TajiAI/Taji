@@ -31,6 +31,7 @@ pub const COVERS: &[(&str, fn())] = &[
     ("link/data/budget", link_verbs_read_back_off_link),
     ("/read/approvals", parked_until_answered),
     ("approvals/{id}/approve", parked_until_answered),
+    ("approvals/{id}/edit", parked_until_answered),
     ("approvals/{id}/decline", parked_until_answered),
 ];
 
@@ -259,8 +260,9 @@ fn link_verbs_read_back_off_link() {
 
 /// The agent's token is refused the vault's sealing acts, and its asks for the
 /// vault's lifetime and an account's rename park: each waits in
-/// `/read/approvals` until the user declines it, and the wire token cannot
-/// approve it (only Taji's own window does), so nothing runs.
+/// `/read/approvals` until the user declines it, and the wire token can neither
+/// approve it nor take it into the ticket (only Taji's own window does), so
+/// nothing runs.
 #[test]
 fn parked_until_answered() {
     let mut kernel = boot();
@@ -301,9 +303,11 @@ fn parked_until_answered() {
     assert_eq!(kernel.vault(), ("unsealed".into(), json!(12)));
 
     let id = park(&mut kernel, "vault/ttl", lifetime);
-    let (code, said) = kernel.json("POST", &format!("/verb/approvals/{id}/approve"), "{}");
-    assert_eq!(code, 403, "{said}");
-    refused(&said, "hand");
+    for verb in ["approve", "edit"] {
+        let (code, said) = kernel.json("POST", &format!("/verb/approvals/{id}/{verb}"), "{}");
+        assert_eq!(code, 403, "{verb}: {said}");
+        refused(&said, "hand");
+    }
     assert_eq!(kernel.vault(), ("unsealed".into(), json!(12)));
 
     // On the user's token the same two asks run.

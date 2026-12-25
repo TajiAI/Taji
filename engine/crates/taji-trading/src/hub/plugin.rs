@@ -56,6 +56,8 @@ static ADMITTED: LazyLock<RwLock<Vec<&'static Facts>>> = LazyLock::new(|| {
         #[cfg(test)]
         &taji_edgar::source::FACTS,
         #[cfg(test)]
+        &taji_fmp::source::FACTS,
+        #[cfg(test)]
         &taji_yahoo::source::FACTS,
         #[cfg(test)]
         &taji_kraken::source::FACTS,

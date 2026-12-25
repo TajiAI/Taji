@@ -180,7 +180,7 @@ export const framed = (nodes: Record<string, unknown>) => page.evaluate(`(${fram
 
 type Event = components["schemas"]["Event"];
 /** An event row's every field unset: a row is this and its own. */
-const ROW: Omit<Event, "seq" | "at_utc" | "kind"> = { title: null, words: null, order: null, side: null, qty: null, price: null, stop: null, was: null, instrument: null, source: null, who: null, sent_by: null, draft_rev: null, account: null, approval: null, venue: null, agent: null, call: null, node: null, undo: null, desk: null, client: null, session: null, notice: false, plugin: null, strategy: null };
+const ROW: Omit<Event, "seq" | "at_utc" | "kind"> = { title: null, words: null, order: null, side: null, qty: null, price: null, stop: null, was: null, instrument: null, source: null, who: null, sent_by: null, draft_rev: null, account: null, approval: null, venue: null, agent: null, call: null, node: null, undo: null, desk: null, client: null, session: null, request: null, notice: false, plugin: null, strategy: null };
 
 /** The agent's desk write on `desk`, titled as the kernel titles it (`events.rs` `act_title`), appended to the page's
  *  `events` as an `acted` row and framed, as the kernel logs one. */

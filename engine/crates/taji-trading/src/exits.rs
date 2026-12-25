@@ -6329,7 +6329,7 @@ mod tests {
     /// that close, which the venue may still fill, covers the position, is
     /// held suspended naming it, or the break opened beside it, never dropped,
     /// and nothing more is sent.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_lost_close_suspends_its_tranche_and_never_drops_it() {
         for breaks in [false, true] {
             eprintln!("case: a break opened beside it: {breaks}");
@@ -6998,6 +6998,7 @@ mod tests {
     fn spy_quote(bid: i64, ask: i64, at: i64) -> crate::hub::TickEvent {
         crate::hub::TickEvent::Quote(taji_brokerage::QuoteTick {
             volume: None,
+            day: None,
             symbol: "SPY".into(),
             class: InstrumentClass::Equity,
             provider: taji_alpaca::provider(),
@@ -8073,6 +8074,7 @@ mod tests {
         let now = i64::try_from(taji_types::clock::now().as_nanosecond()).expect("ns in i64");
         let quote = taji_brokerage::QuoteTick {
             volume: None,
+            day: None,
             symbol: contract.into(),
             class: InstrumentClass::Option,
             provider: taji_alpaca::provider(),
@@ -8984,7 +8986,7 @@ mod tests {
             price: cap,
             steps: 1,
             cap,
-            next_at: Some(taji_types::clock::now()),
+            next_at: Some(root.now()),
             state: crate::chase::ChaseStage::AtCap,
             note: None,
         };
@@ -11472,7 +11474,7 @@ mod tests {
     /// once, which the next pass may list held again, or an open break on AMD,
     /// the book and the venue disagreeing, it sends nothing: the stop is held
     /// suspended naming why, so the position keeps it once that resolves.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_stop_sends_no_more_than_the_venue_holds_and_is_suspended_in_doubt() {
         // The net listed and its second past now, none an open break; what the
         // stop sends.
@@ -11578,7 +11580,7 @@ mod tests {
 
     /// A venue that serves no fills back to a
     /// level's binding frames that level once, and it stays held.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_level_bound_before_what_the_venue_serves_is_framed_at_boot() {
         let dir = tempfile::tempdir().unwrap();
         let vendor = FakeStream::new();
@@ -12352,6 +12354,7 @@ mod tests {
     fn spx_quote(bid: i64, ask: i64, at: i64) -> crate::hub::TickEvent {
         crate::hub::TickEvent::Quote(taji_brokerage::QuoteTick {
             volume: None,
+            day: None,
             symbol: "SPX".into(),
             class: taji_brokerage::InstrumentClass::Index,
             provider: taji_tradestation::provider(),
@@ -12712,6 +12715,7 @@ mod tests {
     ) -> crate::hub::TickEvent {
         crate::hub::TickEvent::Quote(taji_brokerage::QuoteTick {
             volume: None,
+            day: None,
             symbol: symbol.into(),
             class,
             provider: taji_tradestation::provider(),

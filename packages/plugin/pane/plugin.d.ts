@@ -9,7 +9,7 @@ export function definePlugin(p: Plugin): Plugin;
 export type Stage = "paper" | "live";
 export function useStage(): Stage | null;
 
-export type RowsBody = { rows: Record<string, unknown>[]; provider: string | null; lapsed: string | null; lost: number; providers?: string[]; summary?: Record<string, Record<string, unknown>>; computed_by?: { plugin: string; version: string }; model?: string };
+export type RowsBody = { rows: Record<string, unknown>[]; provider: string | null; lapsed: string | null; lost: number; providers?: string[]; summary?: Record<string, Record<string, unknown>>; computed_by?: { plugin: string; version: string }; model?: string; missing?: { symbol: string; reason: string }[]; fields?: Record<string, { unit?: string; doc?: string; decimal?: true; calc?: string }>; follows?: string[] };
 export type BarRow = { t: number; o: number; h: number; l: number; c: number; v: number };
 export type BarsQuery = { item: string; timeframe: string; from: number; to: number };
 export type DayQuote = {
@@ -22,7 +22,14 @@ export function useProduct<T = unknown>(product: string, query: string | null): 
 export function useRows(product: string, query: string | null): Answer<RowsBody>;
 export function useBars(q: BarsQuery | null): { data: BarRow[] | undefined; error: Error | null };
 export function useQuotes(items: string[]): (DayQuote | undefined)[];
+export type Quote = {
+  bid: number | null; ask: number | null; bidSize: number | null; askSize: number | null; trade: { price: number; at: number } | null; bookAt?: number;
+  provider?: string; delayed?: true; delay?: { provider: string | null; delay_s: number | null }; stale?: true; refused?: string; refused_code?: string; lapsed?: string;
+};
+export function useQuote(item: string, on: boolean): Quote;
 export function useNode<T = unknown, S = T>(path: string | null, select?: (data: T) => S): { data: S | undefined; error: Error | null; pending: boolean };
+export function usePin(product: string): (path: string | null) => string | null;
+export function usePinnedNode<T>(product: string, path: string | null): { data: T | undefined; error: Error | null; pending: boolean };
 export function read(path: string): Promise<unknown>;
 export class Refused extends Error { constructor(path: string, status: number, body: unknown); readonly path: string; readonly status: number; readonly body: unknown }
 
@@ -84,3 +91,5 @@ export function compactNumber(n: number | null): string | null;
 export function providerName(row: string): string;
 export const INDICATIVE: string;
 export function DelayedChip(p: { eid: string; delay?: { provider: string | null; delay_s: number | null }; short?: boolean }): ReactElement;
+export const TAJI: "taji";
+export function SourceMark(p: { eid: string; product: string; item?: string | null; by: readonly (string | null | undefined)[]; delay?: { provider: string | null; delay_s: number | null } | null; plain?: true }): ReactElement | null;

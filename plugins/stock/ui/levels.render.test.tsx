@@ -1,13 +1,16 @@
 import { expect, test } from "bun:test";
 import { answered, mountIn, registerDom } from "@taji/kit/test/dom";
 import { mockModule } from "@taji/kit/test/mockModule";
+import type { BarsNode } from "@taji/plugin";
 import type { LevelsProps } from "./Levels";
 
 registerDom();
-// The chart's bars stream off `/ws/market`: the last close is what a pane on chart 1 holds.
+// The chart's bars stream off `/ws/market`: these are what a pane on chart 1 holds, `kept` a left series'.
 let close: number | null = 26_222.25;
+let kept = false;
 await mockModule<typeof import("@taji/plugin")>(Bun.resolveSync("@taji/plugin", import.meta.dir), () => ({
-  useBarsPick: (chart: string | null) => (chart === "desk/d/chart/1" ? close : null),
+  useBarsPick: (chart: string | null, select: (node: BarsNode | undefined) => unknown) =>
+    select(chart === "desk/d/chart/1" && close !== null ? ({ rows: [{ c: close }], ...(kept && { kept }) } as BarsNode) : undefined),
 }));
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { default: Levels } = await import("./Levels");
@@ -62,12 +65,37 @@ test("levels sort high to low, each with its signed distance from the last close
   ]);
 });
 
+test("a distance prints at the chart's instrument's own decimals", async () => {
+  close = 1.08525;
+  const props: LevelsProps = { chart: 1, levels: [{ label: "Call wall", tone: "up", product: "taji-gex.levels", column: "call_wall" }] };
+  const reads = { "desk/d/chart/1/view": { symbol: "future:6EZ26" }, "get/taji-gex.levels?symbols=future%3A6EZ26": rows({ call_wall: "1.0881" }), "desk/d/badge?product=taji-gex.levels&column=call_wall": badge("untested", false) };
+  expect(table(await drawn(props, reads))).toEqual([["Call wall", "+0.00285", "untested"]]);
+});
+
+test("a level is its product's latest row's, whichever end it is served at", async () => {
+  close = 26_222.25;
+  const props: LevelsProps = { chart: 1, levels: [{ label: "Call wall", tone: "up", product: "taji-gex.levels", column: "call_wall" }] };
+  const [early, late] = [{ ts_utc: 1_790_000_000, call_wall: "26250" }, { ts_utc: 1_790_086_400, call_wall: "26300" }];
+  for (const served of [[early, late], [late, early]]) {
+    const host = await drawn(props, { ...READS, [`get/taji-gex.levels?${SYMBOL}`]: { ...rows({}), rows: served } });
+    expect(table(host)).toEqual([["Call wall", "+77.75", "24 of 34"]]);
+  }
+});
+
 test("an unserved level keeps its row: no row served, or no last close, draws a dash", async () => {
   close = 26_222.25;
   const host = await drawn(PROPS, { ...READS, [`get/taji.sessions?bar=5m&${SYMBOL}`]: rows({}) });
   expect(table(host).find(([label]) => label === "Prior day high")).toEqual(["Prior day high", "—", "untested"]);
   close = null;
   expect(table(await drawn(PROPS)).map(([, d]) => d)).toEqual(["—", "—", "—", "—", "—"]);
+});
+
+test("a left series' close, drawn until its own load lands, is no close to measure from: each distance is a dash until then", async () => {
+  close = 26_222.25;
+  kept = true;
+  expect(table(await drawn(PROPS)).map(([, d]) => d)).toEqual(["—", "—", "—", "—", "—"]);
+  kept = false;
+  expect(table(await drawn(PROPS)).map(([, d]) => d)).toEqual(["+77.75", "0.00", "−38.50", "−121.75", "—"]);
 });
 
 test("props of null draw one line and no table", async () => {

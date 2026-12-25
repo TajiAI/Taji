@@ -22,12 +22,14 @@ pub(crate) const TITLES: &[(&str, &str)] = &[
     ("POST /fetch", "Fetch data into the local store"),
     ("GET /get/bars", "Get bars"),
     ("GET /get/chains", "Get option chains"),
-    ("GET /get/constituents", "List index constituents"),
+    ("GET /get/calc", "Work out figures"),
+    ("GET /get/constituents", "List index or fund members"),
     ("GET /get/corporate_actions", "List corporate actions"),
     ("GET /get/depth", "Get order book depth"),
     ("GET /get/details", "Get instrument details"),
     ("GET /get/earnings", "List earnings"),
     ("GET /get/economic", "List economic events"),
+    ("GET /get/estimates", "Get analysts' estimates"),
     ("GET /get/executive_comp", "List executive compensation"),
     ("GET /get/filing_sections", "Get filing sections"),
     ("GET /get/filings", "List filings"),
@@ -44,12 +46,14 @@ pub(crate) const TITLES: &[(&str, &str)] = &[
     ("GET /get/ownership_stakes", "List ownership stakes"),
     ("GET /get/political_trades", "List politician trades"),
     ("GET /get/quotes", "Get quotes"),
+    ("GET /get/ratings", "List analysts' rating changes"),
     ("GET /get/screener", "Get screener results"),
     ("GET /get/search", "Search symbols"),
     ("GET /get/series", "Get registered series"),
     ("GET /get/statistics", "Get venue statistics"),
     ("GET /get/status", "Get trading status"),
     ("GET /get/trades", "Get trades"),
+    ("GET /get/transcripts", "Get earnings call transcripts"),
     ("GET /held", "List stored data series"),
     ("GET /plugin/{id}/frame", "Get a plugin's window frame"),
     ("GET /plugin/{id}/layer/{name}", "Get a plugin chart layer"),
@@ -64,6 +68,7 @@ pub(crate) const TITLES: &[(&str, &str)] = &[
     ("GET /read/agent/adapters", "List agent adapters"),
     ("GET /read/agent/chats/{desk}", "List agent chats"),
     ("GET /read/agent/clients/{desk}", "List agent clients"),
+    ("GET /read/agent/requests", "List what each request changed"),
     ("GET /read/agent/search", "Search agent chats"),
     ("GET /read/agent/wakes", "List the turns Taji started"),
     ("GET /read/approvals", "List approvals"),
@@ -291,10 +296,15 @@ pub(crate) const TITLES: &[(&str, &str)] = &[
     ),
     ("POST /verb/agent/start", "Start an agent chat"),
     ("POST /verb/agent/stop", "Stop an agent chat"),
+    ("POST /verb/agent/undo", "Take back a request's changes"),
     ("POST /verb/agent/unqueue", "Remove a queued agent message"),
     ("POST /verb/agent/wakes/read", "Mark started turns read"),
     ("POST /verb/approvals/{id}/approve", "Approve a request"),
     ("POST /verb/approvals/{id}/decline", "Decline a request"),
+    (
+        "POST /verb/approvals/{id}/edit",
+        "Open a requested order in the ticket",
+    ),
     (
         "POST /verb/strategies/{desk}/{id}/{name}/arm",
         "Arm a strategy",
@@ -341,7 +351,7 @@ pub(crate) const TITLES: &[(&str, &str)] = &[
     ),
     (
         "POST /verb/desk/{id}/chart/set_provider",
-        "Set the chart data provider",
+        "Set who answers a pane",
     ),
     (
         "POST /verb/desk/{id}/chart/set_symbol",
@@ -391,7 +401,7 @@ pub(crate) const TITLES: &[(&str, &str)] = &[
     ),
     (
         "POST /verb/desk/{id}/chart/{pane}/set_provider",
-        "Set a chart pane's data provider",
+        "Set who answers one pane",
     ),
     (
         "POST /verb/desk/{id}/chart/{pane}/set_symbol",
@@ -425,6 +435,10 @@ pub(crate) const TITLES: &[(&str, &str)] = &[
     (
         "POST /verb/desk/{id}/indicators/check",
         "Check a custom indicator",
+    ),
+    (
+        "POST /verb/desk/{id}/indicators/compare",
+        "Compare two sets of indicator values",
     ),
     (
         "POST /verb/desk/{id}/indicators/write",
@@ -623,7 +637,15 @@ pub(crate) const TITLES: &[(&str, &str)] = &[
         "POST /verb/plugins/{id}/check",
         "Check a plugin's files without storing them",
     ),
+    (
+        "POST /verb/plugins/{id}/dismiss",
+        "Dismiss a provisional pane",
+    ),
     ("POST /verb/plugins/{id}/edit", "Edit a written plugin"),
+    (
+        "POST /verb/plugins/{id}/provisional",
+        "Draft a pane from TSX in one call",
+    ),
     (
         "POST /verb/plugins/{id}/seat",
         "Seat a written plugin's version",

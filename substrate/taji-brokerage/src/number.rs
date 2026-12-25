@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 use std::sync::{PoisonError, RwLock};
 
+/// The longest first, so [`masked`] cuts a number before another that ends it.
 static NUMBERS: RwLock<Vec<String>> = RwLock::new(Vec::new());
 
 /// Characters of a number a handle and a masked number show.
@@ -11,12 +12,12 @@ const SHOWN: usize = 4;
 
 /// Remembers `number` until exit, so [`masked`] cuts it; one no longer than its last four has nothing to hide.
 pub fn know(number: &str) {
-    if number.chars().count() <= SHOWN || known().iter().any(|held| held == number) {
+    let mut numbers = NUMBERS.write().unwrap_or_else(PoisonError::into_inner);
+    if number.chars().count() <= SHOWN || numbers.iter().any(|held| held == number) {
         return;
     }
-    (NUMBERS.write())
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(number.to_string());
+    let at = numbers.partition_point(|held| held.len() >= number.len());
+    numbers.insert(at, number.to_string());
 }
 
 /// Every number [`know`] was told.
@@ -54,5 +55,11 @@ mod tests {
             "GET /accounts/****567M/orders: {\"AccountID\":\"****567M\"} for 9QZX"
         );
         assert!(matches!(masked("no number"), Cow::Borrowed("no number")));
+
+        // Cut first, a number that ends another would leave the rest of it in the text.
+        for number in ["7654321", "QX7654321"] {
+            know(number);
+        }
+        assert_eq!(masked("QX7654321, 7654321"), "****4321, ****4321");
     }
 }

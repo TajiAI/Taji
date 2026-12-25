@@ -2,7 +2,7 @@
 name = "taji-strategy-abi"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.101"
 license = "Apache-2.0"
 publish = false
 description = "A strategy module's ABI, no_std on alloc: the batch the kernel hands it and the turn it answers, as JSON."

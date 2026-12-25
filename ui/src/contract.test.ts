@@ -195,6 +195,7 @@ test("every path the window reads or posts binds a catalog row", () => {
 
 /** Where the page reaches the kernel other than `packages/plugin/state/`, each with why. */
 const RAW: [string, string][] = [
+  ["ui/src/enter.ts", "the window's nonce buys its token beside the app's code, which holds `packages/plugin/state/` (`boot`, the link sheet's); `/app/token` is tokenless"],
   ["ui/src/remote/passkey.ts", "the phone's pair and unlock ask before it holds a token, so they send none (`remote/pair*`, `remote/challenge` and `/app/token` are tokenless)"],
   ["ui/src/agent/voice.ts", "`/ws/voice` is a billed provider session that ends with its socket, so it never reconnects, and its client `audio` is binary: `openSocket` does neither"],
 ];
@@ -223,6 +224,8 @@ const WINDOW_ONLY: [string, string][] = [
   ["agent.canDock", "the Agent's window asks where it can dock"],
   ["agent.ask", "the main page hands a left-bar ask to the Agent's window"],
   ["agent.asked", "the Agent's window takes the ask held for it"],
+  ["monitor.open", "a native window, a pane's mini-monitor"],
+  ["monitor.setOnTop", "that window kept above the others, or let under them"],
   ["sheet.open", "the native sheet over the page, where secrets are typed"],
   ["sheet.place", "the sheet's rectangle over the page"],
   ["sheet.ready", "the sheet says it has drawn"],
@@ -233,6 +236,7 @@ const WINDOW_ONLY: [string, string][] = [
   ["recover", "reopen the page on a fresh nonce after it threw while drawing"],
   ["frames.stop", "kill a hung plugin's frames process, which only the window's main can"],
   ["snapshot.png", "pixels of the drawn page; the agent's are `GET /read/ui/capture`"],
+  ["snapshot.awake", "the window's page paints while hidden, for that read"],
 ];
 
 test("window/src answers only the WINDOW_ONLY channels", () => {

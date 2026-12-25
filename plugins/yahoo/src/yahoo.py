@@ -1,5 +1,5 @@
 # taji-yahoo's only Python: yfinance's calls, answered as plain dicts of str, int, float and None (`bars`, `page`: JSON text).
-# Line cites are yfinance 1.8.0, the lock's pin.
+# Line cites are yfinance 1.9.0, the lock's pin.
 import datetime
 import json
 import math
@@ -26,9 +26,9 @@ def _catch_rate_limit(fn):
 warnings.filterwarnings("ignore", module="yfinance")
 
 DAY, HOUR = 86_400, 3_600
-# scrapers/history.py:238 and Yahoo's refusals: 1m reaches 30 days back, asked 7 days a request (yfinance's
+# scrapers/history.py:320 and Yahoo's refusals: 1m reaches 30 days back, asked 7 days a request (yfinance's
 # own window is 8); 5m and 30m reach 60 days (61 refuses), and 59 days is one request. 60m reaches 730 days
-# (scrapers/history.py:242); 4h is no yfinance word, Yahoo answers it, and its reach is taken as 60m's.
+# (scrapers/history.py:324); 4h is no yfinance word, Yahoo answers it, and its reach is taken as 60m's.
 REACH = {"1m": 30 * DAY, "5m": 60 * DAY, "30m": 60 * DAY, "60m": 730 * DAY, "4h": 730 * DAY}
 PIECE = {"1m": 7 * DAY, "5m": 60 * DAY, "30m": 60 * DAY, "60m": 365 * DAY, "4h": 365 * DAY}
 
@@ -78,7 +78,7 @@ def init(cache_dir):
 
 # The calls `page` answers; `bars` makes its own pages.
 PAGES = ("info", "actions", "earnings", "calendar", "open_interest", "statements", "search", "news",
-         "screen", "listings", "shorts", "analyst", "expiries", "chain")
+         "screen", "listings", "shorts", "analyst", "estimates", "ratings", "expiries", "chain")
 
 
 @_catch_rate_limit
@@ -134,7 +134,7 @@ def utc_day(at):
 
 
 def session(ticker):
-    # The current regular session's end and its local day's midnight UTC (base.py:694, utils.py:938).
+    # The current regular session's end and its local day's midnight UTC (ticker.py:342, utils.py:965).
     try:
         end = ticker.history_metadata["currentTradingPeriod"]["regular"]["end"]
         return int(end.timestamp()), midnight(end.date())
@@ -173,8 +173,8 @@ def hour_of(at, hours, halves):
 @_catch_rate_limit
 def bars(symbol, interval, start, end, prepost):
     # history(auto_adjust=False): Close split-adjusted, Adj Close not read; rounding=True rounds to
-    # priceHint (scrapers/history.py:630); prepost adds 04:00-09:30 and 16:00-20:00 New York minutes.
-    # A day is its exchange-local date (scrapers/history.py:513); a day's row has no Close until Yahoo
+    # priceHint (scrapers/history.py:726); prepost adds 04:00-09:30 and 16:00-20:00 New York minutes.
+    # A day is its exchange-local date (scrapers/history.py:609); a day's row has no Close until Yahoo
     # settles it, so takes Yahoo's own close once its session has ended (`settled`), else is no bar yet.
     # An hour Yahoo lists with no price (`keepna`: yfinance drops it) is built from its 30m rows within
     # their reach (`hour_of`), else is no bar.
@@ -221,7 +221,7 @@ def bars(symbol, interval, start, end, prepost):
 
 
 def actions(symbol):
-    # Ticker.dividends and .splits (ticker.py:138, :146): period max, each at 09:30 local on its
+    # Ticker.dividends and .splits (ticker.py:149, :157): period max, each at 09:30 local on its
     # ex-date; a dividend split-adjusted by every later split, a split its new shares per old.
     ticker = yfinance.Ticker(symbol)
     # An unknown symbol's series are None.
@@ -235,9 +235,9 @@ def actions(symbol):
 
 
 def earnings(symbol):
-    # Ticker.get_earnings_dates (base.py:633), scraped from the calendar page: at most 100, newest
+    # Ticker.get_earnings_dates (base.py:820), scraped from the calendar page: at most 100, newest
     # first, each at the page's rounded hour in New York ("at 4 PM EDT"): before 9 is bmo, from 16 amc.
-    # Ticker.calendar (scrapers/quote.py:888, quoteSummary calendarEvents) carries the next report's
+    # Ticker.calendar (scrapers/quote.py:943, quoteSummary calendarEvents) carries the next report's
     # `Revenue Average`, set on the row dated its first `Earnings Date`.
     ticker = yfinance.Ticker(symbol)
     frame = ticker.get_earnings_dates(limit=100)
@@ -251,7 +251,8 @@ def earnings(symbol):
         day = local.date().isoformat()
         revenue = cell(calendar.get("Revenue Average")) if day == next_day else None
         out.append({"day": day, "timing": timing, "revenue_estimate": revenue,
-                    "estimate": cell(row.get("EPS Estimate")), "actual": cell(row.get("Reported EPS"))})
+                    "estimate": cell(row.get("EPS Estimate")), "actual": cell(row.get("Reported EPS")),
+                    "surprise_pct": cell(row.get("Surprise(%)"))})
     return out
 
 
@@ -262,7 +263,7 @@ def new_york(stamp):
     return stamp.tz_convert("America/New_York") if stamp.tzinfo else stamp
 
 
-# The calendar's `Timing` (calendars.py:268): BMO and AMC; TAS and TNS (measured 2026-10-27) say neither.
+# The calendar's `Timing` (calendars.py:269): BMO and AMC; TAS and TNS (measured 2026-10-27) say neither.
 TIMING = {"BMO": "bmo", "AMC": "amc"}
 
 
@@ -271,7 +272,8 @@ def market_earning(row):
     if local is None:
         return None
     return {"day": local.date().isoformat(), "timing": TIMING.get(row.get("Timing")),
-            "estimate": cell(row.get("EPS Estimate")), "actual": cell(row.get("Reported EPS"))}
+            "estimate": cell(row.get("EPS Estimate")), "actual": cell(row.get("Reported EPS")),
+            "surprise_pct": cell(row.get("Surprise(%)"))}
 
 
 def market_split(row):
@@ -304,9 +306,9 @@ def days(start, end):
 
 
 def calendar(kind, start, end, offset, limit):
-    # One page of the market's `kind` calendar from `start` to `end` (Calendars, calendars.py:165):
+    # One page of the market's `kind` calendar from `start` to `end` (Calendars, calendars.py:169):
     # how many rows Yahoo answered, then each with its ticker (none without one), a repeat once.
-    # filter_most_active is off: yfinance drops it on any offset (calendars.py:417).
+    # filter_most_active is off: yfinance drops it on any offset (calendars.py:418).
     cal = yfinance.Calendars(start=start, end=end)
     get, row_of = {
         "earnings": (lambda: cal.get_earnings_calendar(filter_most_active=False, limit=limit,
@@ -324,13 +326,13 @@ def calendar(kind, start, end, offset, limit):
 
 
 def expiries(symbol):
-    # Ticker.options (ticker.py:309) alone: the listing, no chain fetched.
+    # Ticker.options (ticker.py:328) alone: the listing, no chain fetched.
     return list(yfinance.Ticker(symbol).options)
 
 
 def chain(symbol, first, last):
-    # Ticker.options (ticker.py:309), then option_chain per expiry inside [first, last]
-    # (ticker.py:83, its columns at :60); the underlying's quote rides on each chain.
+    # Ticker.options (ticker.py:328), then option_chain per expiry inside [first, last]
+    # (ticker.py:88, its columns at :66); the underlying's quote rides on each chain.
     ticker = yfinance.Ticker(symbol)
     expiries = list(ticker.options)
     rows, spot = [], None
@@ -356,7 +358,7 @@ def open_interest(symbol):
 
 
 def statements(symbol, kind):
-    # Ticker.get_income_stmt, get_balance_sheet, get_cash_flow (base.py:396, :425, :452) unpretty:
+    # Ticker.get_income_stmt, get_balance_sheet, get_cash_flow (base.py:470, :499, :526) unpretty:
     # Yahoo's line keys, a column per period end, newest first; a line Yahoo leaves blank is absent.
     ticker = yfinance.Ticker(symbol)
     read = {"income": ticker.get_income_stmt, "balance": ticker.get_balance_sheet,
@@ -389,7 +391,7 @@ def search(text, limit):
 @_catch_rate_limit
 def quotes(symbols):
     # One v7/finance/quote request for the list, the call Ticker.info adds to its quote summary
-    # (scrapers/quote.py:671), on yfinance's session and crumb (data.py:518); a symbol Yahoo lists
+    # (scrapers/quote.py:726), on yfinance's session and crumb (data.py:522); a symbol Yahoo lists
     # none of is left out. 503 symbols answered in 0.26 s (measured 2026-12-03).
     raw = YfData().get_raw_json(f"{QUERY1_URL}/v7/finance/quote",
                                 params={"symbols": ",".join(symbols), "formatted": "false"})
@@ -405,6 +407,9 @@ def quotes(symbols):
                     "delayed_by": integer(q.get("exchangeDataDelayedBy")),
                     "source": source if isinstance(source, str) else None,
                     "price_hint": integer(q.get("priceHint")),
+                    "prev_close": number(q.get("regularMarketPreviousClose")),
+                    "change": number(q.get("regularMarketChange")),
+                    "change_pct": number(q.get("regularMarketChangePercent")),
                     "open": number(q.get("regularMarketOpen")), "high": number(q.get("regularMarketDayHigh")),
                     "low": number(q.get("regularMarketDayLow")), "close": number(q.get("regularMarketPrice")),
                     "volume": integer(q.get("regularMarketVolume"))})
@@ -412,7 +417,7 @@ def quotes(symbols):
 
 
 def news(symbol, limit):
-    # yf.Search(...).news (search.py:31, :129): Ticker.news posts to /xhr/ncp, which answers 404 (measured
+    # yf.Search(...).news (search.py:31, :132): Ticker.news posts to /xhr/ncp, which answers 404 (measured
     # 2026-10-27). Yahoo answers 0 stories to news_count 50 and about three in four of a smaller count, so
     # ask 25 at most; keep the stories that tag the symbol.
     out = []
@@ -448,9 +453,9 @@ def info(symbols):
 
 @_catch_rate_limit
 def economic(first, last, countries, offset):
-    # One page of Calendars.get_economic_events_calendar (calendars.py:472): the body _get_data
-    # builds (calendars.py:226), countries one more `or` operand (Yahoo refuses a nested `and`),
-    # posted through its YfData (:246). Cells are read off the raw rows by column id, as Yahoo's
+    # One page of Calendars.get_economic_events_calendar (calendars.py:473): the body _get_data
+    # builds (calendars.py:228), countries one more `or` operand (Yahoo refuses a nested `and`),
+    # posted through its YfData (:245). Cells are read off the raw rows by column id, as Yahoo's
     # text: _cleanup_df casts them to float and a stated 0 to NaN (:282), and an empty answer
     # labels its columns otherwise. startdatetime runs from `first` through `last`, UTC dates.
     calendars = yfinance.Calendars(start=first, end=last)
@@ -481,7 +486,7 @@ def economic(first, last, countries, offset):
 
 
 def screen(name, count):
-    # yf.screen(name, count=count) (screener/screener.py:64, :176): the predefined query's quotes in
+    # yf.screen(name, count=count) (screener/screener.py:64, :179): the predefined query's quotes in
     # Yahoo's order, change_pct in percent.
     out = []
     for q in yfinance.screen(name, count=count).get("quotes", []):
@@ -530,6 +535,14 @@ RATINGS = (("strongBuy", "strong_buy"), ("buy", "buy"), ("hold", "hold"), ("sell
            ("strongSell", "strong_sell"))
 
 
+def change(row):
+    # One upgrades_downgrades row, but its index: when it was.
+    return {"firm": word(row.get("Firm")), "to_grade": word(row.get("ToGrade")),
+            "from_grade": word(row.get("FromGrade")), "action": word(row.get("Action")),
+            "target_action": word(row.get("priceTargetAction")),
+            "target": cell(row.get("currentPriceTarget")), "prior_target": cell(row.get("priorPriceTarget"))}
+
+
 def analyst(symbol):
     # Ticker.analyst_price_targets, .recommendations and .upgrades_downgrades (ticker.py): the target
     # dict, a row of rating counts a month back (period "0m" now), and every grade change by
@@ -541,9 +554,29 @@ def analyst(symbol):
             "ratings": [{"period": word(r.get("period")),
                          **{k: integer(cell(r.get(y))) for y, k in RATINGS}}
                         for _, r in (ratings.iterrows() if ratings is not None else [])],
-            "changes": [{"day": stamp.date().isoformat(), "firm": word(r.get("Firm")),
-                         "to_grade": word(r.get("ToGrade")), "from_grade": word(r.get("FromGrade")),
-                         "action": word(r.get("Action")), "target_action": word(r.get("priceTargetAction")),
-                         "target": cell(r.get("currentPriceTarget")),
-                         "prior_target": cell(r.get("priorPriceTarget"))}
+            "changes": [{"day": stamp.date().isoformat(), **change(r)}
                         for stamp, r in (changes.iterrows() if changes is not None else [])]}
+
+
+def ratings(symbol):
+    # Ticker.upgrades_downgrades (ticker.py), each change at its GradeDate, an instant in UTC with no
+    # zone on it; empty for a symbol no analyst covers.
+    frame = yfinance.Ticker(symbol).upgrades_downgrades
+    return [{"at": int(stamp.timestamp()), **change(r)}
+            for stamp, r in (frame.iterrows() if frame is not None else [])]
+
+
+def consensus(stated, currency):
+    raw = lambda k: (stated.get(k) or {}).get("raw")
+    return {"low": number(raw("low")), "mean": number(raw("avg")), "high": number(raw("high")),
+            "analysts": integer(raw("numberOfAnalysts")), "currency": word(stated.get(currency))}
+
+
+def estimates(symbol):
+    # quoteSummary's earningsTrend as yfinance fetches it (scrapers/analysis.py:239), its first four
+    # periods: the frames yfinance builds of them (Ticker.earnings_estimate, .revenue_estimate) drop
+    # `endDate`. A symbol no analyst covers has no trend, or one of zeros.
+    trend = yfinance.Ticker(symbol)._analysis._fetch_earnings_trend(None).get("trend") or []
+    return [{"period": word(e.get("period")), "end": word(e.get("endDate")),
+             "eps": consensus(e.get("earningsEstimate") or {}, "earningsCurrency"),
+             "revenue": consensus(e.get("revenueEstimate") or {}, "revenueCurrency")} for e in trend[:4]]

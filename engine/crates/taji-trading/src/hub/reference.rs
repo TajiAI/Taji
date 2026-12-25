@@ -1,7 +1,8 @@
 //! The typed reference and tick reads: `instrument`, `search`,
 //! `fundamentals`, `news`, `corporate_actions`, `earnings`, `filings`,
 //! `filing_sections`, `insider_trades`, `holdings`, `ownership_stakes`,
-//! `executive_comp`, `political_trades`, `ipos`, `screener`, `statistics`,
+//! `executive_comp`, `political_trades`, `estimates`, `ratings`, `transcripts`,
+//! `ipos`, `screener`, `statistics`,
 //! `imbalance`, `status` and `depth` off a source's body through that
 //! source's mapper into its Arrow rows (`details` is composed typed,
 //! [`super::details`]; a `trades` or `quotes` span is typed by
@@ -9,14 +10,14 @@
 //! `knowable_utc`, a tick row on `ts_init`. [`super::Hub::fetch`]
 //! keeps the bodies, which the kernel's own readers (an instrument's facts,
 //! the details composition) take; only [`super::Hub::get`] answers rows. A
-//! `fundamentals` answer adds the figures the kernel computes off its cut
-//! rows ([`super::derived`]), `ratios` off daily closes at the cut too, and
-//! keeps only the asked kind's rows; `target_upside` is a now figure, so a
-//! read at a past instant has none. A `statistics` answer adds the ratios
-//! and ranks the kernel derives off its own provider's rows
-//! ([`option_stats`]). An `earnings` row names its provider and
-//! carries its surprise, computed off its own estimate and actual on every
-//! source; an unpinned read unions every linked provider's rows
+//! `fundamentals` answer adds the figures its cut rows do not state, computed
+//! by the kernel and naming it ([`super::derived`]), `ratios` off daily closes
+//! at the cut too, and keeps only the asked kind's rows; `target_upside` is a
+//! now figure, so a read at a past instant has none. A `statistics` answer
+//! adds the ratios and ranks the kernel derives off its own provider's rows
+//! ([`option_stats`]). An `earnings` row names its provider and carries its
+//! surprise, its source's own where it states one, else computed off its own
+//! estimate and actual; an unpinned read unions every linked provider's rows
 //! ([`super::join::union`]), then joins their revenue ([`super::join`]). A
 //! `corporate_actions`, `ipos` or `news` row names its provider, unioned the
 //! same. A `holdings` body's `summary` figures ride its batch's schema
@@ -25,7 +26,7 @@
 //! naming a symbol names it as an item of the part's class ([`itemed`]); one
 //! the class's grammar refuses is dropped and named in the part's `summary`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use arrow::array::{Array, AsArray, BooleanArray, RecordBatch};
@@ -35,9 +36,10 @@ use serde_json::{Value, json};
 use taji_brokerage::read::dec_at;
 use taji_brokerage::reference::{Caev, FundamentalKind};
 use taji_brokerage::reference::{
-    constituents, corporate_actions, depth, earnings, executive_comp, filing_sections, filings,
-    fundamentals, holdings, imbalance, index_daily, insider_trades, instrument, ipos, news,
-    option_flow, ownership_stakes, political_trades, screener, search, statistics, status,
+    constituents, corporate_actions, depth, earnings, estimates, executive_comp, filing_sections,
+    filings, fundamentals, holdings, imbalance, index_daily, insider_trades, instrument, ipos,
+    news, option_flow, ownership_stakes, political_trades, ratings, screener, search, statistics,
+    status, transcripts,
 };
 use taji_brokerage::{
     Answer, DataProduct, Get, InstrumentClass, Policy, ProviderId, ReadError, Rows, Subject,
@@ -53,7 +55,7 @@ mod option_stats;
 pub use taji_plugin::vendor::read::{VENUES, exchange_name};
 
 /// The products answered as reference rows.
-pub const PRODUCTS: [DataProduct; 18] = [
+pub const PRODUCTS: [DataProduct; 21] = [
     DataProduct::Instrument,
     DataProduct::Search,
     DataProduct::Details,
@@ -68,6 +70,9 @@ pub const PRODUCTS: [DataProduct; 18] = [
     DataProduct::OwnershipStakes,
     DataProduct::ExecutiveComp,
     DataProduct::PoliticalTrades,
+    DataProduct::Estimates,
+    DataProduct::Ratings,
+    DataProduct::Transcripts,
     DataProduct::Screener,
     DataProduct::Ipos,
     DataProduct::IndexDaily,
@@ -82,6 +87,11 @@ pub const TICKS: [DataProduct; 4] = [
     DataProduct::Status,
     DataProduct::Depth,
 ];
+
+/// The products whose rows [`answer`] keeps by the ask's own words, so cuts at
+/// its `limit` after them: their body comes uncut.
+pub(super) const WORDED: [DataProduct; 2] =
+    [DataProduct::InsiderTrades, DataProduct::PoliticalTrades];
 
 /// Whether [`answer`] answers `g`: a reference or tick product, a `trades` or
 /// `option_flow` span, a `quotes` span, or a plugin's own product.
@@ -170,7 +180,8 @@ async fn answered<P: HistoryPlane + ?Sized>(
         adjustment: g.adjustment,
         session: g.session,
         words,
-        limit: g.limit,
+        // A fund's file is in no stated order: its cut is by weight, in the join.
+        limit: g.limit.filter(|_| g.product != DataProduct::Constituents),
         from: g.from,
         at: Some(taji_types::clock::now().as_second()),
         ..Get::new(g.product, g.symbols.clone(), g.to)
@@ -250,7 +261,8 @@ async fn answered<P: HistoryPlane + ?Sized>(
         };
         let typed = match (typed, plane.hub()) {
             (Ok(members), Some(hub)) if g.product == DataProduct::Constituents && figured => {
-                hub.constituents(&members, part.provider, cut, policy).await
+                hub.constituents(&members, part.provider, g.limit, cut, policy)
+                    .await
             }
             (typed, _) => typed,
         };
@@ -262,7 +274,12 @@ async fn answered<P: HistoryPlane + ?Sized>(
                 }
                 if matches!(
                     g.product,
-                    DataProduct::CorporateActions | DataProduct::Ipos | DataProduct::News
+                    DataProduct::CorporateActions
+                        | DataProduct::Ipos
+                        | DataProduct::News
+                        | DataProduct::Estimates
+                        | DataProduct::Ratings
+                        | DataProduct::Transcripts
                 ) {
                     batch = provided(&batch, part.provider);
                 }
@@ -308,6 +325,12 @@ async fn answered<P: HistoryPlane + ?Sized>(
                             reason: "the rest of the filings wait for the next read".into(),
                         });
                     }
+                }
+                if g.product == DataProduct::PoliticalTrades {
+                    batch = asked_trades(&batch, &g.words);
+                }
+                if let Some(limit) = g.limit.filter(|_| WORDED.contains(&g.product)) {
+                    batch = batch.slice(0, batch.num_rows().min(limit));
                 }
                 part.count = batch.num_rows();
                 part.rows = Rows::Batch(batch);
@@ -384,7 +407,7 @@ async fn answered<P: HistoryPlane + ?Sized>(
 }
 
 /// The products whose rows each carry their `symbol` as an `item`.
-const ITEMED: [DataProduct; 12] = [
+const ITEMED: [DataProduct; 15] = [
     DataProduct::Instrument,
     DataProduct::Details,
     DataProduct::Fundamentals,
@@ -395,6 +418,9 @@ const ITEMED: [DataProduct; 12] = [
     DataProduct::OwnershipStakes,
     DataProduct::ExecutiveComp,
     DataProduct::PoliticalTrades,
+    DataProduct::Estimates,
+    DataProduct::Ratings,
+    DataProduct::Transcripts,
     DataProduct::Ipos,
     DataProduct::Screener,
 ];
@@ -514,6 +540,45 @@ pub async fn held_implied_move<P: HistoryPlane + ?Sized>(
         .flatten()
 }
 
+/// The comma list `words` states under `word`, each entry trimmed.
+fn listed<'a>(words: &'a BTreeMap<String, String>, word: &str) -> Option<Vec<&'a str>> {
+    (words.get(word)).map(|list| list.split(',').map(str::trim).collect())
+}
+
+/// `batch`, a `political_trades` part, kept by the ask's words: `kinds` a comma
+/// list, a row kept by any; `politician` the words a member's name holds, in
+/// any order, case and punctuation (`Hagerty, IV`).
+fn asked_trades(batch: &RecordBatch, words: &BTreeMap<String, String>) -> RecordBatch {
+    let column = |name: &str| {
+        let column = batch.column_by_name(name).expect("a column of the schema");
+        column.as_string::<i32>()
+    };
+    let (names, stated) = (column("politician"), column("kind"));
+    let kinds = listed(words, "kinds");
+    let spelled = |name: &str| -> Vec<String> {
+        (name.to_lowercase().split_whitespace())
+            .map(|word| {
+                word.trim_matches(|c: char| !c.is_alphanumeric())
+                    .to_string()
+            })
+            .filter(|word| !word.is_empty())
+            .collect()
+    };
+    let asked = words.get("politician").map(|name| spelled(name));
+    let named = |name: &str| {
+        let name = spelled(name);
+        (asked.as_ref()).is_none_or(|asked| asked.iter().all(|word| name.contains(word)))
+    };
+    let keep: BooleanArray = (names.iter().zip(stated.iter()))
+        .map(|(name, kind)| {
+            let kind =
+                (kinds.as_ref()).is_none_or(|kinds| kind.is_some_and(|k| kinds.contains(&k)));
+            Some(kind && name.is_some_and(named))
+        })
+        .collect();
+    arrow::compute::filter_record_batch(batch, &keep).expect("a mask of the batch's length")
+}
+
 /// `batch`, a `news` or `corporate_actions` part less the rows an earlier part
 /// of the page already told (a story on several of the asked symbols, or a
 /// rename found on its old and new symbol, is in each one's part), the ids of
@@ -545,12 +610,13 @@ fn provided(batch: &RecordBatch, provider: Option<ProviderId>) -> RecordBatch {
     RecordBatch::try_new(batch.schema(), columns).expect("the batch's own schema")
 }
 
-/// `batch`, a `fundamentals` part cut at the read's instant `cut`, with its
-/// derived figures where `figured`, keeping only the asked `kind`'s rows,
-/// each naming its `provider`. `target_upside`
-/// reads the hub's latest quote for each symbol holding a target, only on a
-/// read at now; a refused or empty quote read leaves it out. A `ratios`
-/// valuation reads each symbol's daily closes ([`closes_at`]).
+/// `batch`, a `fundamentals` part cut at the read's instant `cut`, each row
+/// naming its `provider`, with its derived figures, naming the kernel, where
+/// `figured`, keeping only the asked `kind`'s rows. `target_upside` reads the
+/// latest quote for each symbol holding a target, the pinned provider's on a
+/// pinned read, only on a read at now; a refused or empty quote read leaves
+/// it out. A `ratios` valuation reads each symbol's daily closes
+/// ([`closes_at`]) of any provider: a filings source has none.
 async fn derive<P: HistoryPlane + ?Sized>(
     plane: &P,
     batch: &RecordBatch,
@@ -559,20 +625,15 @@ async fn derive<P: HistoryPlane + ?Sized>(
     kind: Option<FundamentalKind>,
     policy: &Policy,
 ) -> RecordBatch {
-    let rows = derived::rows_of(batch);
+    let rows = derived::rows_of(&provided(batch, provider));
     let rows = if figured {
         figures(plane, rows, class, (cut, now_read), kind, policy).await
     } else {
         rows
     };
-    let word = provider.map(|p| p.wire().to_string());
     let rows: Vec<_> = rows
         .into_iter()
         .filter(|r| kind.is_none() || r.kind == kind)
-        .map(|r| fundamentals::Row {
-            provider: word.clone(),
-            ..r
-        })
         .collect();
     fundamentals::to_batch(&rows).expect("rows the schema took, and lines it names")
 }
@@ -588,10 +649,6 @@ async fn figures<P: HistoryPlane + ?Sized>(
     policy: &Policy,
 ) -> Vec<fundamentals::Row> {
     let held = derived::target_symbols(&rows);
-    let policy = Policy {
-        provider: None,
-        ..*policy
-    };
     let mut lasts = HashMap::new();
     if now_read && !held.is_empty() {
         let clock = taji_types::clock::now().as_second();
@@ -606,7 +663,7 @@ async fn figures<P: HistoryPlane + ?Sized>(
             )
         };
         for part in plane
-            .fetch(&quotes, &policy, &Paid::default())
+            .fetch(&quotes, policy, &Paid::default())
             .await
             .into_iter()
             .flat_map(|a| a.parts)
@@ -618,6 +675,10 @@ async fn figures<P: HistoryPlane + ?Sized>(
     }
     let mut closes = HashMap::new();
     if kind == Some(FundamentalKind::Ratios) {
+        let policy = Policy {
+            provider: None,
+            ..*policy
+        };
         for (symbol, (cover, ..)) in derived::shares(&rows) {
             let read = closes_at(plane, symbol, class, cover, cut, &policy).await;
             closes.insert(symbol.to_string(), read);
@@ -939,6 +1000,9 @@ pub fn schema(product: DataProduct) -> Option<arrow::datatypes::SchemaRef> {
         DataProduct::OwnershipStakes => ownership_stakes::schema(),
         DataProduct::ExecutiveComp => executive_comp::schema(),
         DataProduct::PoliticalTrades => political_trades::schema(),
+        DataProduct::Estimates => estimates::schema(),
+        DataProduct::Ratings => ratings::schema(),
+        DataProduct::Transcripts => transcripts::schema(),
         DataProduct::Economic => taji_brokerage::reference::economic::schema(),
         DataProduct::Ipos => ipos::schema(),
         DataProduct::Screener => screener::schema(),
@@ -1045,6 +1109,25 @@ pub(super) fn typed(
         }
         DataProduct::PoliticalTrades => {
             political_trades::to_batch(&picked(provider, product, &inputs, seen)).map_err(refused)
+        }
+        DataProduct::Estimates => {
+            let mut rows: Vec<estimates::Row> = picked(provider, product, &inputs, seen);
+            rows.sort_by_key(|r| {
+                let (period, line) = (r.period.map(|p| p as u8), r.line.map(|l| l as u8));
+                (period, r.period_end_date, line)
+            });
+            estimates::to_batch(&rows).map_err(refused)
+        }
+        DataProduct::Ratings => {
+            let mut rows: Vec<ratings::Row> = picked(provider, product, &inputs, seen);
+            rows.sort_by_key(|r| std::cmp::Reverse(r.knowable_utc));
+            ratings::to_batch(&rows).map_err(refused)
+        }
+        // A list of calls newest first; a call's turns, all of one instant, in order.
+        DataProduct::Transcripts => {
+            let mut rows: Vec<transcripts::Row> = picked(provider, product, &inputs, seen);
+            rows.sort_by_key(|r| (std::cmp::Reverse(r.knowable_utc), r.turn));
+            transcripts::to_batch(&rows).map_err(refused)
         }
         DataProduct::Screener => {
             screener::to_batch(&picked(provider, product, &inputs, seen)).map_err(refused)
@@ -1495,7 +1578,7 @@ mod tests {
         Answer, DataProduct, EquitySession, Get, InstrumentClass, Policy, ProviderId, ReadError,
     };
 
-    use super::super::HistoryPlane;
+    use super::super::{HistoryPlane, products};
 
     /// 2024-01-02 15:00 UTC.
     const AT: i64 = 1_704_207_600;
@@ -1708,6 +1791,95 @@ mod tests {
         }
         assert_eq!(super::exchange_name("XNAS"), Some("NASDAQ"));
         assert_eq!(super::exchange_name("BATO"), None);
+    }
+
+    /// Yahoo's price target of X, and quotes: `.0`'s alone, X last at 200.
+    struct Targeted(ProviderId);
+
+    #[async_trait::async_trait]
+    impl HistoryPlane for Targeted {
+        async fn fetch(
+            &self,
+            ask: &Get,
+            policy: &Policy,
+            _: &crate::hub::store::Paid,
+        ) -> Result<Answer, ReadError> {
+            use taji_brokerage::reference::{FundamentalKind, Line, Period, Unit, fundamentals};
+            let asked = policy.provider;
+            let (provider, rows) = if ask.product == DataProduct::Quotes {
+                if asked.is_some_and(|p| p != self.0) {
+                    return Err(super::super::source::not_linked(self.0, &[]));
+                }
+                let schema = arrow::datatypes::Schema::new(vec![
+                    arrow::datatypes::Field::new("symbol", arrow::datatypes::DataType::Utf8, false),
+                    arrow::datatypes::Field::new("last", taji_brokerage::read::DEC, true),
+                ]);
+                let last = taji_brokerage::read::dec_array([Some(200.into())]);
+                let columns: Vec<arrow::array::ArrayRef> = vec![
+                    std::sync::Arc::new(arrow::array::StringArray::from(vec!["X"])),
+                    std::sync::Arc::new(last),
+                ];
+                let quotes =
+                    arrow::array::RecordBatch::try_new(std::sync::Arc::new(schema), columns);
+                (self.0, quotes.unwrap())
+            } else {
+                let target = fundamentals::Row {
+                    symbol: "X".into(),
+                    knowable_utc: AT,
+                    kind: Some(FundamentalKind::Analyst),
+                    period: Some(Period::Snapshot),
+                    line: Some(Line::TargetPrice),
+                    value: Some(250.into()),
+                    unit: Some(Unit::USD),
+                    ..Default::default()
+                };
+                (
+                    taji_yahoo::provider(),
+                    fundamentals::to_batch(&[target]).unwrap(),
+                )
+            };
+            let mut answer =
+                super::super::native_answer(ask, &json!({"provider": provider.wire(), "rows": []}));
+            answer.parts[0].rows = super::Rows::Batch(rows);
+            Ok(answer)
+        }
+    }
+
+    /// An upside's last price is the pinned provider's: with none of its own
+    /// the row is left out, never taken of another. Unpinned it is any's. The
+    /// target names Yahoo, the upside Taji.
+    #[test]
+    fn a_pinned_target_upside_reads_the_pins_last_price() {
+        let read = |quotes: ProviderId, pin: Option<ProviderId>| -> Vec<(String, String)> {
+            let mut g = get(
+                DataProduct::Fundamentals,
+                InstrumentClass::Equity,
+                "X",
+                None,
+            );
+            g.words.insert("kind".into(), "analyst".into());
+            let policy = Policy {
+                provider: pin,
+                ..Policy::default()
+            };
+            let plane = Targeted(quotes);
+            let now = taji_types::clock::now().as_second();
+            let answer =
+                futures_util::FutureExt::now_or_never(super::answer(&plane, &g, &policy, now))
+                    .expect("a sync plane")
+                    .expect("an answer");
+            super::derived::rows_of(answer.parts[0].rows.batch().expect("rows"))
+                .into_iter()
+                .map(|r| (r.line.unwrap().word().to_string(), r.provider.unwrap()))
+                .collect()
+        };
+        let (yahoo, alpaca) = (taji_yahoo::provider(), taji_alpaca::provider());
+        let named = |line: &str, whose: &str| (line.to_string(), whose.to_string());
+        let target = named("target_price", "yahoo");
+        let both = [target.clone(), named("target_upside", "taji")];
+        assert_eq!(read(alpaca, None), both);
+        assert_eq!(read(yahoo, Some(yahoo)), both);
+        assert_eq!(read(alpaca, Some(yahoo)), [target]);
     }
 
     /// A plane whose vendor lands its answer two seconds into the read.
@@ -1995,6 +2167,7 @@ mod tests {
         };
         let quote = |recv: i64| taji_brokerage::QuoteTick {
             volume: None,
+            day: None,
             symbol: "X".into(),
             class: InstrumentClass::Equity,
             provider: taji_alpaca::provider(),
@@ -2222,17 +2395,21 @@ mod tests {
 
     /// An `insider_trades` answer's `return_since` is off the symbol's daily
     /// close at the cut, its `kinds` kept in Rust, its summary the part's
-    /// metadata; a capped body answers its rows with a `rate_limited` error.
+    /// metadata, off every row whatever the `limit`; a capped body answers its
+    /// rows with a `rate_limited` error.
     #[test]
     fn an_insider_answer_carries_the_kernels_figures_and_summary() {
         crate::hub::plugin::seeded();
-        let answer = |words: &[(&str, &str)], capped| {
-            let mut g = get(
-                DataProduct::InsiderTrades,
-                InstrumentClass::Equity,
-                "AAPL",
-                None,
-            );
+        let answer = |words: &[(&str, &str)], limit, capped| {
+            let mut g = Get {
+                limit,
+                ..get(
+                    DataProduct::InsiderTrades,
+                    InstrumentClass::Equity,
+                    "AAPL",
+                    None,
+                )
+            };
             for (k, v) in words {
                 g.words.insert((*k).into(), (*v).into());
             }
@@ -2245,7 +2422,7 @@ mod tests {
             .expect("a sync plane")
             .expect("an answer")
         };
-        let all = answer(&[], false);
+        let all = answer(&[], None, false);
         let part = &all.parts[0];
         let batch = part.rows.batch().expect("rows");
         assert_eq!(batch.num_rows(), 2);
@@ -2266,7 +2443,26 @@ mod tests {
         .unwrap();
         assert_eq!(summary["quarters"].as_array().map(Vec::len), Some(8));
         assert!(part.error.is_none());
-        let buys = answer(&[("kinds", "buy")], true);
+        for (case, words, kind) in [
+            ("the newest one", &[][..], "buy"),
+            (
+                "the newest award, a buy before it",
+                &[("kinds", "award")],
+                "award",
+            ),
+        ] {
+            let one = answer(words, Some(1), false);
+            let cut = one.parts[0].rows.batch().expect("rows");
+            let kinds = cut.column_by_name("kind").expect("a kind");
+            let kinds: Vec<_> = kinds.as_string::<i32>().iter().flatten().collect();
+            assert_eq!((one.parts[0].count, kinds), (1, vec![kind]), "{case}");
+            assert_eq!(
+                cut.schema().metadata(),
+                batch.schema().metadata(),
+                "{case}: the summary is off every row"
+            );
+        }
+        let buys = answer(&[("kinds", "buy")], None, true);
         assert_eq!(buys.parts[0].rows.batch().unwrap().num_rows(), 1);
         assert!(matches!(
             buys.parts[0].error,
@@ -2275,6 +2471,241 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// A source whose body's `rows` are the product's own, in its order.
+    static TOY_ANALYSTS: super::plugin::Facts = super::plugin::Facts {
+        id: "toy-analysts",
+        rows: |product, raw, _| {
+            use taji_plugin::vendor::Rows;
+            fn rows<R: serde::de::DeserializeOwned>(raw: &Value) -> Vec<R> {
+                serde_json::from_value(raw["rows"].clone()).expect("the product's rows")
+            }
+            match product {
+                DataProduct::Estimates => Rows::Estimates(rows(raw)),
+                DataProduct::Ratings => Rows::Ratings(rows(raw)),
+                DataProduct::Transcripts => Rows::Transcripts(rows(raw)),
+                _ => Rows::None,
+            }
+        },
+        ..super::plugin::Facts::NONE
+    };
+
+    struct Analysts(Value);
+
+    #[async_trait::async_trait]
+    impl HistoryPlane for Analysts {
+        async fn fetch(
+            &self,
+            ask: &Get,
+            _: &Policy,
+            _: &crate::hub::store::Paid,
+        ) -> Result<Answer, ReadError> {
+            let body = json!({ "provider": "toy-analysts", "fetched_at_utc": AT, "rows": self.0 });
+            Ok(super::super::native_answer(ask, &body))
+        }
+    }
+
+    /// `rows` as `toy-analysts` answers them, read as `product`: each row's
+    /// `columns`, joined, after its item and provider are checked.
+    fn analysts(product: DataProduct, rows: Value, columns: &[&str]) -> Vec<String> {
+        ProviderId::register("toy-analysts").expect("a provider id");
+        super::plugin::admit(&[&TOY_ANALYSTS]).expect("admitted");
+        let g = get(product, InstrumentClass::Equity, "SYNA", None);
+        let now = taji_types::clock::now().as_second();
+        let (plane, policy) = (Analysts(rows), Policy::default());
+        let answer = super::answer(&plane, &g, &policy, now);
+        let answer = futures_util::FutureExt::now_or_never(answer).expect("a sync plane");
+        let answer = answer.expect("an answer");
+        let batch = answer.parts[0].rows.batch().expect("rows");
+        let text = |name: &str, i: usize| {
+            let column = batch.column_by_name(name).expect("a column of the schema");
+            arrow::util::display::array_value_to_string(column, i).expect("a value")
+        };
+        (0..batch.num_rows())
+            .map(|i| {
+                assert_eq!(text("item", i), "equity:SYNA");
+                assert_eq!(text("provider", i), "toy-analysts");
+                let row: Vec<String> = columns.iter().map(|name| text(name, i)).collect();
+                row.join(" ")
+            })
+            .collect()
+    }
+
+    /// Whatever order its source states: estimates by period, its end and the
+    /// line, ratings and a list of calls newest first, a call's turns in order.
+    #[test]
+    fn analysts_rows_are_ordered_and_name_their_item_and_provider() {
+        let estimate = |period: &str, end: &str, line: &str| {
+            json!({ "symbol": "SYNA", "item": "", "knowable_utc": AT, "period": period,
+                    "period_end_date": end, "line": line })
+        };
+        let rows = json!([
+            estimate("quarterly", "2027-03-31", "eps"),
+            estimate("annual", "2028-12-31", "revenue"),
+            estimate("annual", "2027-12-31", "net_income"),
+            estimate("annual", "2027-12-31", "eps"),
+            estimate("annual", "2027-12-31", "revenue"),
+        ]);
+        assert_eq!(
+            analysts(
+                DataProduct::Estimates,
+                rows,
+                &["period", "period_end_date", "line"]
+            ),
+            [
+                "annual 2027-12-31 revenue",
+                "annual 2027-12-31 eps",
+                "annual 2027-12-31 net_income",
+                "annual 2028-12-31 revenue",
+                "quarterly 2027-03-31 eps",
+            ]
+        );
+        let rating = |firm: &str, at: i64| json!({ "symbol": "SYNA", "item": "", "knowable_utc": at, "firm": firm });
+        let rows = json!([
+            rating("Older", AT - 9),
+            rating("Newest", AT),
+            rating("Newer", AT - 1)
+        ]);
+        assert_eq!(
+            analysts(DataProduct::Ratings, rows, &["firm"]),
+            ["Newest", "Newer", "Older"]
+        );
+        let turn = |quarter: i64, at: i64, turn: Option<i64>| {
+            json!({ "symbol": "SYNA", "item": "", "knowable_utc": at, "fiscal_year": 2025,
+                    "fiscal_quarter": quarter, "turn": turn })
+        };
+        let list = json!([
+            turn(1, AT - 9, None),
+            turn(3, AT, None),
+            turn(2, AT - 1, None)
+        ]);
+        assert_eq!(
+            analysts(DataProduct::Transcripts, list, &["fiscal_quarter"]),
+            ["3", "2", "1"]
+        );
+        let call = json!([
+            turn(3, AT, Some(2)),
+            turn(3, AT, Some(10)),
+            turn(3, AT, Some(1))
+        ]);
+        assert_eq!(
+            analysts(DataProduct::Transcripts, call, &["turn"]),
+            ["1", "2", "10"]
+        );
+    }
+
+    /// FMP's answer to a symbol's `political_trades`, whatever the ask's words,
+    /// as the hub serves it off `.0` ([`products::serve_read`]).
+    struct Congress(crate::hub::store::Store);
+
+    #[async_trait::async_trait]
+    impl HistoryPlane for Congress {
+        async fn fetch(
+            &self,
+            ask: &Get,
+            policy: &Policy,
+            _: &crate::hub::store::Paid,
+        ) -> Result<Answer, ReadError> {
+            let trade = |first: &str, last: &str, kind: &str| {
+                json!({ "firstName": first, "lastName": last, "symbol": "AAPL", "type": kind,
+                        "disclosureDate": "2024-01-01" })
+            };
+            let trades = json!([
+                trade("Ada B.", "Member", "Purchase"),
+                trade("Bo", "Member", "Sale"),
+                trade("Cy", "Other", "Sale"),
+                trade("Di", "Comma, IV", "Sale"),
+            ]);
+            let unit = crate::hub::read::unit(ask, ask.symbols.first(), policy)?;
+            let provider = taji_fmp::provider();
+            let read = |_| async { Ok(json!({ "symbol": "AAPL", "rows": trades })) };
+            let served = products::serve_read(&unit, provider, &self.0, AT, read).await;
+            let mut body = served.expect("the trades");
+            body["provider"] = provider.wire().into();
+            Ok(super::super::native_answer(ask, &body))
+        }
+    }
+
+    /// A `political_trades` answer is kept by the ask's words, then cut at its
+    /// `limit`: a member whose trades stand past it never reads as having none.
+    #[test]
+    fn a_political_answer_is_kept_by_the_asks_words_then_cut_at_its_limit() {
+        crate::hub::plugin::seeded();
+        let (_tmp, store) = crate::hub::tests::store();
+        let plane = Congress(store);
+        let all = ["Ada B. Member", "Bo Member", "Cy Other", "Di Comma, IV"];
+        for (case, words, limit, want) in [
+            ("no word", &[][..], None, &all[..]),
+            ("no word, cut", &[], Some(2), &all[..2]),
+            ("a kind", &[("kinds", "buy")], None, &all[..1]),
+            (
+                "the first of a kind",
+                &[("kinds", "sell")],
+                Some(1),
+                &all[1..2],
+            ),
+            (
+                "either kind of a member",
+                &[("kinds", "buy,sell"), ("politician", "bo")],
+                None,
+                &all[1..2],
+            ),
+            (
+                "a member less a middle name",
+                &[("politician", "ada member")],
+                None,
+                &all[..1],
+            ),
+            (
+                "a member less a suffix",
+                &[("politician", "Di Comma")],
+                None,
+                &all[3..],
+            ),
+            (
+                "a member, surname first",
+                &[("politician", "Comma, Di")],
+                None,
+                &all[3..],
+            ),
+            (
+                "a kind of a surname",
+                &[("politician", "member"), ("kinds", "sell")],
+                None,
+                &all[1..2],
+            ),
+            (
+                "a member whose trade is past the limit",
+                &[("politician", "Di Comma")],
+                Some(2),
+                &all[3..],
+            ),
+        ] {
+            let mut g = Get {
+                limit,
+                ..get(
+                    DataProduct::PoliticalTrades,
+                    InstrumentClass::Equity,
+                    "AAPL",
+                    None,
+                )
+            };
+            for (k, v) in words {
+                g.words.insert((*k).into(), (*v).into());
+            }
+            let now = taji_types::clock::now().as_second();
+            let policy = Policy::default();
+            let answer = super::answer(&plane, &g, &policy, now);
+            let answer = futures_util::FutureExt::now_or_never(answer).expect("a sync plane");
+            let answer = answer.expect("an answer");
+            let part = &answer.parts[0];
+            let batch = part.rows.batch().expect("rows");
+            let names = batch.column_by_name("politician").expect("a politician");
+            let names: Vec<_> = names.as_string::<i32>().iter().flatten().collect();
+            assert_eq!(names, want, "{case}");
+            assert_eq!((part.count, part.clamped), (want.len(), false), "{case}");
+        }
     }
 
     fn items(batch: &arrow::array::RecordBatch) -> Vec<Option<String>> {

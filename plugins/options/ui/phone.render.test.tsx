@@ -4,8 +4,9 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { registerDom, until } from "@taji/kit/test/dom";
 
 registerDom();
-// The phone: a touch screen under 700px wide.
-window.matchMedia = ((media: string) => ({ media, matches: media.includes("max-width") || media.includes("coarse"), addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
+// The phone: a touch screen under 700px wide, or `onSide`.
+let onSide = false;
+window.matchMedia = ((media: string) => ({ media, matches: media.includes("max-width") || (onSide && media.includes("max-height")), addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
 globalThis.ResizeObserver = class {
   observe() {}
   unobserve() {}
@@ -62,12 +63,12 @@ afterEach(async () => {
 const cell = (strike: number, right: "call" | "put", q: "bid" | "ask") => document.querySelector<HTMLButtonElement>(`[data-eid="options.${q}"][data-occ="${occ(strike, right)}"]`)!;
 const posted = () => posts.map((one) => [one.path.slice(`/verb/trading/${PAPER}/`.length), one.body.side ?? null]);
 
-async function phone() {
+async function phone(computed: string[] = []) {
   install();
   for (const [path, node] of Object.entries(reads)) queryClient.setQueryData(["read", path], node);
   const symbols = encodeURIComponent(ITEM);
-  queryClient.setQueryData(["data", `get/chains?symbols=${symbols}&strikes=0`], { spot: 600.5, expiries: [EXPIRY], rows: [] });
-  const rows = [599, 600, 601, 602].flatMap((strike) => [row(strike, "call"), row(strike, "put")]);
+  queryClient.setQueryData(["data", `get/chains?symbols=${symbols}&strikes=0`], { spot: 600.5, expiries: [EXPIRY], rows: [], provider: "one" });
+  const rows = [599, 600, 601, 602].flatMap((strike) => [{ ...row(strike, "call"), iv: "0.2", computed }, row(strike, "put")]);
   queryClient.setQueryData(["data", `get/chains?symbols=${symbols}&expiry=2026-11-20&root=SPY`], { spot: 600.5, expiries: [EXPIRY], rows });
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
@@ -123,4 +124,20 @@ test("the draft's line names the structure, its second line the legs and the ker
   const line = document.querySelector('[data-eid="options.draft.open"] .oxp-line')!;
   expect(line.querySelector("b")!.textContent).toBe("SPY Put Credit Spread");
   expect(line.querySelector('[data-eid="options.draft.net"]')!.textContent).toBe("2 legs · 0.42 credit");
+});
+
+test("the phone's head names the chain's provider beside its picks, and Taji on its side, where the IV it worked out shows", async () => {
+  const source = () => document.querySelector('.oxp-picks [data-eid="options.source"]')?.textContent;
+  await phone(["iv"]);
+  expect(source()).toBe("one");
+  await unmount();
+  document.body.innerHTML = "";
+  onSide = true;
+  try {
+    await phone(["iv"]);
+    expect(source()).toBe("one and Taji");
+    expect(document.querySelector<HTMLElement>('[data-eid="options.cell.call.iv"]')!.dataset.tip).toBe("Worked out by Taji");
+  } finally {
+    onSide = false;
+  }
 });

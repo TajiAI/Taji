@@ -4,14 +4,14 @@
 // description where it has one, its outlook tag. A card stages its legs on the draft (`draft/stage`, one post); a setup
 // holding shares, or one the chain lists no strike for, is disabled with the kernel's `note`.
 import { useState } from "react";
-import { Act, DelayedChip, INDICATIVE, Refused, refusalLine, textOf, trackTerms } from "@taji/plugin";
+import { Act, INDICATIVE, Refused, refusalLine, SourceMark, textOf, trackTerms } from "@taji/plugin";
 import { ChevronLeft, Dropdown, type SpreadLeg } from "@taji/plugin/kit";
 import { DESCRIPTIONS, type useDraftDoor } from "./door";
 import type { Pair } from "./legs";
 import { Underlying } from "./parts";
 
 export type Preset = { id: string; name: string; group: string; outlook: string; legs: SpreadLeg[] | null; net: string | null; payoff: { vertices: Pair[] } | null; note: string | null };
-export type PresetsAnswer = { underlying: string; feed: "opra" | "indicative" | "delayed" | null; spot: string; expiry: string; presets: Preset[] };
+export type PresetsAnswer = { underlying: string; provider: string | null; feed: "opra" | "indicative" | "delayed" | null; spot: string; expiry: string; presets: Preset[] };
 
 const OUTLOOKS = [
   { id: "all", name: "All" },
@@ -135,7 +135,7 @@ export default function BuilderPresets({
         <LabelledDropdown eid="outlook" label="Market outlook" value={outlook} items={OUTLOOKS} onPick={setOutlook} />
         <LabelledDropdown eid="type" label="Strategy type" value={type} items={TYPES} onPick={setType} />
       </div>
-      {answer?.feed === "delayed" && <DelayedChip eid="options.builder.delayed" />}
+      {answer && <SourceMark eid="options.builder.source" product="chains" item={item} by={[answer.provider]} delay={answer.feed === "delayed" ? { provider: answer.provider, delay_s: null } : null} />}
       {answer?.feed === "indicative" && (
         <p className="ox-note" data-eid="options.builder.indicative">
           {INDICATIVE}

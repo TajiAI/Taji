@@ -4,9 +4,8 @@
 // pointer and, with Status line › Volume, its volume, and every bound indicator's (its title and inputs, `looks.ts`) and
 // compared symbol's value there. Its symbol and interval words open the symbol search and this pane's Change interval
 // box; its title row's end holds the flag and the ⋯.
-// A new symbol plays the chart's one particle flight over the identity and
-// OHLC, on the focused pane. What the hovered bar reads is written outside
-// React on each of the pane's frames (`paints`), so a hover renders no legend.
+// What the hovered bar reads is written outside React on each of the pane's
+// frames (`paints`), so a hover renders no legend.
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { sentence } from "@taji/kit/book/rows";
 import { lagWords } from "@taji/kit/connections/fresh";
@@ -15,7 +14,7 @@ import type { FreshRow } from "@taji/kit/connections/fresh";
 import { named as providerName } from "@taji/kit/link/forms";
 import { asOfIn } from "@taji/kit/state/time";
 import { textOf } from "@taji/kit/state/item";
-import { mention, runsBefore, say, seatSaid, useDisplayTz, useNode, verb, Versions, type Candidate, type DayQuote, type DownProvider, type Draw, type Segment, type Row, setView } from "@taji/plugin";
+import { mention, runsBefore, sayRefused, seatSaid, useDisplayTz, useNode, verb, Versions, type DayQuote, type DownProvider, type Draw, type Segment, type Row, setView } from "@taji/plugin";
 import { openView, sayLine, send } from "@taji/plugin/window";
 import { Menu } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
@@ -31,7 +30,6 @@ import { coveredTo } from "./countdown";
 import type { Signal } from "./frames";
 import IndicatorSettings, { editIndicator } from "./IndicatorSettings";
 import { wordsOf } from "./InputRows";
-import { useFlight } from "@taji/kit/ui/morph";
 import { refusalLine } from "@taji/kit/trade/refusal";
 import { contractHead, fmtPrice, named, spreadOf, type Spec } from "@taji/kit/chart/instrument";
 import type { Style } from "@taji/kit/shell/tbglyphs";
@@ -54,6 +52,7 @@ import ScriptTables from "./ScriptTables";
 import { panelCaption } from "./ScriptBars";
 import { dayLine } from "./sessions";
 import Float from "@taji/kit/ui/Float";
+import { PopoverTrigger } from "@taji/kit/ui/Pop";
 import Act from "@taji/kit/ui/Act";
 import { tipKeys } from "@taji/kit/shell/keymap";
 import { enter } from "@taji/kit/shell/keys";
@@ -83,10 +82,11 @@ type LegendProps = {
   code: string | null;
   /** Its status's `segments` and `gaps`: who supplied each stretch, and the spans no source vouches for. */
   segments: Segment[];
+  /** Its status's `built_from`. */
+  builtFrom?: string | null;
   gaps: [number, number][];
-  /** Its status's `draws`, `providers` and `pin`: the rate limits the series spends, its candidates, the pane's pin. */
+  /** Its status's `draws` and `pin`: the rate limits the series spends, the pane's pin. */
   draws: Draw[];
-  providers: Candidate[];
   pin: string | null;
   /** Its status's `down`: each provider whose feed is down, and whether it reopens. */
   down?: DownProvider[];
@@ -147,9 +147,9 @@ export default function Legend({
   error,
   code,
   segments,
+  builtFrom = null,
   gaps,
   draws,
-  providers,
   pin,
   down = [],
   rows,
@@ -253,27 +253,14 @@ export default function Legend({
   // No indicator reads no palette, so the legend renders without a document (legend.test.tsx).
   const looks = useMemo(() => (indicators.length === 0 ? [] : looksOf(indicators, documentPalette())), [indicators]);
 
-  // The legend shows `shown` until the flight samples it, then the new symbol.
-  const box = useRef<HTMLDivElement>(null);
-  const content = useRef<HTMLDivElement>(null);
-  const flight = useFlight(box, content);
-  const [shown, setShown] = useState(symbol);
-  const head = shown === symbol && shown ? contractHead(shown, spec) : null;
+  const head = symbol ? contractHead(symbol, spec) : null;
   // The symbol button's visible words; its name starts with them (WCAG 2.5.3). The ticker shown is its `data-symbol`.
-  const title = !shown || !look.title ? "" : head ? head.text + (head.dim ?? "") : named(shown, spec) ?? ((look.title_source !== "ticker" && shown === symbol && listing.description) || shown);
+  const title = !symbol || !look.title ? "" : head ? head.text + (head.dim ?? "") : named(symbol, spec) ?? ((look.title_source !== "ticker" && listing.description) || symbol);
   /** The layer row whose model is open, by binding. */
   const [modelOf, setModelOf] = useState<string | null>(null);
   /** The chevron folded the price's rows into one line of their names: the pane's setting. */
   const folded = look.indicators_folded;
   const fold = (on: boolean) => void send(foldPost(chart, on));
-  useEffect(() => {
-    if (symbol === shown) return;
-    const focused = box.current?.closest(".pane")?.getAttribute("data-active") === "true";
-    if (shown === null || !focused) return setShown(symbol);
-    // A frame later: the flight commits through flushSync, which an effect may not call.
-    const frame = requestAnimationFrame(() => flight(() => setShown(symbol)));
-    return () => cancelAnimationFrame(frame);
-  }, [symbol]);
 
   /** The bindings drawn in strip `k` (-1 the price), one per binding, each output keeping its colour slot `n`. */
   const bindingsIn = (k: number) => byBinding(indicators).filter(({ outputs }) => strips[outputs[0]!.n] === k);
@@ -356,7 +343,7 @@ export default function Legend({
                   )}
                   <span className="nm">{name}</span>
                   {versionsBase && (
-                    <Versions base={versionsBase} tip={`Versions of ${name}`} className="lg-act lg-versions" eid="pane.legend.versions" keys={tipKeys("versions")} onSaid={(line, seated) => sayLine({ line, seated })}>
+                    <Versions base={versionsBase} tip={`Versions of ${name}`} className="lg-act lg-versions" eid="pane.legend.versions" keys={tipKeys("versions")} onSaid={sayLine}>
                       <span className="sr-hidden">{`Versions of ${name}`}</span>
                     </Versions>
                   )}
@@ -515,21 +502,20 @@ export default function Legend({
     <>
     <div className="pane-hud">
     <div className="legend" data-eid="pane.legend">
-      <div className="lg-morph" ref={box}>
-      <div className="lg-morph-content" ref={content}>
+      <div className="lg-head">
       <div className="lg-id" data-eid="pane.legend.identity">
         {/* The titles: hovered, a card whose symbol and interval words open the search and the Change interval box. */}
         <span className="lg-t">
-          <button type="button" className="sym" data-eid="pane.legend.symbol" aria-label={`${title} Change symbol`.trim()} data-tip={head?.why ?? "Change symbol"} data-tip-side="top" data-symbol={shown ?? undefined} onClick={() => onTitle("symbol")}>
-            {shown && look.logo && <Logo symbol={shown} cls={spec.class} size={18} />}
-            {shown && look.title && <span className="lg-name">{head ? <>{head.text}{head.dim && <span className="lg-dim">{head.dim}</span>}</> : title}</span>}
+          <button type="button" className="sym" data-eid="pane.legend.symbol" aria-label={`${title} Change symbol`.trim()} data-tip={head?.why ?? "Change symbol"} data-tip-side="top" data-symbol={symbol ?? undefined} onClick={() => onTitle("symbol")}>
+            {symbol && look.logo && <Logo symbol={symbol} cls={spec.class} size={18} />}
+            {symbol && look.title && <span className="lg-name">{head ? <>{head.text}{head.dim && <span className="lg-dim">{head.dim}</span>}</> : title}</span>}
           </button>
           {timeframe && look.title && (
             <button type="button" className="meta" data-eid="pane.legend.interval" aria-label={`Change interval, ${intervalWord(timeframe)}`} data-tip="Change interval" data-tip-side="top" onClick={() => onTitle("interval")}>
               {intervalWord(timeframe)}
             </button>
           )}
-          {listing.exchange && shown === symbol && look.title && (
+          {listing.exchange && look.title && (
             <span className="meta" data-eid="pane.legend.exchange">
               {listing.exchange}
             </span>
@@ -545,7 +531,7 @@ export default function Legend({
         )}
       </div>
       <Status sections={sections} words={words} shown={notLive || late !== null} />
-      <Limits chart={chart} source={source} liveness={liveness} segments={segments} gaps={gaps} draws={draws} providers={providers} pin={pin} zone={zone} />
+      <Limits chart={chart} item={item} source={source} liveness={liveness} segments={segments} builtFrom={builtFrom} gaps={gaps} draws={draws} pin={pin} zone={zone} />
       {rows.length > 0 && (look.ohlc || look.bar_change || look.volume || dayChange) && (
         <div className="lg-ohlc" data-eid="pane.legend.ohlc" ref={paints((el, at) => (el.dataset.dir = drawnAt(at).c < drawnAt(at).o ? "down" : "up"))}>
           {bricks && (
@@ -594,7 +580,6 @@ export default function Legend({
           )}
         </div>
       )}
-      </div>
       </div>
       {!folded && rowsIn(-1)}
       {!folded && legs.length > 0 && (
@@ -741,7 +726,7 @@ function RevertKey({ base }: { base: string }) {
   const back = useNode<Parameters<typeof runsBefore>[0], number | null>(`${base}/versions`, runsBefore).data ?? null;
   if (back === null) return null;
   return (
-    <Act eid="pane.legend.revert" {...tipKeys("revert")} onClick={() => void seatSaid(base, back).then(sayLine)}>
+    <Act eid="pane.legend.revert" {...tipKeys("revert")} onClick={() => void seatSaid(base, back).then(({ line, seated }) => sayLine(line, seated))}>
       Revert to @{back}
     </Act>
   );
@@ -778,7 +763,7 @@ const downRow = ({ provider, reason, reopen, state }: DownProvider) => ({
   reopen: reopen
     ? async () => {
         const answer = await verb("link/data/reopen", { provider });
-        if (answer.status !== 200) say(refusalLine(answer.status, answer.body));
+        if (answer.status !== 200) sayRefused(answer.body);
       }
     : null,
 });
@@ -786,7 +771,7 @@ const downRow = ({ provider, reason, reopen, state }: DownProvider) => ({
 /** Show as table: `table` opened as a provisional answer on `desk`, floating beside the chart; a refusal said. */
 const openTable = async (desk: string, table: TableProps) => {
   const answer = await verb(`desk/${desk}/layout/add_pane`, { kind: "taji.table", provisional: true, props: table });
-  if (answer.status !== 200) say(refusalLine(answer.status, answer.body));
+  if (answer.status !== 200) sayRefused(answer.body);
 };
 
 /** A faulted binding's red !, before its name; pressed, a card with the fault's kind, message and line. A layer's `need` is
@@ -800,9 +785,9 @@ function FaultKey({ fault, name, asOf, need = false, restart = null, base = null
   const heading = !custom ? kind : fault.kind === "compile" ? "Fault · did not compile" : kind ? `Fault · ${kind}` : "Fault";
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
-      <Popover.Trigger className="lg-fault" aria-label={need ? `What ${name} needs` : `Error in ${name}`} data-tip={message} data-tip-side="top" onDoubleClick={(event) => event.stopPropagation()}>
+      <PopoverTrigger className="lg-fault" aria-label={need ? `What ${name} needs` : `Error in ${name}`} data-tip={message} data-tip-side="top" onDoubleClick={(event) => event.stopPropagation()}>
         !
-      </Popover.Trigger>
+      </PopoverTrigger>
       <Popover.Portal>
         <Popover.Positioner className="presets-layer" side="bottom" align="start" sideOffset={6}>
           <Popover.Popup className="lg-fault-card" render={(props) => <Float {...props} />} data-eid="pane.legend.fault" data-need={need || undefined}>

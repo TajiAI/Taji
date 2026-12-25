@@ -225,6 +225,13 @@ class Suites(unittest.TestCase):
                 self.assertIn(f"rdeps({name})", result["filter"])
                 self.assertIn(f"-p {name} ", result["scope"] + " ")
 
+    def test_a_tool_a_release_left_runs_every_typescript_test_and_a_python_one_the_gates(self):
+        made = "engine/crates/taji/tests/fixtures/made/"
+        for path, gates in (("next/pane/ui/plugin.tsx", False), ("0.6.0/pane/.pane/plugin.js", False), ("next/python/main.py", True)):
+            with self.subTest(path=path):
+                result = run(made + path)
+                self.assertEqual((result["rust"], result["ts"], result["gates"]), (True, True, gates))
+
     def test_the_skill_and_the_sdk_sources_its_test_reads_run_every_typescript_test(self):
         for path in (
             "agent/skills/taji/SKILL.md", "agent/skills/taji/references/written.md", "packages/taji-py/src/taji/__init__.py",

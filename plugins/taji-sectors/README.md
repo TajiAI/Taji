@@ -16,7 +16,7 @@ The Sector heatmap ships with Taji and loads by default, in the pane gallery. A 
 
 A member with no quote keeps its tile in grey, its change `—`; a member with no sector stated is grouped under `No sector`. The line under the plot names the index, the time of its oldest row, `delayed` where a quote is, and the colour key from −3% to +3%.
 
-`plugin.taji-sectors.index` is a setting of the pane's own, set with `POST /verb/ui/settings/set` and `{"key": "plugin.taji-sectors.index", "value": "index:$SPX"}` ([configuration](../../docs/reference/configuration.md#pluginid)); the pane has no control for it. SSGA serves the S&P 500 alone, so any other index shows the kernel's refusal.
+`plugin.taji-sectors.index` is a setting of the pane's own, set with `POST /verb/ui/settings/set` and `{"key": "plugin.taji-sectors.index", "value": "index:$SPX"}` ([configuration](../../docs/reference/configuration.md#pluginid)); the pane has no control for it. The one index SSGA serves is the S&P 500; any other that no linked source lists shows the kernel's refusal.
 
 It has no backend: the window half alone, drawn by `Chart` from `@taji/plugin/chart`. Build and check: [AGENTS.md](AGENTS.md); to write more panes, `docs/plugins/pane.md` in the Taji checkout.
 

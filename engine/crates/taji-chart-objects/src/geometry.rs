@@ -1,23 +1,22 @@
 //! Geometry primitives for chart-object positioning + manipulation.
 //!
 //! [`ChartPoint`] for chart-space points; [`ChartAabb`]
-//! for `trait::aabb()` spatial-index keys (consumed by the R-tree);
+//! for an object's bounds (`ChartObject::aabb`);
 //! [`AnchorDelta`] for the clone offset;
 //! [`ChartCommandError`] for command apply errors; [`ChartObjectState`] as
 //! the mutation target for `ChartCommand::apply` (wires `objects` +
-//! [`SpatialIndex`] + [`UndoStack`]).
+//! [`UndoStack`]).
 //!
-//! All coordinates are in CHART SPACE (time-seconds × price). The R-tree
-//! consumes [`ChartAabb`] directly.
+//! All coordinates are in CHART SPACE (time-seconds × price).
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::id::ObjectId;
 use crate::registry::IndicatorRegistry;
-use crate::spatial::SpatialIndex;
 use crate::undo::UndoStack;
 
 /// A point in chart space.
@@ -28,7 +27,7 @@ pub struct ChartPoint {
 }
 
 /// An axis-aligned bounding box in chart space — cheap to compute from a
-/// `ChartObject`'s anchors and the R-tree key.
+/// `ChartObject`'s anchors.
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ChartAabb {
     pub time_min: f64,
@@ -52,25 +51,15 @@ pub enum ChartCommandError {
     UnknownObject { id: ObjectId },
 
     /// Attempted to `add` an object whose `ObjectId` is already present in
-    /// `objects`. The add is rejected (no silent overwrite, no spatial-index
-    /// double-insert). For a legitimate undo→redo cycle this never fires (the
-    /// inverse `remove`d the object first, freeing the id); it only fires on a
-    /// blind double-apply — a caller bug worth surfacing.
+    /// `objects`. The add is rejected (no silent overwrite). For a legitimate
+    /// undo→redo cycle this never fires (the inverse `remove`d the object
+    /// first, freeing the id); it only fires on a blind double-apply — a
+    /// caller bug worth surfacing.
     #[error("duplicate chart object id: {id:?}")]
     DuplicateObject { id: ObjectId },
 
     #[error("object {id:?} cannot be moved (locked or readonly)")]
     Locked { id: ObjectId },
-
-    /// Structural invariant violation: an object lives in
-    /// [`ChartObjectState::objects`] but has no matching entry in
-    /// [`ChartObjectState::spatial_index`]. Indicates that something bypassed
-    /// the [`ChartObjectState::add`] / [`ChartObjectState::mutate`] /
-    /// [`ChartObjectState::remove`] helpers and manipulated the underlying
-    /// maps directly without keeping them in sync. Caller bug — log + abort
-    /// the apply cycle.
-    #[error("spatial-index invariant violation for object {id:?} (out of sync with objects map)")]
-    SpatialIndexInvariantViolation { id: ObjectId },
 
     /// An indicator-shaped `ChartCommand` (`AddIndicator` / `UpdateIndicator`) was applied without an
     /// [`IndicatorRegistry`][crate::registry::IndicatorRegistry]. The
@@ -107,8 +96,7 @@ pub enum ChartCommandError {
 }
 
 /// Engine-managed state for all `ChartObject`s in a chart pane. Holds the
-/// trait-object collection, a chart-space [`SpatialIndex`] (R-tree cull for
-/// hit-test + region queries), and an [`UndoStack`] (HLC-tagged forward-op log).
+/// trait-object collection and an [`UndoStack`] (HLC-tagged forward-op log).
 ///
 /// **HLC clock model**: the `undo_stack` carries
 /// its own [`HlcClock`][crate::hlc::HlcClock] (constructed in
@@ -116,134 +104,61 @@ pub enum ChartCommandError {
 /// process-local undo requires. CRDT cross-node ordering would revisit
 /// via `Arc<HlcClock>` sharing per the rustdoc on
 /// [`UndoStack::new_with_clock`].
-///
-/// **Mutation discipline**: all three fields are kept in sync by the
-/// [`add`][Self::add] / [`remove`][Self::remove] / [`mutate`][Self::mutate]
-/// helper methods. Direct field manipulation is supported (`pub` fields per
-/// engine convention) but callers MUST maintain the invariant that every
-/// object in `objects` has a matching entry in `spatial_index`. Use the
-/// helpers when possible.
 #[derive(Debug)]
 pub struct ChartObjectState {
     /// Heterogeneous collection of all live `ChartObject`s keyed by
-    /// [`ObjectId`]. Ownership lives here; the spatial index only carries the
-    /// AABB key.
+    /// [`ObjectId`].
     pub objects: HashMap<ObjectId, Box<dyn crate::object::ChartObject>>,
-    /// Chart-space R-tree cull for hit-test + marquee-select / lasso queries
-    /// Sync with `objects` is the [`mutate`][Self::mutate] /
-    /// [`add`][Self::add] / [`remove`][Self::remove] helpers' responsibility.
-    pub spatial_index: SpatialIndex,
     /// HLC-tagged forward-op undo log. Carries its own HLC clock
     pub undo_stack: UndoStack,
 }
 
 // `ChartObjectState` follows the engine-only-minter discipline established by
-// `ObjectId` / `SpatialIndex` / `UndoStack` — `Default` is
-// deliberately not derived. `SpatialIndex` + `UndoStack` both suppress
-// `clippy::new_without_default` (see `spatial.rs` + `undo.rs`); this struct
-// inherits that discipline so a `#[derive(Default)]` on a parent struct can't
-// silently fire and produce an orphan empty state.
+// `ObjectId` / `UndoStack` — `Default` is deliberately not derived.
+// `UndoStack` suppresses `clippy::new_without_default` (see `undo.rs`); this
+// struct inherits that discipline so a `#[derive(Default)]` on a parent struct
+// can't silently fire and produce an orphan empty state.
 #[allow(clippy::new_without_default)]
 impl ChartObjectState {
-    /// Construct an empty state with an empty object map, empty spatial index,
-    /// and empty undo stack. Each component carries its own HLC clock per the
-    /// two-independent-clocks discipline.
+    /// Construct an empty state with an empty object map and an empty undo
+    /// stack.
     #[must_use]
     pub fn new() -> Self {
         Self {
             objects: HashMap::new(),
-            spatial_index: SpatialIndex::new(),
             undo_stack: UndoStack::new(),
         }
     }
 
-    /// Insert `obj` into both `objects` and `spatial_index` atomically.
-    /// Returns the inserted [`ObjectId`] on success, or
+    /// Insert `obj` into `objects`. Returns the inserted [`ObjectId`].
+    ///
+    /// # Errors
     /// [`ChartCommandError::DuplicateObject`] if an object with the same
-    /// `ObjectId` is already present.
-    ///
-    /// Maintains the invariant that every object in `objects` has a matching
-    /// entry in `spatial_index`. Prefer this over manual `objects.insert` +
-    /// `spatial_index.insert`.
-    ///
-    /// **Uniqueness guard (guard-first ordering):** the `contains_key` check
-    /// runs BEFORE any `spatial_index.insert`, so a rejected add leaves NOTHING
-    /// behind — no overwrite of the existing object, no polluted spatial entry.
-    /// The pre-guard code silently overwrote `objects` AND double-inserted into
-    /// the spatial index (the R-tree has no dedup), corrupting both maps.
-    ///
-    /// **Idempotency / undo→redo:** a legitimate redo-after-undo never trips
-    /// this — the undo inverse `remove`s the object first, freeing the id, so
-    /// the redo's `add` sees a vacant slot. `DuplicateObject` only fires on a
-    /// blind double-apply (the same forward command applied twice without an
-    /// intervening remove) — a caller bug worth surfacing loudly.
-    ///
-    /// Insertion order (on the success path): `spatial_index` first, then
-    /// `objects`. Both `insert` calls are infallible once past the guard
-    /// (`HashMap` + R-tree both grow without fallible error paths). The
-    /// ordering matches the "spatial index mirrors the authoritative objects
-    /// map" discipline. If a future panic between the two ever occurs, the
-    /// surviving spatial entry is a noise hit that `mutate` / `remove` will
-    /// fail to resolve in `objects` (an explicit error surface), versus the
-    /// inverse ordering where the noise would be a silent miss (harder to
-    /// diagnose).
+    /// `ObjectId` is already present; the existing object is unchanged.
     pub fn add(
         &mut self,
         obj: Box<dyn crate::object::ChartObject>,
     ) -> Result<ObjectId, ChartCommandError> {
         let id = obj.id();
-        if self.objects.contains_key(&id) {
-            return Err(ChartCommandError::DuplicateObject { id });
+        match self.objects.entry(id) {
+            Entry::Occupied(_) => Err(ChartCommandError::DuplicateObject { id }),
+            Entry::Vacant(slot) => {
+                slot.insert(obj);
+                Ok(id)
+            }
         }
-        let aabb = obj.aabb();
-        self.spatial_index
-            .insert(crate::spatial::SpatialEntry { id, aabb });
-        self.objects.insert(id, obj);
-        Ok(id)
     }
 
-    /// Remove `id` from both `objects` and `spatial_index` atomically.
-    /// Returns the removed object if it existed, or `None` if `id` was
-    /// unknown.
-    ///
-    /// Maintains the invariant that every object in `objects` has a matching
-    /// entry in `spatial_index`. Prefer this over manual `objects.remove` +
-    /// `spatial_index.remove`.
+    /// Remove `id` from `objects`. Returns the removed object if it existed,
+    /// or `None` if `id` was unknown.
     pub fn remove(&mut self, id: ObjectId) -> Option<Box<dyn crate::object::ChartObject>> {
-        let removed = self.objects.remove(&id);
-        if removed.is_some() {
-            self.spatial_index.remove(id);
-        }
-        removed
+        self.objects.remove(&id)
     }
 
-    /// Apply a mutation closure to the object at `id`, then atomically update
-    /// the spatial index with the (possibly changed) `aabb()`. Use this for
-    /// any in-place mutation that may change the object's bounding box
-    /// (`SetAnchors`, anchor reflow, etc.).
-    ///
-    /// The post-mutation
-    /// [`SpatialIndex::update`][crate::spatial::SpatialIndex::update] call is
-    /// the atomic remove+reinsert that prevents a ghost-object hit-test race
-    /// between separate `remove` / `insert` calls.
+    /// Apply a mutation closure to the object at `id`.
     ///
     /// # Errors
-    /// - [`ChartCommandError::UnknownObject`] if `id` is not in `objects`.
-    /// - [`ChartCommandError::SpatialIndexInvariantViolation`] if `id` is in
-    ///   `objects` but not in `spatial_index` — a structural invariant
-    ///   violation indicating something bypassed the helpers and manipulated
-    ///   the underlying maps directly. Caller bug; log + abort the apply
-    ///   cycle.
-    ///
-    /// # Panics during the mutation closure
-    /// If the closure panics, the spatial index is NOT updated and may
-    /// transiently disagree with the mutated object's new aabb (which the
-    /// closure may have partially written via interior mutability). This is
-    /// "best-effort before panic" — `ChartObjectState` is single-threaded
-    /// (`&mut self` discipline mirroring `taji-chart::pane::Pane`), so the
-    /// caller's panic unwinds to a single root which can choose to drop the
-    /// whole state or restore from a snapshot. v1 does not attempt
-    /// `catch_unwind`-based partial-rollback.
+    /// [`ChartCommandError::UnknownObject`] if `id` is not in `objects`.
     pub fn mutate(
         &mut self,
         id: ObjectId,
@@ -254,15 +169,6 @@ impl ChartObjectState {
             .get_mut(&id)
             .ok_or(ChartCommandError::UnknownObject { id })?;
         mutation(obj.as_mut());
-        let new_aabb = obj.aabb();
-        // `spatial_index.update` may return `SpatialIndexError::NotFound` if
-        // the object was somehow added to `objects` without being added to
-        // the index — that's a structural invariant violation, not a
-        // recoverable condition. Surface it as a `ChartCommandError` variant
-        // so callers can log + abort the apply cycle.
-        self.spatial_index
-            .update(id, new_aabb)
-            .map_err(|_| ChartCommandError::SpatialIndexInvariantViolation { id })?;
         Ok(())
     }
 
@@ -278,10 +184,10 @@ impl ChartObjectState {
     /// [`UndoStack::new`] placeholder, running the undo against the now
     /// stack-free `self`, then restoring the real stack. The split is SOUND
     /// because [`UndoStack::undo`]/[`UndoStack::redo`] mutate only
-    /// `state.objects` + `state.spatial_index` (via the synthesized inverse's
-    /// `apply`) — never `state.undo_stack` — so the temporarily-empty
-    /// placeholder is never observed by the operation, and the cursor/entries
-    /// the operation advances live on `stack`, which we write back verbatim.
+    /// `state.objects` (via the synthesized inverse's `apply`) — never
+    /// `state.undo_stack` — so the temporarily-empty placeholder is never
+    /// observed by the operation, and the cursor/entries the operation
+    /// advances live on `stack`, which we write back verbatim.
     /// (`mem::replace` is used rather than `Default` because `UndoStack`
     /// deliberately does not derive `Default`; the placeholder is discarded.)
     ///
@@ -305,7 +211,7 @@ impl ChartObjectState {
     /// Redo the next forward op past the undo cursor — borrow-split wrapper
     /// over [`UndoStack::redo`]. See [`undo`][Self::undo] for why the
     /// `mem::replace` split is required and why it is sound (the redo touches
-    /// only `objects` + `spatial_index`, never `undo_stack`).
+    /// only `objects`, never `undo_stack`).
     ///
     /// # Errors
     /// Propagates any [`ChartCommandError`] from the forward op's `apply` (see
@@ -325,11 +231,10 @@ impl ChartObjectState {
 mod undo_redo_wrapper_tests {
     //! T12c-2 — `ChartObjectState::{undo, redo}` borrow-split wrappers.
     //!
-    //! These exercise the wrappers' end-to-end effect on `objects` +
-    //! `spatial_index` + the embedded `undo_stack` cursor. The `UndoStack`
-    //! inverse-synthesis itself is covered in `tests/undo.rs`; here we prove the
-    //! `mem::replace` split applies inverses to `self` and writes the advanced
-    //! stack back.
+    //! These exercise the wrappers' end-to-end effect on `objects` + the
+    //! embedded `undo_stack` cursor. The `UndoStack` inverse-synthesis itself is
+    //! covered in `tests/undo.rs`; here we prove the `mem::replace` split applies
+    //! inverses to `self` and writes the advanced stack back.
 
     use super::*;
     use crate::{
@@ -356,9 +261,6 @@ mod undo_redo_wrapper_tests {
         }
     }
 
-    /// A bare (non-extended) trendline so the aabb is finite endpoint bounds —
-    /// `objects_near` distance queries return it (an extended/horizontal line
-    /// has an infinite-time aabb that breaks squared-distance culling).
     fn mk_trendline() -> Annotation {
         Annotation::trendline(
             Anchor::TimePrice {
@@ -377,17 +279,8 @@ mod undo_redo_wrapper_tests {
         )
     }
 
-    /// True if the spatial index returns `id` when queried near the midpoint of
-    /// the bare trendline's [10,90]×[5,25] aabb.
-    fn spatial_has(state: &ChartObjectState, id: ObjectId) -> bool {
-        state
-            .spatial_index
-            .objects_near([50.0, 15.0], 100.0)
-            .contains(&id)
-    }
-
     #[test]
-    fn undo_and_redo_move_both_maps_and_the_cursor_and_stop_at_each_end() {
+    fn undo_and_redo_move_the_objects_and_the_cursor_and_stop_at_each_end() {
         let mut state = ChartObjectState::new();
         assert!(state.undo(None).is_ok(), "undo on empty stack is Ok");
         assert_eq!(state.undo_stack.cursor(), 0);
@@ -407,19 +300,16 @@ mod undo_redo_wrapper_tests {
             .undo_stack
             .record(ChartCommand::AddAnnotation { annotation: ann }, mk_source());
         assert!(state.objects.contains_key(&id), "present after add");
-        assert!(spatial_has(&state, id), "indexed after add");
         assert_eq!(state.undo_stack.cursor(), 1);
 
         state.undo(None).expect("undo via wrapper");
         assert!(!state.objects.contains_key(&id), "objects gone after undo");
-        assert!(!spatial_has(&state, id), "spatial entry gone after undo");
         assert_eq!(state.undo_stack.cursor(), 0, "cursor retreats to 0");
         state.undo(None).expect("second undo is no-op");
         assert_eq!(state.undo_stack.cursor(), 0, "cursor pinned at 0");
 
         state.redo(None).expect("redo via wrapper");
         assert!(state.objects.contains_key(&id), "objects back after redo");
-        assert!(spatial_has(&state, id), "spatial entry back after redo");
         assert_eq!(state.undo_stack.cursor(), 1, "cursor advances back to 1");
         state.redo(None).expect("redo past end is no-op");
         assert_eq!(state.undo_stack.cursor(), 1, "cursor pinned at len");

@@ -39,6 +39,7 @@ import type { RemoteDevice, RemoteNode } from "../../src/connections/Remote";
 import type { Flow, FlowAt, FlowStep, FlowsNode } from "../../src/link/flows";
 import type { Coverage } from "../../src/data/model";
 import type { Ended, Role, Status } from "../../src/agent/voiceState";
+import type { Request } from "../../src/agent/request";
 import type { CardOrder } from "../../src/agent/transcript";
 import type { Freshness } from "@taji/kit/connections/fresh";
 import { COVERAGE, FRESHNESS } from "../fixtures";
@@ -49,8 +50,9 @@ import { priced, shares } from "./ticket";
 import { filing, FILINGS, filingScenes, type Kit } from "./filings";
 import { holdingsScenes } from "./holdings";
 import { ownershipScenes } from "./ownership";
+import { VIEW_LATE, VIEW_READS, VIEWS } from "./views";
 import { secDepthScenes } from "./secdepth";
-import { APPS_OFFERS, APPS_ROWS, APPS_STATES, featureSheet, OFFERS, PLUGIN_ROWS, pluginScenes, writtenRow } from "./plugins";
+import { APPS_MANY, APPS_OFFERS, APPS_ROWS, APPS_STATES, featureSheet, OFFERS, PLUGIN_ROWS, pluginScenes, writtenRow } from "./plugins";
 import { featureCatalog, featureRows, SSGA_OFF_READINESS } from "./readiness";
 import { SPY_SMILE, statsHistory, statsPanes, statsStrip } from "./optstats";
 import { heatBars, heatDepth, heatPrints, HEAT_PLUGIN, type HeatSpec } from "./heat";
@@ -106,6 +108,8 @@ export type Scene = {
   noView?: true;
   /** A `draft/stage` or `draft/edit` post seats the draft and ticket it leaves in the tree under a new `rev`, as the kernel does; a `draft/place` naming the ticket's `rev` on a draft that `replaces` a working order removes that order and clears both, and one naming another is the kernel's refusal. */
   seat?: true;
+  /** What `approvals/<id>/edit` leaves in the ticket's account, by approval: its draft and ticket. */
+  taken?: Record<string, Tree>;
   /** With `seat`, an option's or a spread's stage and edit are priced off the scene's chain rows, and `draft/clear` clears (`legs.ts`). */
   legs?: true;
   /** Quotes streams that fall behind: each symbol's stream first frames this stale day over the scene's, then
@@ -366,7 +370,7 @@ function linkedFresh({ rows, delays }: Freshness): Freshness {
   };
 }
 
-/** `get/details` on `symbol` as the kernel answers it: one flat row, every column the details schema holds (`kernel.ts`
+/** `get/details` on `symbol` as the kernel answers it: one row, every column the details schema holds (`kernel.ts`
  *  nulls the ones left out), decimals as text, `sources` naming who stated each column. */
 function details(symbol: string, of: Record<string, unknown>, stats: Record<string, string>, provider = "alpaca") {
   const row = { symbol, currency: "USD", country: "US", price_decimals: 2, ...of, ...stats };
@@ -639,20 +643,36 @@ const shown = (label: string, value: string, warn = false) => ({ label, value, w
 /** The live AAPL buy's order line, as the ticket words it. */
 const AAPL_BUY = "AAPL · BUY · LIMIT 185.00 · 10 shares · DAY";
 /** 10 AAPL at 185.00 against the Alpaca rows' 163,580.00 equity buying power. */
-const AAPL_STAKES = staked("Place order", "Buy 10 AAPL at 185.00 limit · $1,850.00 · 1.13% of buying power · no stop", "live", {
+const AAPL_STAKES = staked("Place order", "Buy 10 AAPL at 185.00 limit on Alpaca live ····00009 · $1,850.00 · 1.13% of buying power · no stop", "live", {
   notional: "1850.00",
   buying_power_pct: "1.13",
   details: [shown("Order", AAPL_BUY), shown("Cost", "$1,850.00"), shown("Buying power", "1.13%"), shown("Stop", "None", true)],
 });
 /** The same buy with a stop at 182.10 under it: (185.00 − 182.10) × 10 at risk. */
 const AAPL_BRACKET = (side: Stakes["side"]) =>
-  staked("Place order", "Buy 10 AAPL at 185.00 limit · $1,850.00 · 1.13% of buying power · stop 182.10 · risk $29.00", side, {
+  staked("Place order", `Buy 10 AAPL at 185.00 limit on ${side === "live" ? "Alpaca live ····00009" : "Alpaca paper ····0000"} · $1,850.00 · 1.13% of buying power · stop 182.10 · risk $29.00`, side, {
     notional: "1850.00",
     buying_power_pct: "1.13",
     stops: ["182.10"],
     risk: "29.00",
     details: [shown("Order", `${AAPL_BUY} · take 195.00 · stop 182.10`), shown("Cost", "$1,850.00"), shown("Buying power", "1.13%"), shown("Stop", "182.10"), shown("Risk to stop", "$29.00")],
   });
+/** 150 AAPL sold at 185.00 against the 100 held: it closes the position and opens a short of 50. */
+const AAPL_FLIP = staked("Place order", "Sell 150 AAPL at 185.00 limit on Alpaca live ····00009 · closes your position and opens a short of 50 · $27,750.00 · no stop", "live", {
+  notional: "27750.00",
+  details: [
+    shown("Order", "AAPL · SELL · LIMIT 185.00 · 150 shares · DAY"),
+    shown("Position", "Closes your position and opens a short of 50", true),
+    shown("Proceeds", "$27,750.00"),
+    shown("Stop", "None", true),
+    shown("Estimated fee", "$0.00"),
+  ],
+});
+/** 5 SPY at market on the paper account. */
+const SPY_STAKES = staked("Place order", "Buy 5 SPY at market on Alpaca paper ····0000 · about $3,325.00 · no stop", "paper", {
+  notional: "3325.00",
+  details: [shown("Order", "SPY · BUY · MARKET · 5 shares · DAY"), shown("Cost", "$3,325.00"), shown("Stop", "None", true)],
+});
 /** 100 MSFT at 410.00 on an account whose buying power the card does not know. */
 const MSFT_STAKES = staked("Place order", "Buy 100 MSFT at 410.00 limit · $41,000.00 · no stop", "live", {
   notional: "41000.00",
@@ -686,10 +706,14 @@ const parked = (id: string, route: string, body: unknown, account: string | null
   state: "pending",
   parked_at: NOW - 2 * 60,
   expires_at: NOW + 58 * 60,
-  by: null,
+  missed: "An hour passed before this was approved; nothing was sent",
+  editable: route.endsWith("/draft/place"),
+  by: null as components["schemas"]["Approval"]["by"],
   result: null,
   agent,
-  pane: null,
+  client: null as components["schemas"]["ClientRef"] | null,
+  pane: null as components["schemas"]["PaneRef"] | null,
+  item: null as string | null,
   why,
   origin: [],
   stakes,
@@ -699,6 +723,9 @@ const parked = (id: string, route: string, body: unknown, account: string | null
 const aaplAwaiting = (approval: string, stops: string[], takes: string[]) => ({
   rows: [{ approval, draft_rev: null, order_type: "limit", price: "185.00", qty: "10", side: "buy", stops, takes, symbol: "equity:AAPL" }],
 });
+
+/** `parked` for an order on `symbol`, an equity. */
+const parkedOrder = (symbol: string, ...at: Parameters<typeof parked>) => ({ ...parked(...at), item: `equity:${symbol}` });
 
 const AAPL_PREVIEW = { venue: null, fill: { model: "last", verdict: "fills", price: "185.22", bar_utc: NOW }, net: null, natural: null, payoff: null, contract: null, warnings: [] };
 
@@ -710,8 +737,10 @@ function approvalsScene(): Tree {
     ...tree,
     link: { ...link, accounts: link.accounts.map((row) => (row.id === LIVE ? { ...row, approvals: true } : row)) },
     [`trading/${LIVE}/awaiting`]: aaplAwaiting(APPROVED, [], []),
+    ...AAPL_QUOTE,
     approvals: [
-      parked(
+      parkedOrder(
+        "AAPL",
         APPROVED,
         "orders/equity/place",
         { account: LIVE, symbol: "AAPL", side: "buy", qty: "10", type: "limit", limit: "185.00" },
@@ -773,7 +802,8 @@ function approvalsPaper(): Tree {
   return {
     ...tree,
     link: { ...link, accounts: link.accounts.map((row) => (row.id === PAPER ? { ...row, approvals: true } : row)) },
-    approvals: [parked("01a1d1b3-aa55-76d7-a9a4-0000000000c1", "orders/equity/place", body, PAPER, AAPL_BUY, AAPL_PREVIEW, CHAT, "Approvals are on for this account.", AAPL_BRACKET("paper"))],
+    ...AAPL_QUOTE,
+    approvals: [parkedOrder("AAPL", "01a1d1b3-aa55-76d7-a9a4-0000000000c1", "orders/equity/place", body, PAPER, AAPL_BUY, AAPL_PREVIEW, CHAT, "Approvals are on for this account.", AAPL_BRACKET("paper"))],
   };
 }
 
@@ -793,7 +823,8 @@ function approvalsReason(): Tree {
   return {
     ...tree,
     approvals: [
-      parked(
+      parkedOrder(
+        "AAPL",
         "01a1d1b3-aa55-76d7-a9a4-0000000000a3",
         `trading/${LIVE}/draft/place`,
         { rev: "0193f1c2-7a00-7000-8000-000000000004" },
@@ -807,6 +838,33 @@ function approvalsReason(): Tree {
     ],
   };
 }
+
+/** The outside agent's sell past the position in `approvalsAgents`. */
+const FLIPPED = "01a1d1b3-aa55-76d7-a9a4-0000000000e1";
+/** Its paper SPY buy. */
+const SPY_ASKED = "01a1d1b3-aa55-76d7-a9a4-0000000000e2";
+
+/** Three who ask at once: an outside agent's AAPL sell past the position, parked 42 minutes, the chat's live buy, and
+ *  another outside agent's paper buy with 6 minutes left. */
+function approvalsAgents(): Tree {
+  const tree = approvalsScene();
+  const [buy] = tree.approvals as ReturnType<typeof parked>[];
+  const outside = (name: string, session: string) => ({ name, title: null, version: "2.1.0", mark: null, session });
+  const why = "Approvals are on for this live account.";
+  const flip = parkedOrder("AAPL", FLIPPED, `trading/${LIVE}/draft/place`, {}, LIVE, "AAPL · SELL · LIMIT 185.00 · 150 shares · DAY", AAPL_PREVIEW, null, why, AAPL_FLIP);
+  const spy = parkedOrder("SPY", SPY_ASKED, `trading/${PAPER}/draft/place`, {}, PAPER, "SPY · BUY · MARKET · 5 shares · DAY", null, null, "Approvals are on for this account.", SPY_STAKES);
+  return {
+    ...tree,
+    approvals: [
+      { ...flip, client: outside("claude-code", "m1"), parked_at: NOW - 42 * 60, expires_at: NOW + 18 * 60 },
+      buy,
+      { ...spy, client: outside("codex-cli", "m2"), expires_at: NOW + 6 * 60 },
+    ],
+  };
+}
+
+/** `approvalsAgents`, the first one's session over. */
+const agentsEnded = () => (approvalsAgents().approvals as ReturnType<typeof parked>[]).map((one) => (one.id === FLIPPED ? { ...one, state: "expired", expires_at: NOW - 1, missed: "Regular hours ended before this was approved; nothing was sent" } : one));
 
 /** `approvalsScene` with the live buy alone, the AAPL chart left and a narrow `agent` pane right. */
 function approvalsPane(): Tree {
@@ -1993,6 +2051,23 @@ function actedScene(): { tree: Tree; frames: NonNullable<Scene["frames"]> } {
     actedRow(5, "add alert", claude, null),
     actedRow(6, "add to watchlist", null, null),
   ]);
+}
+
+/** Claude Code's write of `mean@2`, stored with one expected answer changed and one dropped, then an alert set. */
+function expectedScene(): { tree: Tree; frames: NonNullable<Scene["frames"]> } {
+  const claude = { session: "s1", agent: "claude", name: "Claude Code" };
+  const words = "two-bar-mean (the trader said so): at 2026-01-05T14:45:00Z was 11, now 22\nflat (worked by hand): case was dropped";
+  return eventsFrame([{ ...actedRow(2, "mean write", claude, null), words }, actedRow(3, "add alert", claude, null)]);
+}
+
+/** One question's three acts, one toast of what the kernel holds them to have changed. */
+function requestScene(): { tree: Tree; frames: NonNullable<Scene["frames"]> } {
+  const claude = { session: "s1", agent: "claude", name: "Claude Code" };
+  const scene = eventsFrame(["add annotation", "add annotation", "add alert"].map((title, n) => ({ ...actedRow(n + 2, title, claude, null), request: "r1" })));
+  const changed = ["Level at 151.00", "Level at 138.50"].map((text) => ({ text, state: "ours" as const, why: null, now: null, desk: DESK, pane: 1 }));
+  const row: Request = { id: "r1", session: "s1", undo: 2, redo: 0, changed, stays: [{ text: "Alert at 142.30" }] };
+  scene.tree["agent/requests"] = { rows: [row] };
+  return scene;
 }
 
 /** Thirty Alpaca trade ticks over the last minute ending at `last`, a tick either way, on the kernel's trades columns, each with `conditions`. */
@@ -4567,6 +4642,24 @@ const TICKET: Tree = {
   } satisfies DraftNode,
 };
 
+/** `approvalsAgents`' first order in its live account's ticket, the user's own. */
+const flippedTicket = (): Tree => ({
+  [`trading/${LIVE}/ticket`]: {
+    ...(TICKET[`trading/${PAPER}/ticket`] as TicketNode),
+    header: "AAPL · Sell limit",
+    prices: { entry: "185.00", ...priced(185, [], 150, shares(PAPER_EQUITY)), funds_pct: null },
+    route: { account: LIVE, alias: "Alpaca live ····00009", live: true, rule: "auto", why: "the account it was asked on", fee: "0" },
+    stats: [{ label: "Quantity", value: "150 shares", basis: "as asked" }],
+    disposition: { chip: "ADVISORY · CLEAR", tone: "ok", note: "150 shares, nothing refuses it" },
+    send: "Sell 150 AAPL limit 185.00",
+  } satisfies TicketNode,
+  [`trading/${LIVE}/draft`]: { ...(TICKET[`trading/${PAPER}/draft`] as DraftNode), symbol: "equity:AAPL", side: "Sell", qty: "150", pairs: [] } satisfies DraftNode,
+});
+/** `approvalsAgents` while the live account's ticket holds a draft of the user's. */
+const agentsFull = (): Tree => ({ ...approvalsAgents(), ...flippedTicket() });
+/** `approvalsAgents`, the first declined. */
+const agentsDeclined = () => (approvalsAgents().approvals as ReturnType<typeof parked>[]).map((one) => (one.id === FLIPPED ? { ...one, state: "declined", by: "page" as const } : one));
+
 /** AAPL's quote as SPY's is answered: the ticket's bid and ask halves read it. */
 const AAPL_QUOTE: Tree = {
   "get/quotes?symbols=equity:AAPL": quoteBody("AAPL", "equity", { price: "185.22", size: "100" }, { bid: "185.21", ask: "185.23", bid_size: "300", ask_size: "200" }),
@@ -4662,7 +4755,7 @@ const TICKET_FUTURE = ticketScene(
     order_type: "limit",
     send: "Send bracket — Buy 2 MNQZ26 limit 24850.00 · TP 24950.00 · SL 24800.00",
     stats: [
-      { label: "Quantity", value: "2", basis: "the clip, 1 contracts — set a risk budget and a stop to size by risk" },
+      { label: "Quantity", value: "2", basis: "the clip, 1 contract — set a risk budget and a stop to size by risk" },
       { label: "Risk to stop", value: "$200.00", basis: "50 pt × $2 × 2 contracts to stop 24,800.00" },
       { label: "Reward to take", value: "$400.00", basis: "100 pt × $2 × 2 contracts to take 24,950.00" },
       { label: "R multiple", value: "2.00R", basis: "reward ÷ risk — re-derives while unsent" },
@@ -6249,13 +6342,81 @@ export const SCENES: Scene[] = [
   },
   {
     id: "phone-approve",
-    title: "The approval's deep link (?approve=<id>): the sheet hugging the live AAPL buy's card, Claude Code and Live, Place order and its stakes sentence, Alpaca live, its rows with Stop None in red, its fill line and why, Place order over Decline",
+    title: "The approval's deep link (?approve=<id>): the sheet hugging the live AAPL buy's card, Claude Code and Live, Place order and its stakes sentence, Alpaca live, its rows with Stop None in red, its price now and estimate, why, 58 min left, Place order over Decline",
     url: `?view=desk&approve=${APPROVED}`,
     get tree() { return { ...approvalsScene(), "agent/adapters": AGENT_ON }; },
     width: 390,
     height: 844,
     touch: true,
     phone: { booted: true },
+  },
+  {
+    id: "phone-approve-late",
+    title: "The deep link to an outside agent's sell past the position on a late quote: claude-code, outside agent, Live, the position row first and in red, the price now marked D, Estimated 42 min ago, no fill line, 18 min left over Place order, Edit in ticket and Decline",
+    url: `?view=desk&approve=${FLIPPED}`,
+    get tree() { return { ...approvalsAgents(), "agent/adapters": AGENT_ON }; },
+    quoteLate: { AAPL: { provider: "yahoo", delay_s: 900 } },
+    width: 390,
+    height: 844,
+    touch: true,
+    phone: { booted: true },
+  },
+  {
+    id: "phone-approve-full",
+    title: "codex-cli's paper SPY buy while the paper ticket, off the live desk shown, holds a draft: Edit in ticket dimmed between Place order and Decline, and tapped it says so on the card",
+    url: `?view=desk&approve=${SPY_ASKED}`,
+    get tree() { return { ...approvalsAgents(), [`trading/${PAPER}/ticket`]: TICKET[`trading/${PAPER}/ticket`], [`trading/${PAPER}/draft`]: TICKET[`trading/${PAPER}/draft`], "agent/adapters": AGENT_ON }; },
+    width: 390,
+    height: 844,
+    touch: true,
+    phone: { booted: true },
+    click: { at: '[data-eid="approvals.edit"]' },
+  },
+  {
+    id: "phone-declined",
+    title: "That sell declined on another device: a notice, Declined, the order's sentence and Open in ticket",
+    url: "?view=desk",
+    get tree() { return { ...approvalsAgents(), "agent/adapters": AGENT_ON }; },
+    get frames() { return [{ event: "changed" as const, path: "approvals", set: { approvals: agentsDeclined() } }]; },
+    width: 390,
+    height: 844,
+    touch: true,
+    phone: { booted: true },
+    press: ["Not now"],
+  },
+  {
+    id: "phone-approve-expired",
+    title: "The deep link to an approval whose session ended: the same card, Regular hours ended before this was approved, Open in ticket and Done",
+    url: `?view=desk&approve=${FLIPPED}`,
+    get tree() { return { ...approvalsAgents(), approvals: agentsEnded(), "agent/adapters": AGENT_ON }; },
+    width: 390,
+    height: 844,
+    touch: true,
+    phone: { booted: true },
+  },
+  {
+    id: "phone-needs-agents",
+    title: "Three approvals pending, their chip tapped: the column over the chart in the chip's place, one card open and two folded, each its agent, minutes left and sentence",
+    url: "?view=desk",
+    get tree() { return { ...approvalsAgents(), "agent/adapters": AGENT_ON }; },
+    width: 390,
+    height: 844,
+    touch: true,
+    phone: { booted: true },
+    press: ["Not now"],
+    click: { at: '[data-eid="ph.chip"]' },
+  },
+  {
+    id: "phone-side-needs-agents",
+    title: "The same on the phone's side: the open card's buttons in view, the folded rows scrolling under it",
+    url: "?view=desk",
+    get tree() { return { ...approvalsAgents(), "agent/adapters": AGENT_ON }; },
+    width: 844,
+    height: 390,
+    touch: true,
+    phone: { booted: true },
+    press: ["Not now"],
+    click: { at: '[data-eid="ph.chip"]' },
   },
   {
     id: "phone-approve-done",
@@ -6559,14 +6720,14 @@ export const SCENES: Scene[] = [
   },
   {
     id: "approvals",
-    title: "Two parked acts at the canvas's top centre: Claude Code's live AAPL buy open on Taji glass, Live, Place order, Buy 10 AAPL at 185.00 limit · $1,850.00 · 1.13% of buying power · no stop, its rows, Decline and Place order; the IBKR paper link folded to one line under it; the chip reads Needs approval",
+    title: "Two parked acts at the canvas's top centre: Claude Code's live AAPL buy open on Taji glass, Buy 10 AAPL at 185.00 limit on Alpaca live ····00009 · $1,850.00 · 1.13% of buying power · no stop, Live and the account, its rows, Now 185.22 · Bid 185.21 · Ask 185.23 over its estimate, Decline and Place order; the IBKR paper link folded under it; the chip reads Needs approval",
     url: "?view=desk",
     get tree() { return { ...approvalsScene(), "agent/adapters": AGENT_ON }; },
     hands: [discordHand({ flow: null, state: "asking", why: `AAPL · BUY · LIMIT 185.00 · 10 shares · DAY on ${LIVE}`, last: null })],
   },
   {
     id: "approvals-paper",
-    title: "A paper bracket parked on the paper account: Paper, Place order, Buy 10 AAPL at 185.00 limit · $1,850.00 · 1.13% of buying power · stop 182.10 · risk $29.00, its stop and risk rows",
+    title: "A paper bracket parked on the paper account: Buy 10 AAPL at 185.00 limit on Alpaca paper ····0000 · $1,850.00 · 1.13% of buying power · stop 182.10 · risk $29.00, Paper, its stop and risk rows",
     url: "?view=desk",
     get tree() { return { ...approvalsPaper(), "agent/adapters": AGENT_ON }; },
     book: PAPER,
@@ -6584,6 +6745,41 @@ export const SCENES: Scene[] = [
     url: "?view=desk",
     get tree() { return { ...approvalsMany(), "agent/adapters": AGENT_ON }; },
     hands: [discordHand({ flow: null, state: "asking", why: `arm orb on ${LIVE}`, last: null })],
+  },
+  {
+    id: "approvals-agents",
+    title: "Three who ask at once: claude-code, tagged an outside agent, its AAPL sell open with Live, the position row first and in red, Estimated 42 min ago and no fill line, 18 min left, Edit in ticket between Decline and Place order; under it Claude Code's buy and codex-cli's paper SPY buy with 6 min left, each folded to its stage, its name, its minutes left and its sentence",
+    url: "?view=desk",
+    get tree() { return { ...approvalsAgents(), "agent/adapters": AGENT_ON }; },
+  },
+  {
+    id: "approvals-taken",
+    title: "That sell's ⌘E, as its Edit in ticket: the order in its live account's ticket, AAPL sell limit 185.00 for 150, the next request open and no notice of a decline",
+    url: "?view=desk",
+    get tree() { return { ...approvalsAgents(), "agent/adapters": AGENT_ON }; },
+    get taken() { return { [FLIPPED]: flippedTicket() }; },
+    key: "Meta+e",
+  },
+  {
+    id: "approvals-full",
+    title: "The same with a draft in its account's ticket: Edit in ticket dimmed, and pressed it says so on the card",
+    url: "?view=desk",
+    get tree() { return { ...agentsFull(), "agent/adapters": AGENT_ON }; },
+    click: { at: '[data-eid="approvals.edit"]' },
+  },
+  {
+    id: "approvals-declined",
+    title: "That sell declined: a notice under the next request, Declined, the order's sentence and Open in ticket",
+    url: "?view=desk",
+    get tree() { return { ...approvalsAgents(), "agent/adapters": AGENT_ON }; },
+    get frames() { return [{ event: "changed" as const, path: "approvals", set: { approvals: agentsDeclined() } }]; },
+  },
+  {
+    id: "approvals-ended",
+    title: "The open card's session over while it is on screen: it keeps its place, Regular hours ended before this was approved, Open in ticket and Done where the buttons were, 2 requests awaiting approval folded under it",
+    url: "?view=desk",
+    get tree() { return { ...approvalsAgents(), "agent/adapters": AGENT_ON }; },
+    get frames() { return [{ event: "changed" as const, path: "approvals", set: { approvals: agentsEnded() } }]; },
   },
   {
     id: "agent-order-reason",
@@ -7933,6 +8129,8 @@ export const SCENES: Scene[] = [
   { id: "notices", title: "Order notices: one of each kind, the agent's draft placed and a Taji-held leg dragged among them, expanded", url: "?view=desk", ...noticesScene(), book: PAPER, press: ["Show more 4"] },
   { id: "notices-plugin", title: "A plugin's notice: taji-gex · plugin: Gamma flip on SPY, the plugin mark after its id and its words under it; its next row, inside 30 s, toasts nothing", url: "?view=desk", ...pluginNoticeScene(), book: PAPER },
   { id: "agent-acted", title: "The agent's acts as toasts: Claude Code's line with Undo, its three alerts folded as ×3, the user's own agent app's watchlist add as Your agent", url: "?view=desk", ...actedScene(), book: PAPER },
+  { id: "agent-acted-request", title: "One question's three acts as one toast: Claude Code · Changed 3 things, Undo 2", url: "?view=desk", ...requestScene(), book: PAPER },
+  { id: "agent-acted-expected", title: "Claude Code's write of the mean indicator that changed two expected answers: a toast of its own, a line each, kept until ✕, under its alert's", url: "?view=desk", ...expectedScene(), book: PAPER },
   { id: "notices-many", title: "Order notices: seven of the agent's rungs, three shown and Show more 4", url: "?view=desk", ...noticesManyScene(), book: PAPER },
   { id: "shell-glass", title: "The frame over a futures desk: opaque chrome, the chart area in its gutter", url: "?view=desk", get tree() { return futuresScene(); }, book: PAPER },
   { id: "menu-zones-open", title: "The clock's zone menu open over the bars", url: "?view=desk", get tree() { return deskScene("paper", 0); }, book: PAPER, press: ["Timezone"] },
@@ -9219,12 +9417,20 @@ const gexBuys = <T extends { id: string }>(row: T) => ({
   data_budget: "25",
   spent_usd: "3.2",
 });
-/** The Plugins dialog's reads with GEX's backfill an agent tool, as its detail opens on them. */
-const gexDetail = () => ({
+/** The Plugins sheet's reads over the left bar's desk: `plugins` beside the build's connections (Alpaca linked, Discord and a
+ *  phone reaching you, OpenAI heard, Claude Code connected), and three offers. */
+const appsScene = (plugins: unknown[] = APPS_ROWS): Tree => ({
   ...barScene(),
-  plugins: APPS_ROWS.map((row) => (row.id === "taji-gex" ? { ...gexBuys(row), verbs: gexBuys(row).verbs.map((verb) => ({ ...verb, name: "gex_backfill" })) } : row)),
+  ...remoteTree({ state: "on", host: "taji.example.ts.net" }),
+  channels: CHANNELS_LINKED.channels,
+  "data/coverage": coverageLinked(),
+  voice: VOICE_ROWS,
+  plugins: [...plugins, { ...pluginRow("tailscale"), source: "build" }],
   "plugins/index": APPS_OFFERS,
 });
+/** `appsScene` with GEX's backfill an agent tool, as its detail opens on it. */
+const gexDetail = () =>
+  appsScene(APPS_ROWS.map((row) => (row.id === "taji-gex" ? { ...gexBuys(row), verbs: gexBuys(row).verbs.map((verb) => ({ ...verb, name: "gex_backfill" })) } : row)));
 const BUDGET_ROWS = APPS_ROWS.map((row) => (row.id === "taji-gex" ? gexBuys(row) : row));
 
 // The frame
@@ -9717,56 +9923,125 @@ SCENES.push(
     ] as [string, Pick<Scene, "width" | "height" | "press">][]
   ).map(([id, size]): Scene => ({
     id,
-    title: `The Plugins dialog over the dimmed frame${size.width ? ` at ${size.width} × ${size.height}` : ""}: Plugins over its say line; Brief under Installed with its pane, Hello under Development; under Built in the Taji card with its panes and chart layers, GEX, Order flow, Dark pool and Sector heatmap with their marks, and Robinhood, its helper running with your access; Tide, Ping and Solo under Available, each card a mark tile, a by-line where one says something, its description and one line of what it adds`,
+    title: `The Plugins sheet over the dimmed frame${size.width ? ` at ${size.width} × ${size.height}` : ""}: its head, Discover and Yours, the search and Close, over the categories; four tools by their screenshots with All 9 beside, then the brokers and the market data as Connections' rows, the keyless sources on one line, the agent apps, what reaches you and the voices`,
     url: "?view=desk",
-    get tree() { return { ...barScene(), plugins: APPS_ROWS, "plugins/index": APPS_OFFERS }; },
+    get tree() { return appsScene(); },
     book: PAPER,
     press: ["Plugins"],
     ...size,
   })),
   {
-    id: "apps-empty",
-    title: "The Plugins dialog with nothing installed and no plugin registry set up: no Installed or Available section, no alert, the foot line asking your agent to write a plugin",
+    id: "apps-phone",
+    title: "The Plugins sheet on the phone: the search on its own row, the categories running off the edge, two tools to a row, the rows in one column",
     url: "?view=desk",
-    get tree() { return { ...barScene(), plugins: APPS_ROWS.filter((row) => row.source === "build") }; },
+    get tree() { return appsScene(); },
+    book: PAPER,
+    width: 390,
+    height: 844,
+    touch: true,
+    press: ["More", "Plugins"],
+  },
+  {
+    id: "apps-tools",
+    title: "The Plugins sheet's Tools: all nine, the five with no screenshot by their marks on the same tile",
+    url: "?view=desk",
+    get tree() { return appsScene(); },
+    book: PAPER,
+    press: ["Plugins"],
+    click: { at: '[data-eid="apps.tools.all"]' },
+  },
+  {
+    id: "apps-search",
+    title: "The Plugins sheet searched for flow: Order flow by its name first, then Unusual Whales by its line, and the ask of the agent last",
+    url: "?view=desk",
+    get tree() { return appsScene(); },
+    book: PAPER,
+    press: ["Plugins"],
+    click: { at: '[data-eid="apps.search"]' },
+    enter: { selector: '[data-eid="apps.search"]', text: "flow" },
+  },
+  {
+    id: "apps-none",
+    title: "The Plugins sheet searched for what no plugin does: Ask your agent to make it alone, the words under it, its button gold beside Return",
+    url: "?view=desk",
+    get tree() { return appsScene(); },
+    book: PAPER,
+    press: ["Plugins"],
+    click: { at: '[data-eid="apps.search"]' },
+    enter: { selector: '[data-eid="apps.search"]', text: "alert me when IV rank crosses 50" },
+  },
+  {
+    id: "apps-yours",
+    title: "The Plugins sheet's Yours: Levels, written by your agent, with its host; Connected; Brief under Installed; Hello under Development; and what ships with Taji, each with its state and its switch",
+    url: "?view=desk",
+    get tree() { return appsScene([...APPS_ROWS, writtenRow(1, ["a.example.com"])]); },
+    book: PAPER,
+    press: ["Plugins"],
+    click: { at: '[data-eid="apps.tab.yours"]' },
+  },
+  {
+    id: "apps-many",
+    title: "The Plugins sheet's Tools with sixty plugins installed: a 40-character name cut, one with no line, none with a mark or a screenshot",
+    url: "?view=desk",
+    get tree() { return appsScene(APPS_MANY); },
+    book: PAPER,
+    press: ["Plugins"],
+    click: { at: '[data-eid="apps.tools.all"]' },
+  },
+  {
+    id: "apps-empty",
+    title: "The Plugins sheet's Tools with nothing installed and no plugin registry set up: the four shipped, no alert, the line asking your agent to write a plugin",
+    url: "?view=desk",
+    get tree() { return appsScene(APPS_ROWS.filter((row) => row.source === "build")); },
     unread: { "plugins/index": { status: 503, body: { error: "no_registry", reason: "the setting taji.plugins.registry names no registry" } } },
     book: PAPER,
     press: ["Plugins"],
+    click: { at: '[data-eid="apps.cat.tools"]' },
   },
-  { id: "apps-opaque", title: "The Plugins dialog under reduced transparency: the same cards on solid glass", url: "?view=desk", get tree() { return { ...barScene(), plugins: APPS_ROWS, "plugins/index": APPS_OFFERS }; }, book: PAPER, press: ["Plugins"] },
   {
-    id: "apps-shipped",
-    title: "The Plugins dialog with Overnight scan shipped to run from boot: under Built in it reads Off, Waits for your consent, its helper program and Turn on; Robinhood's helper outside Taji's sandbox, with your access",
+    id: "apps-reading",
+    title: "The Plugins sheet while its reads are out: the tiles' and the rows' places, empty",
     url: "?view=desk",
-    get tree() { return { ...barScene(), plugins: [...APPS_ROWS, scanRow(false)], "plugins/index": APPS_OFFERS }; },
+    get tree() { return appsScene(); },
+    stall: { plugins: Infinity, "data/coverage": Infinity },
     book: PAPER,
     press: ["Plugins"],
+  },
+  {
+    id: "apps-refused",
+    title: "The Plugins sheet over a refused plugin list and a refused index: the kernel's sentence for each under Tools",
+    url: "?view=desk",
+    get tree() { return appsScene(); },
+    unread: { plugins: { status: 500, body: { error: "io", reason: "the plugin list could not be read" } }, "plugins/index": { status: 502, body: { error: "signature", reason: "index.json.sig does not verify index.json under this build's registry key" } } },
+    book: PAPER,
+    press: ["Plugins"],
+  },
+  { id: "apps-opaque", title: "The Plugins sheet under reduced transparency: the same tiles and rows on solid glass", url: "?view=desk", get tree() { return appsScene(); }, book: PAPER, press: ["Plugins"] },
+  {
+    id: "apps-shipped",
+    title: "The Plugins sheet opened on Overnight scan, shipped to run from boot: Off, Waits for your consent, Turn on, and what it may do as its consent says",
+    url: "?view=desk",
+    get tree() { return appsScene([...APPS_ROWS, scanRow(false)]); },
+    book: PAPER,
+    press: ["Plugins"],
+    click: { at: '[data-eid="apps.tab.yours"]' },
+    after: ["Open Overnight scan"],
   },
   {
     id: "apps-switched",
-    title: "The Plugins dialog after two switches: GEX, a bundled package, Off at once with Turn on; Robinhood, compiled in, still On with Off after relaunch",
+    title: "The Plugins sheet's Yours after two switches: GEX, a bundled package, Off at once with Turn on; Robinhood, compiled in, still On with Off after relaunch",
     url: "?view=desk",
     get tree() {
-      const plugins = APPS_ROWS.map((row) =>
-        row.id === "taji-gex" ? { ...row, enabled: false, reason: "disabled" } : row.id === "robinhood-agentic" ? { ...row, relaunch: false } : row,
-      );
-      return { ...barScene(), plugins, "plugins/index": APPS_OFFERS };
+      return appsScene(APPS_ROWS.map((row) => (row.id === "taji-gex" ? { ...row, enabled: false, reason: "disabled" } : row.id === "robinhood-agentic" ? { ...row, relaunch: false } : row)));
     },
     book: PAPER,
     press: ["Plugins"],
-  },
-  {
-    id: "apps-budget",
-    title: "The Plugins dialog with GEX able to buy data while its backfill runs: under Built in its data budget, $25.00, $3.20 spent, and Set budget at its card's foot",
-    url: "?view=desk",
-    get tree() { return { ...barScene(), plugins: BUDGET_ROWS, "plugins/index": APPS_OFFERS }; },
-    book: PAPER,
-    press: ["Plugins"],
+    click: { at: '[data-eid="apps.tab.yours"]' },
   },
   {
     id: "apps-detail",
     title:
-      "The Plugins dialog opened on GEX: Back, its mark, name and On, Turn off and Set budget in its head; its screenshot strip, its About in three paragraphs, its chart layers, its agent tool, what it may do and its facts",
+      "The Plugins sheet opened on GEX: its screenshot beside its mark, name, line and On, Turn off and Set budget; its three chart layers, each with Add; its About, its agent tool, what it may do with its data budget, $25.00, $3.20 spent, its facts, and three more tools",
     url: "?view=desk",
     get tree() { return gexDetail(); },
     book: PAPER,
@@ -9774,8 +10049,18 @@ SCENES.push(
     click: { at: '[data-eid="apps.taji-gex.open"]' },
   },
   {
+    id: "apps-offer",
+    title: "The Plugins sheet opened on Solo, offered by the registry with no line and no screenshot: Install, its two panes, what installing it lets it do and its facts",
+    url: "?view=desk",
+    get tree() { return appsScene(); },
+    book: PAPER,
+    press: ["Plugins"],
+    click: { at: '[data-eid="apps.tools.all"]' },
+    after: ["Solo"],
+  },
+  {
     id: "plugins-gex-shot",
-    title: "The Plugins dialog opened on GEX, its screenshot pressed: the shot at its natural size over the dialog, fitted to the window, its caption and Close under it",
+    title: "The Plugins sheet opened on GEX, its screenshot pressed: the shot at its natural size over the sheet, fitted to the window, its caption and Close under it",
     url: "?view=desk",
     get tree() { return gexDetail(); },
     book: PAPER,
@@ -9785,11 +10070,13 @@ SCENES.push(
   },
   {
     id: "apps-states",
-    title: "The Plugins dialog's states: Brief On, LIVE beside its name, its Trades line, Turn off and Remove; Echo installed and Off, its pane, Turn on and Remove",
+    title: "The Plugins sheet opened on Brief, installed and opted in to trade live: LIVE beside its name, On, Turn off and Remove, its pane with Open and its Trades line",
     url: "?view=desk",
-    get tree() { return { ...barScene(), plugins: APPS_STATES, "plugins/index": APPS_OFFERS }; },
+    get tree() { return appsScene(APPS_STATES); },
     book: PAPER,
     press: ["Plugins"],
+    click: { at: '[data-eid="apps.tab.yours"]' },
+    after: ["Open Brief"],
   },
   {
     id: "sheet-plugin-budget",
@@ -10406,8 +10693,10 @@ SCENES.push(
 const AGENT_SESSION = "00000000-0000-4000-8000-000000000030";
 const acp = (update: object): [string, unknown] => ["update", { sessionId: AGENT_SESSION, update }];
 const chunk = (kind: "agent_thought_chunk" | "agent_message_chunk", text: string) => acp({ sessionUpdate: kind, content: { type: "text", text } });
+/** A tool's title as claude-agent-acp words it: an MCP tool's `<server>: <tool>`, the name itself for the rest here. */
+const titled = (name: string) => name.replace(/^mcp__(.+?)__/, "$1: ");
 const call = (id: string, name: string, status: "pending" | "in_progress" | "completed") =>
-  acp({ sessionUpdate: status === "completed" ? "tool_call_update" : "tool_call", toolCallId: id, title: name, status, _meta: { claudeCode: { toolName: name } } });
+  acp({ sessionUpdate: status === "completed" ? "tool_call_update" : "tool_call", toolCallId: id, title: titled(name), status, _meta: { claudeCode: { toolName: name } } });
 const THINKING: [string, unknown][] = [chunk("agent_thought_chunk", "The user wants the trend on the active chart. "), chunk("agent_thought_chunk", "I'll read the chart's view and bars first.")];
 const READ: [string, unknown][] = [...THINKING, call("t1", "mcp__taji__read", "pending"), call("t1", "mcp__taji__read", "completed"), call("t2", "mcp__taji__read", "pending"), call("t2", "mcp__taji__read", "completed")];
 const ANSWER =
@@ -10418,8 +10707,30 @@ const AGENTS = [
   { id: "antigravity", name: "Antigravity", installed: true, why: null, last: false },
   { id: "grok", name: "Grok Build", installed: true, why: null, last: false },
 ];
-/** Claude Code's options as claude-agent-acp 0.99.0 serves them (three of its models), less bypass. */
+/** Claude Code's options as claude-agent-acp 0.119.2 serves them (three of its models), less bypass. */
 const CLAUDE_CONFIG = [
+  {
+    id: "model",
+    name: "Model",
+    category: "model",
+    type: "select",
+    currentValue: "opus",
+    options: [
+      { value: "opus", name: "Opus 5.6", description: "For complex work and everyday tasks" },
+      { value: "fable", name: "Fable 5.2", description: "For your toughest challenges" },
+      { value: "sonnet", name: "Sonnet 5.6", description: "Most efficient for simpler tasks" },
+    ],
+  },
+  {
+    id: "effort",
+    name: "Effort",
+    category: "thought_level",
+    type: "select",
+    currentValue: "medium",
+    options: ["Default", "Low", "Medium", "High", "Xhigh", "Max"].map((name) => ({ value: name.toLowerCase(), name })),
+  },
+  { id: "fast", name: "Fast mode", description: "Faster responses on supported models", category: "speed", type: "boolean", currentValue: false },
+  { id: "ultracode", name: "Ultracode", description: "Dynamic workflows on every task, at any effort level", category: "model_config", type: "boolean", currentValue: false },
   {
     id: "mode",
     name: "Mode",
@@ -10433,31 +10744,33 @@ const CLAUDE_CONFIG = [
       { value: "auto", name: "Auto", description: "Claude handles permission decisions" },
     ],
   },
+];
+/** Codex's as codex-acp 2.18.0 serves them, less full access. */
+const CODEX_CONFIG = [
   {
     id: "model",
     name: "Model",
     category: "model",
     type: "select",
-    currentValue: "opus",
+    currentValue: "gpt-6-luna",
     options: [
-      { value: "opus", name: "Opus 5.5", description: "For complex work and everyday tasks" },
-      { value: "fable", name: "Fable 5.1", description: "For your toughest challenges" },
-      { value: "sonnet", name: "Sonnet 5.5", description: "Most efficient for simpler tasks" },
+      { value: "gpt-6-luna", name: "6 Luna", description: "Fast and affordable model for easier tasks." },
+      { value: "gpt-5.6-terra", name: "5.6 Terra", description: "Older balanced model for straightforward work." },
     ],
   },
+  { id: "reasoning_effort", name: "Reasoning effort", category: "thought_level", type: "select", currentValue: "medium", options: ["Low", "Medium", "High", "Xhigh", "Max"].map((name) => ({ value: name.toLowerCase(), name })) },
   {
-    id: "effort",
-    name: "Effort",
-    category: "thought_level",
+    id: "fast-mode",
+    name: "Speed",
+    description: "Response speed and usage",
+    category: "speed",
     type: "select",
-    currentValue: "medium",
-    options: ["Default", "Low", "Medium", "High", "Xhigh", "Max"].map((name) => ({ value: name.toLowerCase(), name })),
+    currentValue: "off",
+    options: [
+      { value: "off", name: "Standard", description: "Default speed, normal usage" },
+      { value: "fast", name: "Fast", description: "1.5x speed, increased usage" },
+    ],
   },
-  { id: "fast", name: "Fast mode", description: "Faster responses on supported models", category: "model_config", type: "boolean", currentValue: false },
-  { id: "ultracode", name: "Ultracode", description: "Dynamic workflows on every task, at any effort level", category: "model_config", type: "boolean", currentValue: false },
-];
-/** Codex's as codex-acp 2.5.0 serves them, less full access. */
-const CODEX_CONFIG = [
   {
     id: "mode",
     name: "Mode",
@@ -10471,18 +10784,6 @@ const CODEX_CONFIG = [
     ],
   },
   { id: "collaboration_mode", name: "Collaboration mode", category: "collaboration_mode", type: "select", currentValue: "default", options: [{ value: "default", name: "Default" }, { value: "plan", name: "Plan", description: "Plan before making changes" }] },
-  {
-    id: "model",
-    name: "Model",
-    category: "model",
-    type: "select",
-    currentValue: "gpt-6-luna",
-    options: [
-      { value: "gpt-6-luna", name: "6 Luna", description: "Fast and affordable model for easier tasks." },
-      { value: "gpt-5.6-terra", name: "5.6 Terra", description: "Older balanced model for straightforward work." },
-    ],
-  },
-  { id: "reasoning_effort", name: "Reasoning effort", category: "thought_level", type: "select", currentValue: "medium", options: ["Low", "Medium", "High", "Xhigh", "Max"].map((name) => ({ value: name.toLowerCase(), name })) },
 ];
 /** Antigravity's as `agy acp` 1.4.11 serves them: no modes. */
 const ANTIGRAVITY_CONFIG = [
@@ -10510,14 +10811,13 @@ const started = (agent: "claude" | "codex" | "antigravity" | "grok", values: Rec
 /** A card as the kernel frames it: the call merged with its last update, the kernel's own options. */
 const card = (request: string, id: string, name: string, rawInput: object, options: object[], acts?: object): [string, unknown] => [
   "permission",
-  { request, toolCall: { toolCallId: id, title: name, rawInput, _meta: { claudeCode: { toolName: name } } }, options, acts: acts ?? null },
+  { request, toolCall: { toolCallId: id, title: titled(name), rawInput, _meta: { claudeCode: { toolName: name } } }, options, acts: acts ?? null },
 ];
 const ONCE = { optionId: "allow-once", name: "Yes", kind: "allow_once" };
 const PLAN = "## Plan: SPY's swing levels\n\n1. Write `levels.py`: read SPY's 1D bars through Taji's `read get/bars`.\n2. Mark each swing high and low over the last 60 sessions.\n3. Print the three nearest levels above and below the last close.\n\nNothing is written until you approve.";
-/** ExitPlanMode's choices as the kernel passed them on in the walk: the adapter's, in its order, less bypass. */
+/** ExitPlanMode's choices as the kernel passes them on: claude-agent-acp's, in its order, less bypass. */
 const EXIT_PLAN = [
   { optionId: "exit-plan-default", name: "Yes, manually approve edits", kind: "allow_once" },
-  { optionId: "exit-plan-clear-auto", name: "Yes, clear context (18% used) and use auto mode", kind: "allow_always" },
   { optionId: "exit-plan-auto", name: "Yes, and use auto mode", kind: "allow_always" },
   { optionId: "reject", name: "No, keep planning", kind: "reject_once" },
 ];
@@ -10526,10 +10826,10 @@ const CODEX_PLAN = [
   { optionId: "revise_plan", name: "No, and tell Codex what to do differently", kind: "reject_once" },
 ];
 const REJECT = { optionId: "reject", name: "No", kind: "reject_once" };
-/** Claude Code's own always for a Taji tool (claude-agent-acp 0.99.0 `buildFallbackPermissionOptions`), its rule named only in the words. */
-const TREE_ALWAYS = { optionId: "allow-with-updates", name: "Yes, and don't ask again for mcp__taji__read commands", kind: "allow_always" };
-/** A subagent's frames as the kernel sends them on its parent (claude-agent-acp 0.99.0): the kernel's `at` stamp on each update. */
-const spawn = (child: string, at: number, fields: object): [string, unknown] => ["update", { sessionId: AGENT_SESSION, at, update: { sessionUpdate: "subagent_update", sessionId: child, title: "general-purpose", capabilities: { cancel: {} }, ...fields } }];
+/** Claude Code's own always for a Taji tool (claude-agent-acp 0.119.2 `buildFallbackPermissionOptions`), its rule named only in the words. */
+const TREE_ALWAYS = { optionId: "allow-with-updates", name: "Yes, and don't ask again for Read commands", kind: "allow_always" };
+/** A subagent's frames as the kernel sends them on its parent (claude-agent-acp 0.119.2): the kernel's `at` stamp on each update. */
+const spawn = (child: string, at: number, fields: object): [string, unknown] => ["update", { sessionId: AGENT_SESSION, at, update: { sessionUpdate: "subagent_update", sessionId: child, description: "general-purpose", capabilities: { cancel: {} }, ...fields } }];
 const sent = (from: string, to: string, text: string): [string, unknown] => [
   "update",
   { sessionId: AGENT_SESSION, update: { sessionUpdate: "session_message", messageId: "toolu_01", senderSessionId: from, recipientSessionId: to, content: [{ type: "text", text }] } },
@@ -10574,7 +10874,7 @@ const agentBeside = (): LayoutNode => ({
     { paneId: 2, kind: "agent" },
   ],
 });
-/** A Claude Code chat open on Opus 5.5, the options its session serves. */
+/** A Claude Code chat open on Opus 5.6, the options its session serves. */
 const modelled = () => ({
   url: "?view=desk",
   tree: { ...axisScene(TICKER), "agent/adapters": AGENTS },
@@ -10706,9 +11006,9 @@ SCENES.push(
     press: ["Not now", "Positions", "AAPL actions", "Reverse position"],
   },
 );
-/** A Codex turn's tools as codex-acp v2.5.0 frames them to Taji: a shell run's output in `_meta.terminal_output_delta`
- *  (`AcpToolCallRenderer.ts:119-121`), a patch a diff per hunk (`FileChangeReporter.ts:103-142`), a Taji tool's result in
- *  `rawOutput` (`McpToolReporter.ts:46-48`). */
+/** A Codex turn's tools as codex-acp v2.18.0 frames them to Taji: a shell run's output in `_meta.terminal_output_delta`
+ *  (`AcpToolCallRenderer.ts:96-101`), a patch a diff per hunk (`FileChangeReporter.ts:103-155`), a Taji tool's result in
+ *  `rawOutput` (`McpToolReporter.ts:35`). */
 const CODEX_TOOLS: [string, unknown][] = [
   acp({ sessionUpdate: "tool_call", toolCallId: "c1", kind: "execute", title: "ls -la", status: "in_progress", content: [{ type: "terminal", terminalId: "c1" }], _meta: { terminal_info: { cwd: "/desk", terminal_id: "c1" } } }),
   acp({
@@ -10729,10 +11029,10 @@ const CODEX_TOOLS: [string, unknown][] = [
     ],
   }),
   acp({ sessionUpdate: "tool_call_update", toolCallId: "p1", status: "completed" }),
-  acp({ sessionUpdate: "tool_call", toolCallId: "m1", kind: "execute", title: "mcp.taji.read", status: "in_progress", rawInput: { server: "taji", tool: "read", arguments: { route: "read/desk/d1/chart/1/view" } }, _meta: { is_mcp_tool_call: true } }),
+  acp({ sessionUpdate: "tool_call", toolCallId: "m1", kind: "execute", title: "taji: read", status: "in_progress", rawInput: { server: "taji", tool: "read", arguments: { route: "read/desk/d1/chart/1/view" } }, _meta: { is_mcp_tool_call: true } }),
   acp({ sessionUpdate: "tool_call_update", toolCallId: "m1", status: "completed", rawOutput: { result: { content: [{ type: "text", text: '{"symbol":"SPY","timeframe":"1D","last":776.50}' }] }, error: null } }),
 ];
-/** Claude Code's built-ins as claude-agent-acp 0.99.0 frames them with no terminal capability: a Bash run's output a
+/** Claude Code's built-ins as claude-agent-acp 0.119.2 frames them with no terminal capability: a Bash run's output a
  *  ```console fence, an Edit a diff. */
 const CLAUDE_TOOLS: [string, unknown][] = [
   acp({ sessionUpdate: "tool_call", toolCallId: "b1", kind: "execute", title: "ls", status: "pending", rawInput: { command: "ls", description: "List the desk's files" }, _meta: { claudeCode: { toolName: "Bash" } } }),
@@ -10754,15 +11054,15 @@ const TODOS = ["Read the chart's view and bars", "Find the swing highs and lows"
 const AGENT_IMAGE = btoa(
   '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="120"><rect width="320" height="120" fill="#0f0f0f"/><polyline fill="none" stroke="#1fc7a0" stroke-width="2" points="0,100 40,90 80,95 120,70 160,75 200,50 240,55 280,30 320,20"/></svg>',
 );
-/** Claude Code's commands as claude-agent-acp sends them after a session's setup (`acp-agent.js:8229-8262`), trimmed. */
+/** Claude Code's commands as claude-agent-acp sends them after a session's setup (`v1/acp-agent.js:7677-7748`), trimmed. */
 const CLAUDE_COMMANDS = acp({
   sessionUpdate: "available_commands_update",
   availableCommands: [
-    { name: "compact", description: "Clear conversation history but keep a summary in context", input: { hint: "<optional custom summarization instructions>" } },
-    { name: "context", description: "Visualize current context usage as a colored grid", input: null },
-    { name: "cost", description: "Show the total cost and duration of the current session", input: null },
-    { name: "init", description: "Initialize a new AGENTS.md file with codebase documentation", input: null },
-    { name: "review", description: "Review a pull request", input: null },
+    { name: "compact", description: "Free up context by summarizing the conversation so far", input: { hint: "<optional custom summarization instructions>" } },
+    { name: "usage", description: "Show session cost, plan usage, and what's contributing to your limits", input: null },
+    { name: "context", description: "Show current context usage", input: null },
+    { name: "simplify", description: "Review the changed code for reuse, simplification, efficiency, and altitude cleanups, then apply the fixes.", input: { hint: "[<target>]" } },
+    { name: "init", description: "Initialize a new CLAUDE.md file with codebase documentation", input: null },
     { name: "security-review", description: "Complete a security review of the pending changes on the current branch", input: null },
   ],
 });
@@ -10860,9 +11160,9 @@ SCENES.push(
   },
   {
     id: "agent-model-pick",
-    title: "Sonnet 5.5 picked, High effort and Fast mode on: each set sent at once, the trigger reading Sonnet 5.5 High ↯, kept for the next start",
+    title: "Sonnet 5.6 picked, High effort and Fast mode on: each set sent at once, the trigger reading Sonnet 5.6 High ↯, kept for the next start",
     ...modelled(),
-    press: ["Model", "Sonnet 5.5", "High", "Fast mode"],
+    press: ["Model", "Sonnet 5.6", "High", "Fast mode"],
   },
   {
     id: "agent-float",
@@ -10956,7 +11256,7 @@ SCENES.push(
       ...{ account: null, approval: null, instrument: null, order: null, price: null, qty: null, side: null, source: null, stop: null, venue: null, was: null, words: null },
     });
     const done = (id: string, route: string, body: object, answer: object): [string, unknown][] => [
-      acp({ sessionUpdate: "tool_call", toolCallId: id, title: "mcp__taji__call", status: "pending", rawInput: { route, body }, _meta: { claudeCode: { toolName: "mcp__taji__call" } } }),
+      acp({ sessionUpdate: "tool_call", toolCallId: id, title: titled("mcp__taji__call"), status: "pending", rawInput: { route, body }, _meta: { claudeCode: { toolName: "mcp__taji__call" } } }),
       acp({ sessionUpdate: "tool_call_update", toolCallId: id, status: "completed", content: [{ type: "content", content: { type: "text", text: JSON.stringify(answer) } }], _meta: { claudeCode: { toolName: "mcp__taji__call" } } }),
     ];
     const scene = asking([
@@ -10969,7 +11269,7 @@ SCENES.push(
     ]);
     return {
       id: "chat-cards",
-      title: "A reply that opened an AAPL option chain and switched the chart to NVDA, its tool calls folded: under 3 tool calls a card per act, its kind, symbol and Show; the alerts popup, which no acted event names, has none",
+      title: "A reply that opened an AAPL option chain and switched the chart to NVDA, its steps folded: under 3 steps a card per act, its kind, symbol and Show; the alerts popup, which no acted event names, has none",
       ...scene,
       get tree() { return {
         ...scene.tree,
@@ -11359,7 +11659,7 @@ SCENES.push(
   lazy(
     {
       id: "agent-plan",
-      title: "Claude Code in Plan: ExitPlanMode's card with the plan drawn under its title, Approve Plan and its four choices, no bypass",
+      title: "Claude Code in Plan: ExitPlanMode's card with the plan drawn under its title, Approve Plan and its three choices, no bypass",
       answers: { "agent/start": started("claude", { mode: "plan" }) },
     },
     ["url", "tree", "book", "settings", "enter", "after", "agent"],
@@ -11430,10 +11730,10 @@ SCENES.push(
         const now = Date.now();
         return [
           chunk("agent_thought_chunk", "Three symbols, three agents in parallel."),
-          spawn("a1", now - 14_000, { description: "Read SPY's 1D trend and its nearest swing levels", state: { state: "running" } }),
+          spawn("a1", now - 14_000, { title: "Read SPY's 1D trend and its nearest swing levels", state: { state: "running" } }),
           sent(AGENT_SESSION, "a1", "Read SPY's 1D bars through Taji and give the trend and the nearest swing high and low."),
-          spawn("a2", now - 13_000, { description: "Read QQQ's 1D trend and its nearest swing levels", state: { state: "running" } }),
-          spawn("a3", now - 12_000, { description: "Check IWM's last week of volume against its 20-day average, every session", title: "Explore", state: { state: "running" } }),
+          spawn("a2", now - 13_000, { title: "Read QQQ's 1D trend and its nearest swing levels", state: { state: "running" } }),
+          spawn("a3", now - 12_000, { title: "Check IWM's last week of volume against its 20-day average, every session", description: "Explore", state: { state: "running" } }),
           sent("a1", AGENT_SESSION, "Up. Higher highs and lows since September; swing high 780.00, swing low 765.00."),
           spawn("a1", now - 6_000, { state: { state: "idle", stopReason: "end_turn" } }),
         ];
@@ -11530,6 +11830,59 @@ SCENES.push(
     answers: { "agent/start": started("claude", { mode: "default" }) },
     recorded: "frames/claude-done.jsonl",
   },
+);
+
+// What a request changed, under its answer and in its toast (`ui/src/agent/Changed.tsx`), off the kernel's `agent/requests`.
+const REQUEST = "r1";
+/** One question that added a view, drew three levels, set the interval and set an alert: five things Undo takes back, and the alert. */
+const CHANGED: Request = {
+  id: REQUEST,
+  session: AGENT_SESSION,
+  undo: 5,
+  redo: 0,
+  changed: ["View: Gap days", "Level at 151.00", "Level at 138.50", "Level at 132.20", "Chart to 5m"].map((text) => ({ text, state: "ours", why: null, now: null, desk: DESK, pane: 1 })),
+  stays: [{ text: "Alert at 142.30" }],
+};
+/** The trader dragged the 151.00 level since. */
+const CHANGED_MOVED: Request = { ...CHANGED, undo: 4, changed: CHANGED.changed.map((one) => (one.text === "Level at 151.00" ? { ...one, state: "stays", why: "changed", now: "151.60" } : one)) };
+/** Undo pressed after that. */
+const CHANGED_BACK: Request = { ...CHANGED_MOVED, undo: 0, redo: 4, changed: CHANGED_MOVED.changed.map((one) => (one.state === "ours" ? { ...one, state: "back" } : one)) };
+/** The trader took each part back by hand: nothing left for Undo. */
+const CHANGED_NONE: Request = { ...CHANGED, undo: 0, changed: CHANGED.changed.map((one) => ({ ...one, state: "back" })) };
+const CHANGED_ASK = "Mark the gap days and the levels on the 5m chart, and tell me if it falls back to 142.30.";
+/** The chat that asked for it, answered; the kernel holds `row` of it. */
+const changedChat = (row: Request) => ({
+  tree: { ...axisScene(TICKER), "agent/adapters": AGENTS, "agent/requests": { rows: [row] } } as Tree,
+  chats: {
+    [DESK]: {
+      session: AGENT_SESSION,
+      frames: [
+        ["prompt", { text: CHANGED_ASK, mentions: [], images: [], request: REQUEST }],
+        ...READ,
+        chunk("agent_message_chunk", "Marked the gap days in a view beside the chart, with the three levels that held. An alert is set at 142.30."),
+        ["done", { stopReason: "end_turn" }],
+      ] as [string, unknown][],
+    },
+  },
+});
+const CHANGED_OPEN = { click: { at: '[data-eid="agent.changed.open"]' } };
+const PHONE_CHANGED: Partial<Scene> = { ...CHANGED_OPEN, drag: ['[data-eid="ph.sheet.grabber"]', [0, -300]], drop: true };
+SCENES.push(
+  { id: "agent-changed", title: "Under the answer, Changed 6 things and Undo 5, opened: what Undo takes back, then the alert under Stays", ...modelled(), ...changedChat(CHANGED), ...CHANGED_OPEN },
+  { id: "agent-changed-moved", title: "A level dragged since: Undo 4, the level under Stays, changed since, Now 151.60", ...modelled(), ...changedChat(CHANGED_MOVED), ...CHANGED_OPEN },
+  { id: "agent-changed-back", title: "Undone: Took back 4 and Redo, the level and the alert that stay in view unopened", ...modelled(), ...changedChat(CHANGED_BACK) },
+  { id: "agent-changed-none", title: "Each thing taken back by hand: no button, each row Taken back", ...modelled(), ...changedChat(CHANGED_NONE), ...CHANGED_OPEN },
+  {
+    id: "agent-changed-refused",
+    title: "Undo refused: the kernel's words under the line, Undo 5 still there",
+    ...modelled(),
+    ...changedChat(CHANGED),
+    answers: { "agent/start": started("claude"), "agent/undo": { status: 404, body: { error: "not_found", reason: "Taji no longer holds that request" } } },
+    click: { at: '[data-eid="agent.changed.undo"]' },
+  },
+  phoneAgent("phone-agent-changed", "The conversation at full height, its answer's row opened: every row 44px, Show in view with nothing to hover", { ...changedChat(CHANGED), ...PHONE_CHANGED }),
+  phoneAgent("phone-agent-changed-moved", "The phone's row with a level dragged since: Undo 4 and Now 151.60", { ...changedChat(CHANGED_MOVED), ...PHONE_CHANGED }),
+  phoneAgent("phone-agent-changed-back", "The phone's row undone: Took back 4, Redo, what stays in view", changedChat(CHANGED_BACK)),
 );
 
 // Voice (`ui/src/agent/VoiceLayer.tsx`) over the scripted session: the call bar above the composer, the picker, Settings' Voice mode.
@@ -12349,7 +12702,7 @@ SCENES.push(
   }),
 );
 
-/** SPY's income statement as `get/fundamentals?kind=income` answers it: one row a line a period, a cost negative. */
+/** AAPL's income statement as `get/fundamentals?kind=income` answers it: one row a line a period, a cost negative. */
 const SERVED_INCOME = {
   rows: (
     [
@@ -12367,11 +12720,11 @@ const SERVED_INCOME = {
         ["operating_income", Math.round((revenue - cost) * 0.66)],
         ["consolidated_net_income_loss", Math.round((revenue - cost) * 0.56)],
       ] as const
-    ).map(([line, billions]) => ({ symbol: "SPY", kind: "income", period, period_end_date, fiscal_year, fiscal_quarter, line, value: `${billions}000000000`, unit: "usd" })),
+    ).map(([line, billions]) => ({ symbol: "AAPL", kind: "income", period, period_end_date, fiscal_year, fiscal_quarter, line, value: `${billions}000000000`, unit: "usd" })),
   ),
 };
 
-/** SPY's `get/fundamentals` rows of one statement `kind` as the kernel serves them: a row per line per period, `billions`
+/** AAPL's `get/fundamentals` rows of one statement `kind` as the kernel serves them: a row per line per period, `billions`
  *  times the period's scale, its `growth_pct` off the period before it of the same timeframe. */
 const servedStatement = (
   kind: string,
@@ -12382,7 +12735,7 @@ const servedStatement = (
     lines.map(([line, billions]) => {
       const at = (j: number) => billions * periods[j]![4];
       const growth = i > 0 && periods[i - 1]![0] === period ? ((at(i) / at(i - 1) - 1) * 100).toFixed(4) : null;
-      return { symbol: "SPY", knowable_utc: NOW, kind, period, period_end_date, fiscal_year, fiscal_quarter, line, value: `${Math.round(at(i) * 1e9)}`, unit: "usd", growth_pct: growth };
+      return { symbol: "AAPL", knowable_utc: NOW, kind, period, period_end_date, fiscal_year, fiscal_quarter, line, value: `${Math.round(at(i) * 1e9)}`, unit: "usd", growth_pct: growth };
     }),
   ),
 });
@@ -12471,7 +12824,7 @@ const SERVED_CASH_FLOW = servedStatement(
     ["free_cash_flow", 24],
   ],
 );
-/** The `ratios` lines the kernel derives off SPY's statements and daily close, each in its own unit. */
+/** The `ratios` lines the kernel derives off AAPL's statements and daily close, each in its own unit. */
 const SERVED_RATIOS = {
   rows: (
     [
@@ -12490,8 +12843,77 @@ const SERVED_RATIOS = {
       ["current_ratio", "ratio", "1.80"],
       ["debt_to_equity", "ratio", "0.84"],
     ] as const
-  ).map(([line, unit, value]) => ({ symbol: "SPY", knowable_utc: NOW, kind: "ratios", period: unit === "percent" ? "ttm" : "snapshot", period_end_date: null, fiscal_year: null, fiscal_quarter: null, line, value, unit, growth_pct: null })),
+  ).map(([line, unit, value]) => ({ symbol: "AAPL", knowable_utc: NOW, kind: "ratios", period: unit === "percent" ? "ttm" : "snapshot", period_end_date: null, fiscal_year: null, fiscal_quarter: null, line, value, unit, growth_pct: null })),
 };
+
+/** AAPL's `get/fundamentals?kind=analyst` as the kernel serves it: the target's mean, ends and upside, the count of each view, and one firm's own dated target. */
+const SERVED_ANALYST = {
+  rows: (
+    [
+      ["target_price", "usd", "285", 0],
+      ["target_low", "usd", "225", 0],
+      ["target_high", "usd", "330", 0],
+      ["analyst_buy", "count", "21", 0],
+      ["analyst_hold", "count", "8", 0],
+      ["analyst_sell", "count", "2", 0],
+      ["target_price", "usd", "310", 2],
+      ["target_upside", "percent", "8.41", 0],
+    ] as const
+  ).map(([line, unit, value, days]) => ({ symbol: "AAPL", knowable_utc: NOW - days * 86_400, kind: "analyst", period: "snapshot", line, value, unit, provider: line === "target_upside" ? "taji" : "fmp" })),
+};
+/** AAPL's `get/estimates` as the kernel serves it: three fiscal years and four quarters of every line, low and high about the mean, the last quarter's EBIT stated by nobody. */
+const SERVED_ESTIMATES = {
+  provider: "fmp",
+  rows: (
+    [
+      ["annual", "2026-12-31", 1, 31],
+      ["annual", "2027-12-31", 1.08, 29],
+      ["annual", "2028-12-31", 1.17, 14],
+      ["quarterly", "2026-09-30", 0.25, 27],
+      ["quarterly", "2026-12-31", 0.28, 27],
+      ["quarterly", "2027-03-31", 0.24, 22],
+      ["quarterly", "2027-06-30", 0.26, 19],
+    ] as const
+  ).flatMap(([period, period_end_date, scale, analysts]) =>
+    (
+      [
+        ["revenue", 452e9, analysts],
+        ["eps", 9.4, analysts - 1],
+        ["ebitda", 155e9, null],
+        ["ebit", 140e9, null],
+        ["net_income", 118e9, null],
+      ] as const
+    ).flatMap(([line, mean, of]) => {
+      if (line === "ebit" && period_end_date === "2027-06-30") return [];
+      const at = (k: number) => (line === "eps" ? (mean * scale * k).toFixed(2) : String(Math.round(mean * scale * k)));
+      return [{ symbol: "AAPL", knowable_utc: NOW, period, period_end_date, line, low: at(0.94), mean: at(1), high: at(1.07), analysts: of, unit: "usd", provider: "fmp" }];
+    }),
+  ),
+};
+/** AAPL's `get/ratings` as the kernel serves it, newest first: firms, people and targets made up; one a target alone. */
+const SERVED_RATINGS = {
+  provider: "yahoo",
+  rows: (
+    [
+      [1, "Harrow & Pine", "Mara Ellison", "upgrade", "Hold", "Buy", "270", "310"],
+      [6, "Coldwater Securities", "Idris Vance", "maintain", "Overweight", "Overweight", "290", "295"],
+      [13, "Bright Quay Research", "Tomas Oyelaran", null, null, null, null, "280"],
+      [27, "Larkspur Capital Markets", null, "downgrade", "Outperform", "Market Perform", "300", "265"],
+      [41, "Fennimore & Co.", "Petra Lindqvist", "initiate", null, "Buy", null, "300"],
+      [58, "Stonebridge Equity", "Anselm Okafor", "reiterate", "Neutral", "Neutral", "260", "260"],
+      [73, "Tarn Valley Partners", "Noor Castellan", "downgrade", "Hold", "Sell", "250", "225"],
+    ] as const
+  ).map(([days, firm, analyst, action, grade_from, grade_to, target_from, target_to]) => ({
+    symbol: "AAPL",
+    knowable_utc: NOW - days * 86_400,
+    date: new Date((NOW - days * 86_400) * 1000).toISOString().slice(0, 10),
+    firm, analyst, action, grade_from, grade_to, target_from, target_to,
+    provider: "yahoo",
+  })),
+};
+/** AAPL's last trade, at the last close `eventsScene` charts. */
+const AAPL_TRADE = quoteBody("AAPL", "equity", { price: "262.88", size: "100" }, null);
+const NO_FORECAST = Object.fromEntries(["estimates", "ratings"].map((product) => [`get/${product}`, { status: 501, body: { error: "not_served", product, class: "equity", skipped: [], reason: "" } }]));
 
 const INCOME_LINES = ["revenue", "cost_of_revenue", "gross_profit", "operating_income", "income_before_income_taxes", "income_taxes", "consolidated_net_income_loss"] as const;
 
@@ -12527,7 +12949,7 @@ const TM_INCOME = (
 SCENES.push(
   ...(
     [
-      ["financials-overview", "Financials on SPY with nothing served: the empty state naming Financials, served by Massive and SEC EDGAR (the kind income)", []],
+      ["financials-overview", "Financials on AAPL with nothing served: the empty state naming Financials, served by Massive and SEC EDGAR (the kind income)", []],
       ["financials-statements", "Statements with nothing served: the pills, the empty state naming the income statement, served by Massive and SEC EDGAR", ["Statements"]],
       ["financials-balance", "Statements > Balance sheet: the empty state naming the balance sheet, served by Massive and SEC EDGAR", ["Statements", "Balance sheet"]],
       ["financials-cashflow-quarterly", "Statements > Cash flow, Quarterly: the empty state naming the cash flow statement, served by Massive and SEC EDGAR", ["Statements", "Cash flow", "Quarterly"]],
@@ -12536,45 +12958,62 @@ SCENES.push(
       ["financials-earnings", "Earnings: the empty state naming Earnings", ["Earnings"]],
       ["financials-segments", "Segments: the empty state naming Segments", ["Segments"]],
     ] as const
-  ).map(([id, title, press]): Scene => ({ id, title, url: "?view=desk", get tree() { return besideChart({ ...axisScene(TICKER), "trading/exits": { rows: [], notices: [] } }, ["financials"]); }, book: PAPER, unread: UNSERVED, ...(press.length ? { press: [...press] } : {}) })),
+  ).map(([id, title, press]): Scene => ({ id, title, url: "?view=desk", get tree() { return besideChart({ ...eventsScene("AAPL", "D", false), "trading/exits": { rows: [], notices: [] } }, ["financials"]); }, book: PAPER, unread: UNSERVED, ...(press.length ? { press: [...press] } : {}) })),
   {
     id: "financials-statements-served",
-    title: "Statements on SPY served by the kernel's `get/fundamentals` lines: three fiscal years and TTM, costs negative",
+    title: "Statements on AAPL served by the kernel's `get/fundamentals` lines: three fiscal years and TTM, costs negative",
     url: "?view=desk",
-    get tree() { return besideChart({ ...axisScene(TICKER), "trading/exits": { rows: [], notices: [] }, "get/fundamentals?symbols=equity:SPY&kind=income": SERVED_INCOME }, ["financials"]); },
+    get tree() { return besideChart({ ...eventsScene("AAPL", "D", false), "trading/exits": { rows: [], notices: [] }, "get/fundamentals?symbols=equity:AAPL&kind=income": SERVED_INCOME }, ["financials"]); },
     book: PAPER,
     unread: UNSERVED,
     press: ["Statements"],
   },
   {
     id: "financials-overview-served",
-    title: "Financials on SPY served by the kernel's `get/fundamentals` lines: Growth and Profitability off the income statement, its performance bars and the revenue-to-profit waterfall",
+    title: "Financials on AAPL served by the kernel's `get/fundamentals` lines: Growth and Profitability off the income statement, its performance bars and the revenue-to-profit waterfall",
     url: "?view=desk",
-    get tree() { return besideChart({ ...axisScene(TICKER), "trading/exits": { rows: [], notices: [] }, "get/fundamentals?symbols=equity:SPY&kind=income": SERVED_INCOME }, ["financials"]); },
+    get tree() { return besideChart({ ...eventsScene("AAPL", "D", false), "trading/exits": { rows: [], notices: [] }, "get/fundamentals?symbols=equity:AAPL&kind=income": SERVED_INCOME }, ["financials"]); },
     book: PAPER,
     unread: UNSERVED,
   },
   ...(
     [
-      ["financials-overview-stalled", "Financials on SPY while `get/fundamentals` is unanswered: the Overview's section and its two cards, empty", []],
-      ["financials-statistics-stalled", "Statistics on SPY while `get/fundamentals` is unanswered: the table's head, Metrics and Current, no rows", ["Statistics"]],
+      ["financials-overview-stalled", "Financials on AAPL while `get/fundamentals` is unanswered: the Overview's section and its two cards, empty", []],
+      ["financials-statistics-stalled", "Statistics on AAPL while `get/fundamentals` is unanswered: the table's head, Metrics and Current, no rows", ["Statistics"]],
     ] as const
-  ).map(([id, title, press]): Scene => ({ id, title, url: "?view=desk", get tree() { return besideChart({ ...axisScene(TICKER), "trading/exits": { rows: [], notices: [] } }, ["financials"]); }, book: PAPER, unread: UNSERVED, stall: { "get/fundamentals": Infinity }, ...(press.length ? { press: [...press] } : {}) })),
+  ).map(([id, title, press]): Scene => ({ id, title, url: "?view=desk", get tree() { return besideChart({ ...eventsScene("AAPL", "D", false), "trading/exits": { rows: [], notices: [] } }, ["financials"]); }, book: PAPER, unread: UNSERVED, stall: { "get/fundamentals": Infinity }, ...(press.length ? { press: [...press] } : {}) })),
   ...(
     [
-      ["financials-balance-served", "Statements > Balance sheet on SPY served by the kernel: three fiscal years, every line of the tree the kernel serves under its collapsed depth-0 rows", "balance", SERVED_BALANCE, ["Statements", "Balance sheet"]],
-      ["financials-cashflow-served", "Statements > Cash flow, Quarterly on SPY served by the kernel: four quarters and TTM, every served line of the tree under its collapsed depth-0 rows, outflows negative", "cash_flow", SERVED_CASH_FLOW, ["Statements", "Cash flow", "Quarterly"]],
-      ["financials-statistics-served", "Statistics on SPY served by the kernel: the ratios in one Current column under Key stats, Valuation, Profitability, Liquidity and Solvency", "ratios", SERVED_RATIOS, ["Statistics"]],
+      ["financials-balance-served", "Statements > Balance sheet on AAPL served by the kernel: three fiscal years, every line of the tree the kernel serves under its collapsed depth-0 rows", "balance", SERVED_BALANCE, ["Statements", "Balance sheet"]],
+      ["financials-cashflow-served", "Statements > Cash flow, Quarterly on AAPL served by the kernel: four quarters and TTM, every served line of the tree under its collapsed depth-0 rows, outflows negative", "cash_flow", SERVED_CASH_FLOW, ["Statements", "Cash flow", "Quarterly"]],
+      ["financials-statistics-served", "Statistics on AAPL served by the kernel: the ratios in one Current column under Key stats, Valuation, Profitability, Liquidity and Solvency", "ratios", SERVED_RATIOS, ["Statistics"]],
     ] as const
   ).map(
     ([id, title, kind, served, press]): Scene => ({
       id,
       title,
       url: "?view=desk",
-      get tree() { return besideChart({ ...axisScene(TICKER), "trading/exits": { rows: [], notices: [] }, [`get/fundamentals?symbols=equity:SPY&kind=${kind}`]: served }, ["financials"]); },
+      get tree() { return besideChart({ ...eventsScene("AAPL", "D", false), "trading/exits": { rows: [], notices: [] }, [`get/fundamentals?symbols=equity:AAPL&kind=${kind}`]: served }, ["financials"]); },
       book: PAPER,
       unread: UNSERVED,
       press: [...press],
+    }),
+  ),
+  ...(
+    [
+      ["financials-forecast-served", "Forecast on AAPL, all three reads served: the price target's track with the mean and the last price on it, the analysts' views, the annual estimates, the rating changes", { "get/fundamentals?symbols=equity:AAPL&kind=analyst": SERVED_ANALYST, "get/estimates": SERVED_ESTIMATES, "get/ratings": SERVED_RATINGS }, []],
+      ["financials-forecast", "Forecast on AAPL with nothing served: one empty state for the tab", {}, ["get/estimates", "get/ratings"]],
+      ["financials-forecast-partial", "Forecast on AAPL with the ratings alone served: the rating changes, each other block saying it is not served", { "get/ratings": SERVED_RATINGS }, ["get/estimates"]],
+    ] as const
+  ).map(
+    ([id, title, served, refused]): Scene => ({
+      id,
+      title,
+      url: "?view=desk",
+      get tree() { return besideChart({ ...eventsScene("AAPL", "D", false), "get/quotes?symbols=equity:AAPL": AAPL_TRADE, "trading/exits": { rows: [], notices: [] }, ...served }, ["financials"]); },
+      book: PAPER,
+      unread: { ...UNSERVED, ...Object.fromEntries(refused.map((read) => [read, NO_FORECAST[read]!])) },
+      press: ["Forecast"],
     }),
   ),
   ...(
@@ -12668,6 +13107,16 @@ SCENES.push({
   unread: UNSERVED,
   click: { at: WL_ROW("equity:AAPL") },
   after: ["Show more"],
+});
+
+SCENES.push({
+  id: "details-analysts-served",
+  title: "AAPL's details with the analysts' answer served: the 1 year price target with the upside to it, and how many say Buy, Hold and Sell",
+  url: "?view=desk",
+  get tree() { return besideChart({ ...axisScene(TICKER), "get/fundamentals?symbols=equity:AAPL&kind=analyst": SERVED_ANALYST }, ["watchlist", "details"], 19); },
+  book: PAPER,
+  unread: UNSERVED,
+  click: { at: WL_ROW("equity:AAPL") },
 });
 
 // Symbol notes in the details' place.
@@ -14708,7 +15157,7 @@ SCENES.push(
   detailsScene("details-volume-noavg", "A volume with no 30-day average stated: Volume alone, no average label, no bar", ["Volume"], {
     tree: { ...axisScene(TICKER), "get/details?symbols=equity:AAPL": details("AAPL", { name: "Apple Inc.", kind: "stock", exchange: "NASDAQ" }, { market_cap: "3000000000000" }) },
   }),
-  { id: "details-etf", title: "SPY's details, an ETF: no fundamentals sections, so no options surface or Seasonals read", url: "?view=desk", get tree() { return besideChart(axisScene(TICKER), ["watchlist", "details"], 19); }, book: PAPER, unread: UNSERVED },
+  { id: "details-etf", title: "SPY's details, an ETF whose holdings nothing serves: no Income statement and no Analyst rating", url: "?view=desk", get tree() { return besideChart(axisScene(TICKER), ["watchlist", "details"], 19); }, book: PAPER, unread: UNSERVED },
 );
 // Connections at 960×640 with the Watchlist open, the page's column narrower than the class tabs: the tabs
 // scroll sideways inside their column, as the ticket's kinds do (`.tk-tabs`), and every tab is reachable.
@@ -15457,6 +15906,136 @@ SCENES.push(
         : scene,
   ),
 );
+
+/** Quillpoint's `get/earnings` over the five years the Earnings tab asks and the report to come, every figure made up. */
+const QLPT_REPORTS = (() => {
+  const quarters = Array.from({ length: 20 }, (_, i) => {
+    const [quarter, year] = [((i + 2) % 4) + 1, 2021 + Math.floor((i + 2) / 4)];
+    const date = quarter === 4 ? `${year + 1}-02-04` : `${year}-${["05-05", "08-04", "11-03"][quarter - 1]}`;
+    const [estimate, revenue] = [0.62 + i * 0.035, 1.9e9 + i * 7e7];
+    const beat = [1.06, 0.97, 1.03, 1.09, 0.94][i % 5]!;
+    return { symbol: "QLPT", date, timing: i % 6 === 4 ? ("bmo" as const) : ("amc" as const), fiscal: [year, `Q${quarter}`] as [number, string], estimate: Number(estimate.toFixed(2)), actual: Number((estimate * beat).toFixed(2)), revenueEstimate: { value: revenue, by: "fmp" }, revenueActual: { value: Math.round(revenue * (1 + (beat - 1) / 3)), by: "fmp" } };
+  });
+  const next: Quarter = { symbol: "QLPT", date: "2026-11-04", timing: "amc", fiscal: [2026, "Q3"], estimate: 1.34, actual: null, revenueEstimate: { value: 3.4e9, by: "fmp" } };
+  return [...quarters, next];
+})();
+const stated = (quarters: Quarter[], provider: string) => ({ rows: earningsAnswer(quarters).rows.map((row) => ({ ...row, provider })) });
+
+const callRow = (fiscal_year: number, fiscal_quarter: number, date: string, more: object = {}) => ({ symbol: "QLPT", item: "equity:QLPT", knowable_utc: Date.parse(`${date}T22:00:00Z`) / 1000, fiscal_year, fiscal_quarter, date, turn: null, speaker: null, text: null, provider: "fmp", ...more });
+const QLPT_CALLS = { rows: [callRow(2026, 2, "2026-08-04"), callRow(2026, 1, "2026-05-05"), callRow(2025, 4, "2026-02-04"), callRow(2025, 3, "2025-11-03"), callRow(2025, 2, "2025-08-04")] };
+/** The Q2 2026 call's turns: people, firms and words made up, one speaker unstated. */
+const QLPT_TURNS = {
+  rows: (
+    [
+      ["Operator", "Good afternoon, and welcome to the Quillpoint Systems second quarter call. Every line is muted for the prepared remarks. A question period follows."],
+      ["Rosalind Achterberg", "Thank you. With me today are Emeka Sandoval, who runs the company, and Liv Marchetti, who looks after its finances.\n\nWhat we say about the quarters ahead is our best reading of them, and it can turn out wrong. Our filings say how."],
+      ["Emeka Sandoval", "Thanks, Rosalind. Forty-one warehouses went live on our sensors this quarter, nine more than we planned for in the spring.\n\nThe number I watch is how long a pallet waits at the door. Where our system runs both the dock and the floor, that wait fell by about a third.\n\nWe also opened the Tacoma test floor, so a customer can run a week of its own traffic before it signs."],
+      ["Liv Marchetti", "Revenue grew on both software and hardware, and software was the larger share for the third quarter in a row.\n\nMargins narrowed a little, because we shipped more scanners than usual at the end of June. We expect that to even out by the end of the year."],
+      ["Operator", "The first question comes from Bertrand Oyelowo at Harrow & Pine."],
+      ["Bertrand Oyelowo", "Thanks for taking it. Of the forty-one sites, how many are new customers, and how many are more floors for people you already serve?"],
+      ["Emeka Sandoval", "Fourteen are new names. The rest are second and third buildings for customers who began with one."],
+      ["Bertrand Oyelowo", "And do the second buildings go in any faster?"],
+      ["Emeka Sandoval", "Much faster. A first building takes about eleven weeks. A second one takes five, since the people running it have already done it once."],
+      ["Operator", "Next is Signe Halloran at Coldwater Securities."],
+      ["Signe Halloran", "Liv, on the scanners: was that one large order, or a change in what customers ask for?"],
+      ["Liv Marchetti", "One order, for a grocer refitting its northern depots. I would not draw a line through it."],
+      ["Signe Halloran", "Understood. And the plan for hiring in the second half?"],
+      ["Liv Marchetti", "About sixty people, most of them in support. We would rather be early there than late."],
+      [null, "Could you say a word on the cold storage trial?"],
+      ["Emeka Sandoval", "Gladly. The sensors held their readings at twenty below for the whole of the trial. The batteries did not, and that is the part we are fixing.\n\nWe will run it again in November, when the depot is at its busiest."],
+      ["Operator", "There are no more questions. I hand back to Emeka Sandoval for closing words."],
+      ["Emeka Sandoval", "Thank you all for your time. Come and see the Tacoma floor if you are nearby. We will speak again in November."],
+    ] as const
+  ).map(([speaker, text], turn) => callRow(2026, 2, "2026-08-04", { turn, speaker, text })),
+};
+
+/** Twenty quarterly cash dividends of Quillpoint's and one special on a regular one's day, newest first. */
+const QLPT_DIVIDENDS = {
+  rows: [
+    ...Array.from({ length: 20 }, (_, i) => {
+      const ex = new Date(Date.UTC(2021, 10 + i * 3, 12)).toISOString().slice(0, 10);
+      return actionRow("QLPT", "DVCA", ex, { announce_date: dayPlus(ex, -20), record_date: dayPlus(ex, 1), pay_date: dayPlus(ex, 21), amount: (0.18 + Math.floor(i / 4) * 0.015).toFixed(3), provider: "massive" });
+    }),
+    actionRow("QLPT", "DVCA", "2026-11-12", { announce_date: "2026-09-24", record_date: "2026-11-13", pay_date: "2026-12-03", amount: "0.255", provider: "massive" }),
+    actionRow("QLPT", "DVCA", "2024-11-12", { id: "QLPT-special", announce_date: "2024-10-23", record_date: "2024-11-13", pay_date: "2024-12-03", amount: "0.75", provider: "massive" }),
+  ].reverse(),
+};
+
+/** A made-up fund's holdings, the largest first, as `get/constituents` of its symbol answers: the fund's weights by one provider, the prices by another. */
+const FUND_HELD = (
+  [
+    ["QLPT", "Quillpoint Systems Inc.", "Information Technology", "11.84", "262.88", "1.18"],
+    ["CRLG", "Coral Logistics Corp.", "Industrials", "9.62", "88.14", "-0.74"],
+    ["MDWF", "Meadowfield Foods Co.", "Consumer Staples", "8.07", "54.20", "0.33"],
+    ["SLVM", "Silverline Mining Ltd.", "Materials", "7.41", "31.65", "2.46"],
+    ["TNDR", "Tinder Robotics Inc.", "Industrials", "6.90", "147.02", "-1.92"],
+    ["HBPW", "Harbor Point Water Co.", "Utilities", "5.58", "72.90", "0.12"],
+    ["NRTG", "Northgate Rail Corp.", "Industrials", "5.13", "210.45", "0.00"],
+    ["FNWT", "Fenwater Energy Inc.", "Energy", "4.76", "39.81", "-0.41"],
+    ["BLCM", "Balcombe Cement plc", "Materials", "4.02", "18.36", "1.05"],
+    ["OSTR", "Osterley Bridge Works Inc.", "Industrials", "3.55", "96.70", "-0.28"],
+    ["PLWD", "Pillarwood Timber REIT", "Real Estate", "2.98", "27.12", "0.64"],
+    ["GRNK", "Granket Cables Corp.", "Industrials", "2.31", "61.09", "-2.07"],
+    ["ARDL", "Ardley Ports Holdings", null, "1.87", null, null],
+    ["CSTN", "Causton Pumps Inc.", "Industrials", "1.20", "12.48", "0.90"],
+  ] as const
+).map(([symbol, name, sector, weight, last, change_pct]) => ({
+  symbol,
+  name,
+  sector,
+  industry: null,
+  weight,
+  last,
+  change: null,
+  change_pct,
+  delayed: false,
+  provider: "fmp",
+  sources: [{ column: "weight", provider: "fmp" }, ...(last === null ? [] : ["last", "change_pct"].map((column) => ({ column, provider: "alpaca" })))],
+}));
+const HELD = { "get/constituents?symbols=equity:HBRG&limit=100": { rows: FUND_HELD }, "get/constituents?symbols=equity:HBRG&limit=10": { rows: FUND_HELD.slice(0, 10) } };
+/** The fund's dividends, each quarter's. */
+const FUND_PAID = { "get/corporate_actions": { rows: ["2025-09-19", "2025-12-19", "2026-03-20", "2026-06-19", "2026-09-18"].map((ex, i) => actionRow("HBRG", "DVCA", ex, { amount: (0.91 + i * 0.024).toFixed(4), provider: "fmp" })) } };
+const FUND_DETAILS = { "get/details?symbols=equity:HBRG": details("HBRG", { name: "Harbor Grain Infrastructure ETF", kind: "etf", exchange: "ARCA" }, { avg_volume_30d: "1200000", dividend_yield: "1.6", high_52w: "280.00", low_52w: "198.00" }) };
+/** `UNSERVED` without the reads a scene serves. */
+const unservedBut = (served: Tree) => Object.fromEntries(Object.entries(UNSERVED).filter(([read]) => !Object.keys(served).some((key) => key.split("?")[0] === read)));
+
+// Financials' Earnings and Dividends, an earnings call's transcript, and a fund's Holdings: a fictional company and fund.
+SCENES.push(
+  ...(
+    [
+      ["financials-earnings-served", "Earnings on QLPT: reported and estimated EPS by fiscal quarter, the reports with the next one first, Upcoming, each surprise signed, and the calls", { "get/earnings": stated(QLPT_REPORTS, "fmp"), "get/transcripts?symbols=equity:QLPT": QLPT_CALLS }, ["Earnings"]],
+      ["financials-earnings-reports", "Earnings on QLPT off Yahoo alone, which states no fiscal period: the bars by the month reported, a dash for each period, and the calls saying they are not served", { "get/earnings": stated(QLPT_REPORTS.map(({ fiscal: _, revenueActual: __, ...one }) => ({ ...one, ...(one.revenueEstimate && { revenueEstimate: { ...one.revenueEstimate, by: "yahoo" } }) })), "yahoo") }, ["Earnings"]],
+      ["financials-transcript", "An earnings call opened from Earnings: QLPT's Q2 2026 call in the right drawer, its day and source, each speaker over what they said", { "get/earnings": stated(QLPT_REPORTS, "fmp"), "get/transcripts?symbols=equity:QLPT": QLPT_CALLS, "get/transcripts?symbols=equity:QLPT&call=2026Q2": QLPT_TURNS }, ["Earnings", "Q2 2026 earnings call"]],
+      ["financials-dividends-served", "Dividends on QLPT: five years of cash dividends by ex-date and the next one, Upcoming, a special one on a regular one's day a bar and a row of its own", { "get/corporate_actions": QLPT_DIVIDENDS }, ["Dividends"]],
+    ] as const
+  ).map(
+    ([id, title, served, press]): Scene => ({
+      id,
+      title,
+      url: "?view=desk",
+      get tree() { return besideChart({ ...SEC_KIT.base("QLPT", "Quillpoint Systems Inc."), "trading/exits": { rows: [], notices: [] }, ...served }, ["financials"]); },
+      book: PAPER,
+      unread: unservedBut(served),
+      press: [...press],
+    }),
+  ),
+  ...(
+    [
+      ["financials-holdings-served", "Financials on HBRG, a fund: the tabs Holdings and Dividends, what it holds by weight, one with no price", HELD, "financials"],
+      ["financials-holdings", "Financials on HBRG with nothing served: Holdings' empty state, naming no provider", {}, "financials"],
+      ["details-fund", "HBRG's details: its last five dividends as bars, and Holdings, its ten largest each a bar and a weight; no Income statement and no Analyst rating", { ...HELD, ...FUND_PAID }, "details"],
+    ] as const
+  ).map(
+    ([id, title, served, pane]): Scene => ({
+      id,
+      title,
+      url: "?view=desk",
+      get tree() { return besideChart({ ...SEC_KIT.base("HBRG", "Harbor Grain Infrastructure ETF"), ...FUND_DETAILS, "trading/exits": { rows: [], notices: [] }, ...served }, [pane], pane === "details" ? 19 : undefined); },
+      book: PAPER,
+      unread: unservedBut(served),
+    }),
+  ),
+);
 SCENES.push(...pluginScenes(BASE, CONNECTIONS));
 
 // The refusals and pending figures (the stall gate's refused and stalled modes, `ui/mock/app/stall.ts`).
@@ -15545,12 +16124,12 @@ SCENES.push(
       get tree() { return limitsScene({ draws: drawsOf(alpaca) }, [alpaca, databentoLogin(3)], "alpaca"); },
       book: PAPER,
       // The chip by the words that hold: its countdown runs on the page's clock through the settle before the press.
-      press: ["Alpaca 100%", "Source"],
+      press: ["Alpaca 100%", "Alpaca, source, pinned"],
     };
   })(),
   {
     id: "limits-no-limit",
-    title: "The chart pinned to Yahoo Finance, which states no rate limit: the chip names it with the pin glyph and no meter; its card holds the Source switch",
+    title: "The chart pinned to Yahoo Finance, which states no rate limit: the chip names it with the pin glyph and no meter; its card holds the source list",
     url: "?view=desk",
     get tree() { return limitsScene({ source: "yahoo", draws: [], providers: [{ provider: "yahoo", serves: true, tier: "delayed", basis: "split" }, ...CANDIDATES] }, [], "yahoo"); },
     book: PAPER,
@@ -16540,7 +17119,7 @@ SCENES.push(
   { id: "pane-notes", title: "The desk's Notes as a pane beside the chart: the agent's and the seat's notes by day", url: "?view=desk", get tree() { return besideChart(panelScene(), ["notes"]); }, book: PAPER },
   { id: "pane-table", title: "Data table as a pane beside the chart: SPY's bars newest first, Vol and RSI 14 in their groups", url: "?view=desk", get tree() { return besideChart(SPY_TREE(), ["table"]); }, book: PAPER },
   { id: "pane-news", title: "News as a pane beside the chart: SPY's headlines on its chart's symbol", url: "?view=desk", get tree() { return besideChart({ ...axisScene(TICKER), "get/news": servedNews("SPY") }, ["news"]); }, unread: NEWS_SERVED_UNREAD, book: PAPER },
-  { id: "pane-financials", title: "Financials as a pane beside the chart: SPY's Overview on its chart's stock", url: "?view=desk", get tree() { return besideChart({ ...axisScene(TICKER), "trading/exits": { rows: [], notices: [] }, "get/fundamentals?symbols=equity:SPY&kind=income": SERVED_INCOME }, ["financials"]); }, unread: UNSERVED, book: PAPER },
+  { id: "pane-financials", title: "Financials as a pane beside the chart: AAPL's Overview on its chart's stock", url: "?view=desk", get tree() { return besideChart({ ...eventsScene("AAPL", "D", false), "trading/exits": { rows: [], notices: [] }, "get/fundamentals?symbols=equity:AAPL&kind=income": SERVED_INCOME }, ["financials"]); }, unread: UNSERVED, book: PAPER },
   { id: "pane-filings", title: "Filings as a pane beside the chart: QLPT's SEC events on its chart's stock", url: "?view=desk", get tree() { return besideChart({ ...SEC_KIT.base("QLPT", "Quillpoint Systems Inc."), "get/filings": { rows: FILINGS } }, ["filings"]); }, unread: UNSERVED, book: PAPER },
   { id: "pane-sectors", title: "The sector map as a pane beside the chart: $SPX's members by sector, sized by index weight, coloured by the day's change", url: "?view=desk", get tree() { return besideChart({ ...canvasScene(stackOf([1]), [AAPL_5M], 1), "get/constituents": { rows: SECTOR_ROWS } }, ["taji-sectors.map"]); }, plugin: () => import("../../../plugins/taji-sectors/ui/plugin"), book: PAPER },
   { id: "pane-sectors-reading", title: "The sector map while a session's first read is still out: past three seconds its pending line names what it reads, counts the seconds and says the first read can take two minutes", url: "?view=desk", get tree() { return besideChart(canvasScene(stackOf([1]), [AAPL_5M], 1), ["taji-sectors.map"]); }, stall: { "/^get\\/constituents/": Infinity }, plugin: () => import("../../../plugins/taji-sectors/ui/plugin"), book: PAPER },
@@ -16555,6 +17134,7 @@ const STOCK_TABLE: StoredTable = {
   title: "Value screen: lowest P/E first",
   computed_utc: NOW - 300,
   due: "close",
+  reading: null,
   columns: [
     { name: "last", label: "Last", unit: "price", how: "bars' last close knowable by computed_utc.", origin: null },
     { name: "change", label: "Change", unit: "fraction", how: "The last close over the prior session's, less one.", origin: null },
@@ -16574,6 +17154,7 @@ const STOCK_TABLE: StoredTable = {
     symbol,
     cells: values.map((value, i) => (value === null ? null : { value, provider: i === 2 ? "edgar" : i === 1 ? null : "yahoo", at_utc: i === 2 ? NOW - 86_400 : NOW - 360 })),
   })),
+  filtered: 0,
   gaps: [{ symbol: "equity:HDX", why: "no fundamentals row knowable by computed_utc", tried: [{ provider: "edgar", why: "empty" }], need: { product: "fundamentals", span: "history" }, would: [] }],
   assumed: [],
 };
@@ -16692,19 +17273,22 @@ SCENES.push(
   },
   {
     id: "written-source-apps",
-    title: "The Plugins dialog with Levels under Yours, written by your agent: levels@1, On, its Levels chart layer, the one host a.example.com and Turn off, no Remove",
+    title: "The Plugins sheet opened on Levels, written by your agent: On, Turn off and no Remove, its Levels chart layer, the one host it reaches and levels@1",
     url: "?view=desk",
-    get tree() { return { ...barScene(), plugins: [...APPS_ROWS, writtenRow(1, ["a.example.com"])], "plugins/index": APPS_OFFERS }; },
+    get tree() { return appsScene([...APPS_ROWS, writtenRow(1, ["a.example.com"])]); },
     book: PAPER,
     press: ["Plugins"],
+    click: { at: '[data-eid="apps.tab.yours"]' },
+    after: ["Open Levels"],
   },
   {
     id: "written-source-added-apps",
-    title: "The Plugins dialog after Levels' second version added a host: levels@2, On, a.example.com and b.example.com, Turn off",
+    title: "The Plugins sheet's Yours after Levels' second version added a host: On, reaching a.example.com and b.example.com, Turn off",
     url: "?view=desk",
-    get tree() { return { ...barScene(), plugins: [...APPS_ROWS, writtenRow(2, ["a.example.com", "b.example.com"], ["b.example.com"])], "plugins/index": APPS_OFFERS }; },
+    get tree() { return appsScene([...APPS_ROWS, writtenRow(2, ["a.example.com", "b.example.com"], ["b.example.com"])]); },
     book: PAPER,
     press: ["Plugins"],
+    click: { at: '[data-eid="apps.tab.yours"]' },
   },
 );
 
@@ -16740,7 +17324,7 @@ const levelsVersions = (seated: number) => ({
   versions: [
     { version: 1, at_utc: NOW - 2 * 86_400, from: null, hosts: ["a.example.com"], note: "AAPL's swing levels over 60 sessions", sha256: "" },
     { version: 2, at_utc: NOW - 3_600, from: null, hosts: ["a.example.com", "b.example.com"], note: "weight each level by volume", sha256: "" },
-    { version: 3, at_utc: NOW - 300, from: null, hosts: ["a.example.com", "b.example.com"], note: "cap the levels at five", sha256: "" },
+    { version: 3, at_utc: NOW - 300, from: null, hosts: ["a.example.com", "b.example.com"], note: "cap the levels at five", sha256: "", expected_changed: ["five-levels (the trader said so): `level` at 2026-01-30 was 186.4, now 188.05"] },
   ],
 });
 /** The Levels table at `levels@3` in `state` with the kernel's `sentence` (Fault1), its versions served. */
@@ -16782,7 +17366,7 @@ SCENES.push(
   },
   {
     id: "written-versions",
-    title: "The Levels table's head sentence, its ⇅ after it, pressed: its versions newest first, @3 checked, each with its note and time",
+    title: "The Levels table's head sentence, its ⇅ after it, pressed: its versions newest first, @3 checked, each with its note and time, the expected answer @3 changed under its note",
     url: "?view=desk",
     get tree() { return writtenStateScene("live", null); },
     book: PAPER,
@@ -17212,7 +17796,7 @@ function clipBacktest() {
   const tool = (call: string, route: string, input: object, answer: object): [string, unknown][] => {
     const _meta = { claudeCode: { toolName: route.startsWith("get/") ? "mcp__taji__read" : "mcp__taji__call" } };
     return [
-      acp({ sessionUpdate: "tool_call", toolCallId: call, title: _meta.claudeCode.toolName, status: "pending", rawInput: { route, ...input }, _meta }),
+      acp({ sessionUpdate: "tool_call", toolCallId: call, title: titled(_meta.claudeCode.toolName), status: "pending", rawInput: { route, ...input }, _meta }),
       acp({ sessionUpdate: "tool_call_update", toolCallId: call, status: "completed", content: [{ type: "content", content: { type: "text", text: JSON.stringify(answer) } }], _meta }),
     ];
   };
@@ -17326,7 +17910,7 @@ const readyLegend = (): Tree =>
       { symbol: "AAPL", timeframe: "5m", rows: READY_AAPL, spec: EQUITY },
     ),
   );
-/** The sector map beside AAPL 5m with SSGA, which alone serves index members, linked and its data turned off. */
+/** The sector map beside AAPL 5m with SSGA, the one linked source of index members, its data turned off. */
 const sectorsOff = (): Tree => {
   const tree = besideChart(canvasScene(stackOf([1]), [AAPL_5M], 1), ["taji-sectors.map"]);
   return withFeatures({ ...tree, link: { ...(tree.link as LinkNode), data: dataOff("ssga") } }, CATALOG, SSGA_OFF_READINESS);
@@ -17402,7 +17986,7 @@ SCENES.push(
   },
   {
     id: "readiness-pane-sectors",
-    title: "The sector map with SSGA's data turned off: Needs index members on indexes: turn on SSGA, in place of the kernel's refusal",
+    title: "The sector map with SSGA's data turned off: Needs index and fund members on indexes: turn on SSGA, in place of the kernel's refusal",
     url: "?view=desk",
     get tree() { return sectorsOff(); },
     unread: { "get/constituents": SSGA_OFF },
@@ -17724,6 +18308,87 @@ SCENES.push(
     click: { at: '[data-eid="ph.answer.13"]' },
   },
 );
+
+/** The chart with `VIEWS[of]` as its one answer, every figure its parts read made up. */
+const viewScene = (of: keyof typeof VIEWS, title: string, shown: number | null = 10): Tree => {
+  const tree = canvasScene(stackOf([1]), [AAPL_5M], 1);
+  const layout = tree[`desk/${DESK}/layout`] as LayoutNode;
+  const answer = { pane_id: 10, kind: "taji.view", props: VIEWS[of], title, chat: null, at_utc: NOW - 60, last_focus_utc: NOW - 60, lease: null };
+  return { ...tree, ...VIEW_READS, plugins: [...pluginRows, pluginRow("yahoo")], [`desk/${DESK}/layout`]: { ...layout, answers: [answer], shown } };
+};
+const VALUE_TITLE = "RKLB: what it is worth";
+/** An answer's sheet opened on the phone. */
+const VIEW_PHONE = { url: "?view=desk", book: PAPER, width: 390, height: 844, touch: true, phone: { booted: true }, press: ["Not now"], click: { at: '[data-eid="ph.answer.10"]' } } satisfies Partial<Scene>;
+SCENES.push(
+  {
+    id: "view-quotes",
+    title: "A view answering over the chart: NVDA and AMD side by side, each its price over its day's change, its year in tiles, its daily line and its last ten closes",
+    url: "?view=desk",
+    book: PAPER,
+    quoteLate: VIEW_LATE,
+    get tree() { return viewScene("quotes", "NVDA and AMD"); },
+  },
+  {
+    id: "view-earnings",
+    title: "A view answering over the chart: NVDA and AMD side by side, each its implied move, its past gaps and its smile",
+    url: "?view=desk",
+    book: PAPER,
+    get tree() { return viewScene("earnings", "Earnings: NVDA and AMD"); },
+  },
+  {
+    id: "view-phone",
+    title: "A valuation on the phone: three guesses to sweep, the fair value and its path under them, in the answer's sheet",
+    ...VIEW_PHONE,
+    get tree() { return viewScene("valuation", VALUE_TITLE); },
+  },
+  {
+    id: "view-high",
+    title: "A view answering over the chart: a symbol to pick, its price and day in a sentence, and its 120 daily candles under its 52-week high",
+    url: "?view=desk",
+    book: PAPER,
+    quoteLate: VIEW_LATE,
+    get tree() { return viewScene("high", "Against its high"); },
+  },
+  {
+    id: "view-high-phone",
+    title: "The same on the phone, in the answer's sheet: the symbol a full touch target, the sentence wrapped, the candles the sheet's width",
+    ...VIEW_PHONE,
+    quoteLate: VIEW_LATE,
+    get tree() { return viewScene("high", "Against its high"); },
+  },
+  (() => {
+    const route = `verb/desk/${DESK}/layout/add_pane`;
+    const _meta = { claudeCode: { toolName: "mcp__taji__call" } };
+    const scene = asking([
+      ...THINKING,
+      acp({ sessionUpdate: "tool_call", toolCallId: "t3", title: titled("mcp__taji__call"), status: "pending", rawInput: { route, body: { kind: "taji.view", provisional: true, props: VIEWS.valuation } }, _meta }),
+      acp({ sessionUpdate: "tool_call_update", toolCallId: "t3", status: "completed", content: [{ type: "content", content: { type: "text", text: JSON.stringify({ node: `desk/${DESK}/layout`, pane_ids: [10] }) } }], _meta }),
+      chunk("agent_message_chunk", "Sweep the three guesses: the fair value and its path follow."),
+      ["done", { stopReason: "end_turn" }],
+    ]);
+    const acted = { seq: 1, at_utc: NOW - 59, kind: "acted", title: "add pane", who: "agent", call: "t3", desk: DESK, node: `desk/${DESK}/layout`, undo: null, client: null, agent: { session: AGENT_SESSION, agent: "claude", name: "Claude Code" }, account: null, approval: null, instrument: null, order: null, price: null, qty: null, side: null, source: null, stop: null, venue: null, was: null, words: null };
+    return {
+      id: "view-chat",
+      title: "The valuation in the conversation: its card names it with Eject to TSX, Keep and Pop out, the view itself live under them",
+      ...scene,
+      get tree() { return { ...scene.tree, ...viewScene("valuation", VALUE_TITLE, null), events: { seq: 1, rows: [acted] } }; },
+    };
+  })(),
+);
+
+/** The turn that writes the earnings view, stopped as its first side is whole and the second has yet to begin: the kernel's frame of
+ *  the call so far, which no layout holds. */
+const drawingScene = (id: string, title: string) => {
+  const root = VIEWS.earnings.root as { children: unknown[] };
+  const props = { title: "Earnings: NVDA and AMD", ...VIEWS.earnings, root: { ...root, children: root.children.slice(0, 1) } };
+  const scene = asking([
+    ...THINKING,
+    call("t3", "mcp__taji__call", "pending"),
+    acp({ sessionUpdate: "tool_call_update", toolCallId: "t3", rawInput: { route: `verb/desk/${DESK}/layout/add_pane`, body: { kind: "taji.view", provisional: true, props } } }),
+  ]);
+  return { id, title, ...scene, get tree() { return { ...scene.tree, ...viewScene("earnings", "", null), [`desk/${DESK}/layout`]: canvasScene(stackOf([1]), [AAPL_5M], 1)[`desk/${DESK}/layout`] }; } };
+};
+SCENES.push(drawingScene("view-drawing", "A view while the agent writes it: its first side live over the chart where the answer will stand, Drawing in its head and Collapse alone, its name in the conversation"));
 
 /** AAPL's 1m session to NOW, opened at 13:30 UTC on a gap up from a 184.10 prior close. */
 const GAP_BARS = walk(376, 60, 187, 1.6, 0.01);

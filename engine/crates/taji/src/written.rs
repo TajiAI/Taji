@@ -28,7 +28,8 @@
 //! starts it again, and `uninstall` refuses it. `seat`, `enable` and a
 //! launch hold a version's files to those its write stored and to [`admit`]
 //! ([`Installed::admitted`]). The record's `served` is the version that last
-//! started: a seat's `added` is counted against it.
+//! started: a seat's `added` is counted against it. One long unused gives back
+//! its `run/` and its process, never a version ([`reaper`]).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -37,6 +38,8 @@ use std::sync::Arc;
 pub(crate) mod builtin;
 pub mod health;
 pub(crate) mod pane;
+pub mod provisional;
+pub(crate) mod reaper;
 pub(crate) mod served;
 
 use serde::{Deserialize, Serialize};
@@ -47,7 +50,7 @@ use taji_host::lint::{self, Step};
 use taji_host::registry::{Fail, Runs};
 use taji_host::supervise::Log;
 use taji_host::{npm, python};
-use taji_plugin::{Manifest, Start};
+use taji_plugin::{ColumnDecl, Manifest, ProductDecl, Start, Unit};
 
 use crate::install::{Held, Host, Installed, Made, Record, lock, reason};
 use crate::plugin::{Listed, PluginUpstreamRow, PluginWrittenRow, Registry};
@@ -431,6 +434,8 @@ pub struct PluginWritten {
     pub hosts: Vec<String>,
     /// Those of `hosts` the version that last started did not reach; empty where none did, or where this write starts nothing (the plugin pins another or is disabled).
     pub added: Vec<String>,
+    /// Kernel-written sentences naming each expected-answer case this write changed or dropped against the head it built on; empty when none did, on a new plugin, or on identical files.
+    pub expected_changed: Vec<String>,
     /// The check the files passed; `null` where they were the head's, which store nothing and are not checked again.
     pub report: Option<Report>,
 }
@@ -472,6 +477,8 @@ pub struct PluginVersion {
     pub hosts: Vec<String>,
     /// The written plugin version, `<other>@<n>`, its `write {from}` took its files from; `null` for any other write.
     pub from: Option<String>,
+    /// Kernel-written sentences naming each expected-answer case this version changed or dropped against the previous stored version; empty for the first version or when none did.
+    pub expected_changed: Vec<String>,
 }
 
 /// `GET /read/plugins/<id>/upstream`: the Taji pane a written plugin was forked from, and what changed in it since.
@@ -582,6 +589,40 @@ pub fn admit(id: &str, files: &Files, registry: &Registry) -> Result<Manifest, S
     let m = rules(id, files)?;
     registry.beside(&m)?;
     Ok(m)
+}
+
+/// Refuses `m`, written over the versions `kept`, newest first, where a column
+/// starts or stops counting a percent since the newest that had it: a sum stored
+/// over it ([`crate::calc`]) would divide it by 100 once more, or no longer, and
+/// answer in the same unit as before.
+///
+/// # Errors
+/// The product, the column, both units and what to do.
+fn rescaled(mut kept: impl Iterator<Item = (u32, Manifest)>, m: &Manifest) -> Result<(), String> {
+    let mut unmet: Vec<(&ProductDecl, &ColumnDecl)> = (m.products.iter())
+        .flat_map(|product| product.columns.iter().map(move |column| (product, column)))
+        .collect();
+    while !unmet.is_empty()
+        && let Some((n, held)) = kept.next()
+    {
+        for (product, column) in std::mem::take(&mut unmet) {
+            let was = (held.products.iter().find(|p| p.name == product.name))
+                .and_then(|p| p.columns.iter().find(|c| c.name == column.name));
+            let Some(was) = was else {
+                unmet.push((product, column));
+                continue;
+            };
+            let units = [was.unit, column.unit];
+            if units[0] != units[1] && units.contains(&Some(Unit::Percent)) {
+                let [was, now] = units.map(|unit| unit.map_or("no unit", Unit::word));
+                return Err(format!(
+                    "product {}: `{}` states {now}, where version {n} states {was}: a sum over it that a view holds would come out 100 times over or under, so serve the new figure as a column of another name",
+                    product.name, column.name
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Whether `id` is free for a written plugin on this build and launch:
@@ -1064,7 +1105,7 @@ impl Report {
     /// The first failing step's 422 `reason`, `<step>: <why>`, and its `fix`.
     fn failed(&self) -> Option<(String, String)> {
         let line = self.lines.iter().find(|l| l.state == ReportState::Fail)?;
-        let (why, fix) = match (line.text.split_once(" — "), line.step.as_str()) {
+        let (why, fix) = match (line.text.rsplit_once(" — "), line.step.as_str()) {
             (Some((why, fix)), _) => (why, fix),
             (None, "packages") => (
                 line.text.as_str(),
@@ -1870,6 +1911,14 @@ impl Installed {
         self.start(id, r, n, m).await.map(drop)
     }
 
+    /// Each written plugin's id.
+    fn written_ids(&self) -> Vec<String> {
+        (lock(&self.records).iter())
+            .filter(|(_, r)| r.written.is_some())
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
     /// `id`'s `written`, where it is a written plugin.
     fn written(&self, id: &str) -> Option<Written> {
         lock(&self.records).get(id)?.written.clone()
@@ -1929,18 +1978,50 @@ impl Installed {
             .await
     }
 
+    /// The expected answers `<id>@<n>` holds: none where `expected/` is not
+    /// what a check admits, as in a version stored before one read it.
+    fn expected(&self, id: &str, n: u32) -> Vec<crate::expected::PluginCase> {
+        crate::expected::load_plugin_dir(&self.dir(id, n)).unwrap_or_default()
+    }
+
+    /// [`Self::expected`] of the head `n`, which a write passes over none of.
+    ///
+    /// # Errors
+    /// 500 `io` naming the version where an `answer.json` is kept and they do not load.
+    fn answers(&self, id: &str, n: u32) -> Result<Vec<crate::expected::PluginCase>, Reply> {
+        let dir = self.dir(id, n);
+        crate::expected::load_plugin_dir(&dir).or_else(|why| {
+            let mut cases = std::fs::read_dir(dir.join("expected"))
+                .into_iter()
+                .flatten()
+                .flatten();
+            if cases.any(|case| case.path().join("answer.json").exists()) {
+                let why = format!("{}: {why}", dir.display());
+                return Err(Reply::refusal(Code::Io, why));
+            }
+            Ok(Vec::new())
+        })
+    }
+
     /// `files` held to a write's bounds and `m`, their manifest, [`admit`]ted
-    /// for `id`.
+    /// for `id`, its `taji` range one this kernel is in: asked here alone,
+    /// never of a version already stored.
     ///
     /// # Errors
     /// 400 `bad_args` ([`Files::parse`]); 409 `manifest` for files or a
-    /// manifest [`admit`] refuses.
+    /// manifest [`admit`] refuses, or a range this kernel is outside.
     fn parsed(&self, id: &str, files: Vec<File>) -> Result<(Files, Manifest), Reply> {
         let files = Files::parse(files).map_err(|why| Reply::refusal(Code::BadArgs, why))?;
-        let m =
-            admit(id, &files, &self.registry).map_err(|why| Reply::refusal(Code::Manifest, why))?;
-        self.hosted(&m, &files)
-            .map_err(|why| Reply::refusal(Code::Manifest, why))?;
+        let refused = |why| Reply::refusal(Code::Manifest, why);
+        let m = admit(id, &files, &self.registry).map_err(refused)?;
+        m.runs_on(taji_plugin::API).map_err(refused)?;
+        self.hosted(&m, &files).map_err(refused)?;
+        let versions = self.written(id).into_iter().flat_map(|w| w.versions);
+        let kept = versions.rev().filter_map(|v| {
+            let text = std::fs::read_to_string(self.dir(id, v.n).join(MANIFEST)).ok()?;
+            Some((v.n, Manifest::try_parse(&text).ok()?))
+        });
+        rescaled(kept, &m).map_err(refused)?;
         Ok((files, m))
     }
 
@@ -1963,10 +2044,40 @@ impl Installed {
         if base != head {
             return Err(stale(id, base, head));
         }
+        let answers = head.map_or_else(|| Ok(Vec::new()), |head| self.answers(id, head))?;
         let hosts = hosts(&m);
+        let floating = self.registry.draft(id);
         let (n, report) = self
             .stored_checked(id, head, &files, &m, note, from)
             .await?;
+        let expected_changed = crate::expected::moved(&answers, &self.expected(id, n));
+        let followed = self.followed(id, n, m, &expected_changed).await;
+        self.retire(floating, id);
+        let (serves, added) = followed?;
+        Ok(PluginWritten {
+            name: format!("{id}@{n}"),
+            version: n,
+            seated: serves.then_some(n),
+            hosts,
+            added,
+            expected_changed,
+            report,
+        })
+    }
+
+    /// `id`'s head `n`, stored, [`Self::place`]d where the record follows its
+    /// head; answers as [`Self::place`] does.
+    ///
+    /// # Errors
+    /// [`Self::place`]'s, carrying `expected_changed` where the version, which
+    /// stays stored, changed any.
+    async fn followed(
+        &self,
+        id: &str,
+        n: u32,
+        m: Manifest,
+        expected_changed: &[String],
+    ) -> Result<(bool, Vec<String>), Reply> {
         let follow = self.written(id).is_some_and(|w| w.follow);
         let placed = if follow {
             self.place(id, n, true, m).await
@@ -1977,14 +2088,14 @@ impl Installed {
             // Its row names the head, stored whether or not a seat followed.
             self.registry.moved();
         }
-        let (serves, added) = placed?;
-        Ok(PluginWritten {
-            name: format!("{id}@{n}"),
-            version: n,
-            seated: serves.then_some(n),
-            hosts,
-            added,
-            report,
+        placed.map_err(|mut refused| {
+            if !expected_changed.is_empty()
+                && let Ok(mut body) = serde_json::from_slice::<serde_json::Value>(&refused.body)
+            {
+                body["expected_changed"] = json!(expected_changed);
+                refused.body = body.to_string().into_bytes();
+            }
+            refused
         })
     }
 
@@ -2237,20 +2348,32 @@ impl Installed {
     /// 404 `not_found` for an id no written plugin holds.
     pub fn versions(&self, id: &str) -> Result<PluginVersions, Reply> {
         let w = self.written(id).ok_or_else(|| not_written(id))?;
-        Ok(PluginVersions {
-            head: w.head(),
-            seated: w.seated,
-            follow: w.follow,
-            versions: (w.versions.into_iter())
-                .map(|v| PluginVersion {
+        let head = w.head();
+        let mut prev: Option<Vec<crate::expected::PluginCase>> = None;
+        let versions = (w.versions.into_iter())
+            .map(|v| {
+                let cases = self.expected(id, v.n);
+                let expected_changed = match &prev {
+                    Some(before) => crate::expected::moved(before, &cases),
+                    None => Vec::new(),
+                };
+                prev = Some(cases);
+                PluginVersion {
                     version: v.n,
                     sha256: v.sha256,
                     note: v.note,
                     at_utc: v.at_utc,
                     hosts: v.hosts,
                     from: v.from,
-                })
-                .collect(),
+                    expected_changed,
+                }
+            })
+            .collect();
+        Ok(PluginVersions {
+            head,
+            seated: w.seated,
+            follow: w.follow,
+            versions,
         })
     }
 
@@ -2676,6 +2799,19 @@ hosts = [{hosts}]
         );
     }
 
+    /// [`rules`], which a boot holds a stored version to.
+    #[test]
+    fn every_releases_manifest_is_admitted() {
+        for (release, dir) in crate::made::releases() {
+            for tool in ["pane", "python", "typescript"] {
+                let files = Files::read(&dir.join(tool)).unwrap();
+                let id = Manifest::try_parse(files.manifest()).map(|m| m.id);
+                let admitted = id.and_then(|id| rules(&id, &files));
+                assert_eq!(admitted.err(), None, "made/{release}/{tool}");
+            }
+        }
+    }
+
     #[test]
     fn the_digest_is_over_paths_lengths_and_bytes_in_path_order() {
         let of = |pairs: &[(&str, &str)]| {
@@ -2932,7 +3068,7 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             );
             assert_eq!(
                 answered(one),
-                json!({ "name": "mine@1", "version": 1, "seated": 1, "hosts": [], "added": [] })
+                json!({ "name": "mine@1", "version": 1, "seated": 1, "hosts": [], "added": [], "expected_changed": [] })
             );
             assert_eq!(serving(&rig, "mine").as_deref(), Some("one"));
             assert_eq!(rig.row("mine").unwrap()["enabled"], true);
@@ -3416,7 +3552,8 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
         }
 
         /// A write whose checkers must be laid asks the sandbox with a proxy,
-        /// then the registry, and is refused with the sentence of the one it lacks.
+        /// then the registry, and is refused with the sentence of the one it
+        /// lacks. A first one leaves no run; a held id's own stays.
         #[test]
         fn a_write_that_must_lay_with_no_network_sandbox_or_no_network_is_refused_and_stores_nothing()
          {
@@ -3453,6 +3590,17 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
                     "{case}: its check began and ended, reseating nothing"
                 );
                 assert_eq!(rig.registry.checks("mine"), None, "{case}");
+                if sandbox.is_none() {
+                    let home = rig.state().join("plugins/mine");
+                    stored(&rig, "mine", sent("mine", "one"));
+                    std::fs::create_dir_all(home.join("run")).unwrap();
+                    std::fs::write(home.join("run/tsc.log"), "started pid 41\n").unwrap();
+                    assert_eq!(
+                        refused(write(&rig, "mine", Some(1), sent("mine", "two"))).0,
+                        503
+                    );
+                    assert!(home.join("1").is_dir() && home.join("run/tsc.log").exists());
+                }
             }
         }
 
@@ -3519,8 +3667,10 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
         }
 
         /// A manifest the kernel does not admit is `409 manifest` naming why, a
-        /// check's too, and stores nothing; on Windows' process isolation so is
-        /// a TypeScript backend or an npm package, at the write.
+        /// check's too, and stores nothing; so is a `taji` range this kernel is
+        /// outside, on Windows' process isolation a TypeScript backend or an npm
+        /// package, and a column that starts to count a percent under the name
+        /// the version before gave it.
         #[test]
         fn a_manifest_admit_or_windows_container_refuses_is_409_manifest_at_the_write() {
             let mut rig = Rig::new();
@@ -3549,6 +3699,20 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
                 refused(write(&rig, "mine", None, vec![file("a.py", "")])).1,
                 "bad_args"
             );
+            for files in [described("one"), pane()] {
+                let sent = (files.into_iter())
+                    .map(|f| file(&f.path, &earlier(f.text.clone())))
+                    .collect();
+                let (status, error, body) = refused(write(&rig, "mine", None, sent));
+                assert_eq!((status, error.as_str()), (409, "manifest"));
+                assert_eq!(
+                    body["reason"],
+                    format!(
+                        "its taji-plugin.toml asks for taji `>=0.1, <0.2`; this kernel speaks {}",
+                        taji_plugin::API
+                    )
+                );
+            }
             for path in [".npmrc", "tsconfig.json"] {
                 let mut files = sent("mine", "");
                 files.push(file(path, ""));
@@ -3586,6 +3750,41 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
                 "`package.json` declares `left-pad`: Windows' process isolation lays no npm package (oven-sh/bun#48581), so drop its `dependencies`; a pane imports `react` and `@taji/plugin` without them"
             );
             assert!(rig.row("mine").is_none());
+
+            let rig = Rig::new();
+            let level = |unit: &str| {
+                let text = manifest("mine", "").replace(
+                    "name = \"level\", type = \"float\"",
+                    &format!("name = \"level\", type = \"float\"{unit}"),
+                );
+                Files::parse(vec![file("main.ts", ""), file(MANIFEST, &text)]).unwrap()
+            };
+            let store = |files: Files| {
+                let m = Manifest::try_parse(files.manifest()).unwrap();
+                (rig.installed.store("mine", &files, &m, "", None)).unwrap()
+            };
+            store(level(""));
+            let parsed = |unit: &str| {
+                let files = level(unit).0.into_iter();
+                let files = files.map(|(path, text)| File { path, text });
+                (rig.installed.parsed("mine", files.collect())).map(drop)
+            };
+            assert_eq!(parsed(", unit = \"ratio\"").map_err(|r| r.status), Ok(()));
+            let left_out =
+                manifest("mine", "").replace("name = \"level\", type", "name = \"other\", type");
+            let left_out = vec![file("main.ts", ""), file(MANIFEST, &left_out)];
+            for newest in ["the version that had it", "one that left it out"] {
+                let refusal = (parsed(", unit = \"percent\"").err())
+                    .unwrap_or_else(|| panic!("on {newest}, a sum over it is 100 times under"));
+                let body: Value = serde_json::from_slice(&refusal.body).unwrap();
+                assert_eq!(body["error"], "manifest", "{newest}");
+                assert_eq!(
+                    body["reason"],
+                    "product level: `level` states percent, where version 1 states no unit: a sum over it that a view holds would come out 100 times over or under, so serve the new figure as a column of another name",
+                    "{newest}"
+                );
+                store(Files::parse(left_out.clone()).unwrap());
+            }
         }
 
         /// `mine` reaching `hosts`, a TOML array's items.
@@ -3808,49 +4007,52 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
 
         /// A launch holds a seated version to the files its write stored and to
         /// a write's rules, refused with a write's sentence, a grant no need
-        /// names (Data5) and a range this kernel left among them: held, not
-        /// disabled, its version kept.
+        /// names (Data5) and a version that no longer loads among them: held,
+        /// not disabled, its version kept. Its `taji` range is asked no more, of
+        /// a backend or a pane.
         #[test]
         fn a_seated_version_changed_on_disk_or_past_a_writes_rules_is_held_stale_at_boot() {
             type Change = fn(String) -> String;
-            let left = format!(
-                "its taji-plugin.toml asks for taji `>=0.1, <0.2`; this kernel speaks {}",
-                taji_plugin::API
-            );
             // `written`: whether the record's `sha256` is the changed files', as though its write had stored them.
-            let rows: [(&str, Change, bool, &str); 4] = [
+            let rows: [(&str, Change, bool, Option<&str>); 4] = [
                 (
                     "files its write did not store",
                     verb,
                     false,
-                    "<dir>: its files are not those mine@1 was written with: write them again as a new version",
+                    Some(
+                        "<dir>: its files are not those mine@1 was written with: write them again as a new version",
+                    ),
                 ),
                 (
                     "a verb",
                     verb,
                     true,
-                    "[[kernel.verbs]] `mine/say`: a written plugin adds no verb; it serves its products, read as `get/mine.<name>`, so drop the row",
+                    Some(
+                        "[[kernel.verbs]] `mine/say`: a written plugin adds no verb; it serves its products, read as `get/mine.<name>`, so drop the row",
+                    ),
                 ),
                 (
                     "a grant no need names",
                     |text| text.replace("reads = [\"bars\"]", "reads = [\"bars\", \"chains\"]"),
                     true,
-                    "grants: reads `chains`, which no need names: state a need for it, a `needs` row of the [[products]] or [[kernel.indicators]] row that reads it, a [[ui.panes]] `reads` route `/get/chains` or a [[ui.layers]] `product`, or drop it from [grants] reads",
+                    Some(
+                        "grants: reads `chains`, which no need names: state a need for it, a `needs` row of the [[products]] or [[kernel.indicators]] row that reads it, a [[ui.panes]] `reads` route `/get/chains` or a [[ui.layers]] `product`, or drop it from [grants] reads",
+                    ),
                 ),
                 (
-                    "a range this kernel left",
-                    |text| text.replace(">=0.4, <0.5", ">=0.1, <0.2"),
+                    "a script no longer in its directory",
+                    |text| text.replace("\"main.ts\"", "\"gone.ts\""),
                     true,
-                    &left,
+                    None,
                 ),
             ];
-            for (case, change, written, why) in rows {
+            for (case, change, written, expected) in rows {
                 eprintln!("case: {case}");
                 let mut rig = Rig::new();
                 stored(&rig, "mine", described("one"));
                 let dir = rig.state().join("plugins/mine/1");
-                let why = why.replace("<dir>", &dir.display().to_string());
-                if written {
+                let expected = expected.map(|why| why.replace("<dir>", &dir.display().to_string()));
+                if written && let Some(why) = &expected {
                     let files: Vec<File> = (described("two").into_iter())
                         .map(|f| match f.path.as_str() {
                             MANIFEST => file(MANIFEST, &change(f.text.clone())),
@@ -3867,7 +4069,13 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
                 edited(&rig, 1, change, written);
                 rig.reboot();
                 assert_eq!(serving(&rig, "mine"), None, "{case}");
-                assert_eq!(stale(&rig), why, "{case}");
+                let why = match expected {
+                    Some(why) => {
+                        assert_eq!(stale(&rig), why, "{case}");
+                        why
+                    }
+                    None => stale(&rig),
+                };
                 let row = rig.row("mine").unwrap();
                 assert_eq!(
                     (&row["enabled"], &row["reason"]),
@@ -3880,6 +4088,21 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
                 assert!(record(&rig).enabled, "{case}: held, not disabled");
                 assert_eq!(versions(&rig, "mine")["seated"], 1, "{case}");
                 assert!(dir.join(MANIFEST).is_file(), "{case}: its version stays");
+            }
+
+            for (case, sent) in [("a backend", described("one")), ("a pane", pane())] {
+                let mut rig = Rig::new();
+                let files = Files::parse(sent).unwrap();
+                let m = Manifest::try_parse(files.manifest()).unwrap();
+                (rig.installed.store("mine", &files, &m, "", None)).unwrap();
+                let dir = rig.state().join("plugins/mine/1/.pane");
+                std::fs::create_dir(&dir).unwrap();
+                std::fs::write(dir.join("plugin.js"), "").unwrap();
+                edited(&rig, 1, earlier, true);
+                seat(&rig, "mine", 1, true).expect("seated on what its write asked");
+                rig.reboot();
+                assert_eq!(serving(&rig, "mine").as_deref(), Some("one"), "{case}");
+                assert_eq!(lock(&rig.installed.refused).get("mine"), None, "{case}");
             }
         }
 
@@ -3903,6 +4126,22 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
                 "[[kernel.verbs]] `mine/say`: a written plugin adds no verb; it serves its products, read as `get/mine.<name>`, so drop the row"
             );
             assert_eq!(serving(&rig, "mine"), None);
+        }
+
+        /// A `taji` range this kernel is outside, as a later API leaves one stored under an earlier.
+        fn earlier(text: String) -> String {
+            text.replace(">=0.4, <0.5", ">=0.1, <0.2")
+        }
+
+        /// `mine` as a pane alone, `about` set to `one`.
+        fn pane() -> Vec<File> {
+            vec![
+                file(
+                    MANIFEST,
+                    "id = \"mine\"\nname = \"Mine\"\nversion = \"0.1.0\"\nabout = \"one\"\ntaji = \">=0.4, <0.5\"\n\n[ui]\n[[ui.panes]]\nkind = \"mine.board\"\nlabel = \"Board\"\n",
+                ),
+                file("ui/plugin.tsx", ""),
+            ]
         }
 
         /// `mine`'s held refusal at boot, which must be [`Held::Refused`]:
@@ -4437,7 +4676,7 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             let one = fork(&rig, "ours", "mine", ours()).unwrap();
             assert_eq!(
                 answered(one),
-                json!({ "name": "ours@1", "version": 1, "seated": 1, "hosts": [], "added": [] })
+                json!({ "name": "ours@1", "version": 1, "seated": 1, "hosts": [], "added": [], "expected_changed": [] })
             );
             let read = crate::wire::to_wire(rig.installed.files("ours", 1).unwrap());
             assert_eq!(read["files"], json!(sent("ours", "one")));
@@ -4466,7 +4705,7 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
             );
             assert_eq!(
                 answered(one),
-                json!({ "name": "mine@1", "version": 1, "seated": 1, "hosts": [], "added": [] })
+                json!({ "name": "mine@1", "version": 1, "seated": 1, "hosts": [], "added": [], "expected_changed": [] })
             );
             let chain = builtin::builtin("chain").unwrap();
             let now = format!("chain@{}", builtin::version(chain));
@@ -4529,6 +4768,107 @@ columns = [{{ name = "ts_utc", type = "int" }}, {{ name = "level", type = "float
                 (none.status, none.reason()),
                 (404, "none is not a written plugin".into())
             );
+        }
+
+        #[test]
+        fn versions_tell_which_changed_an_expected_answer() {
+            let rig = Rig::new();
+            let with_expected = |about: &str, expected: Option<(i64, &str)>| {
+                let mut files = described(about);
+                if let Some((val, body)) = expected {
+                    files.push(file(
+                        "expected/two-prints/answer.json",
+                        &json!({
+                            "product": "levels",
+                            "symbol": "equity:TOY",
+                            "words": {},
+                            "from": 1_768_435_200,
+                            "to": 1_769_904_000,
+                            "by": "trader",
+                            "said": "1,500 short on 30 January",
+                            "rows": [{"ts_utc": 1_769_731_200, "short_interest": val}]
+                        })
+                        .to_string(),
+                    ));
+                    files.push(file("expected/two-prints/bodies/short_interest.csv", body));
+                }
+                files
+            };
+            let v1 = with_expected(
+                "v1",
+                Some((1500, "settlement_date,short_interest\n2026-01-30,1500\n")),
+            );
+            let v2 = with_expected(
+                "v2",
+                Some((1500, "settlement_date,short_interest\n2026-01-30,1500\n")),
+            );
+            let v3 = with_expected(
+                "v3",
+                Some((3000, "settlement_date,short_interest\n2026-01-30,3000\n")),
+            );
+            let mut v4 = with_expected("v4", None);
+            v4[0] = file("main.ts", "throw new Error(\"no start\");\n");
+
+            stored(&rig, "mine", v1);
+            stored(&rig, "mine", v2);
+            stored(&rig, "mine", v3.clone());
+
+            // Identical files on head store nothing and answer empty expected_changed on PluginWritten.
+            let again = write(&rig, "mine", Some(3), v3).unwrap();
+            assert_eq!(again["expected_changed"], json!([]));
+
+            let dropped = "two-prints (the trader said so): case was dropped".to_owned();
+            assert_eq!(kept(&rig, "mine", v4.clone()), 4);
+            let m = Files::parse(v4).unwrap();
+            let m = Manifest::try_parse(m.manifest()).unwrap();
+            for changed in [vec![dropped.clone()], vec![]] {
+                let seat = (rig.installed).followed("mine", 4, m.clone(), &changed);
+                let (status, error, body) =
+                    refused(rig.rt.block_on(seat).map(crate::wire::to_wire));
+                assert_eq!((status, error.as_str()), (502, "start"));
+                assert_eq!(
+                    body.get("expected_changed"),
+                    (!changed.is_empty()).then_some(&json!(changed)),
+                    "a seat refused after the store tells what the version changed"
+                );
+            }
+
+            let read = versions(&rig, "mine");
+            let list = read["versions"].as_array().unwrap();
+            assert_eq!(list.len(), 4);
+            assert_eq!(list[0]["expected_changed"], json!([]));
+            assert_eq!(list[1]["expected_changed"], json!([]));
+            assert_eq!(
+                list[2]["expected_changed"],
+                json!([
+                    "two-prints (the trader said so): `short_interest` at 2026-01-30 was 1500, now 3000; inputs changed"
+                ])
+            );
+            assert_eq!(list[3]["expected_changed"], json!([dropped]));
+
+            // A head whose answers do not load refuses a write, naming them; an `expected/` of none is no answer.
+            let mut later = with_expected("later", Some((3000, "a\n")));
+            for f in &mut later {
+                if f.path.ends_with("answer.json") {
+                    f.text = f.text.replacen('{', "{\"since\": 1, ", 1);
+                }
+            }
+            assert_eq!(kept(&rig, "mine", later), 5);
+            let (status, error, body) = refused(write(&rig, "mine", Some(5), described("v6")));
+            assert_eq!((status, error.as_str()), (500, "io"), "{body}");
+            let why = body["reason"].as_str().unwrap();
+            for said in ["/mine/5: two-prints: answer.json: ", "`since`"] {
+                assert!(why.contains(said), "{why}");
+            }
+            assert_eq!(rig.installed.answers("mine", 3).unwrap().len(), 1);
+            let mut notes = described("notes");
+            notes.push(file("expected/notes.txt", "none kept"));
+            let n = kept(&rig, "mine", notes);
+            assert_eq!(rig.installed.answers("mine", n).unwrap(), []);
+
+            // plugins.json must gain no member on Version so older kernels can still read it.
+            let record_json = std::fs::read_to_string(rig.state().join("plugins.json")).unwrap();
+            assert!(!record_json.contains("expected_changed"), "{record_json}");
         }
     }
 

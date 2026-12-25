@@ -780,11 +780,12 @@ fn taken_source(m: &Manifest) -> Result<(), String> {
 }
 
 /// Each `[grants] reads` word a data product: a core product's
-/// ([`DataProduct::ALL`]) or a plugin's `<id>.<name>`, so no grant reaches an
-/// account read such as `positions`.
+/// ([`DataProduct::ALL`]), `calc`, which reads nothing itself, or a plugin's
+/// `<id>.<name>`, so no grant reaches an account read such as `positions`.
 pub(crate) fn granted(m: &Manifest) -> Result<(), String> {
     let product = |read: &str| {
-        DataProduct::ALL.iter().any(|p| p.wire() == read)
+        read == crate::wire::sums::CALC
+            || DataProduct::ALL.iter().any(|p| p.wire() == read)
             || read
                 .split_once('.')
                 .is_some_and(|(id, name)| !id.is_empty() && !name.is_empty() && !name.contains('.'))
@@ -840,12 +841,11 @@ fn needed(m: &Manifest) -> Result<(), String> {
     }
 }
 
-/// What a process plugin's manifest must hold beyond a compiled-in one's.
+/// What a process plugin's manifest must hold beyond a compiled-in one's and its `taji` range.
 pub(crate) fn process_admits(m: &Manifest) -> Result<(), String> {
     taken_source(m)?;
     granted(m)?;
     needed(m)?;
-    m.runs_on(taji_plugin::API)?;
     if first_party(&m.id) {
         return Err("its id is a first-party record's name".into());
     }
@@ -1163,7 +1163,6 @@ fn framed(m: &Manifest, code: Option<&Path>) -> Result<Option<PluginUi>, String>
             false => Err("a compiled-in plugin's [ui] holds pane kinds alone, `kind` and `label`: the rest is compiled into the window".into()),
         };
     };
-    m.runs_on(taji_plugin::API)?;
     layers(m, ui, code)?;
     if ui.panes.is_empty() && ui.items.is_empty() {
         return Ok(None);
@@ -1273,6 +1272,11 @@ fn register(
     code: Option<&Path>,
     entry: Entry<'_>,
 ) -> Result<Option<taji_host::Process>, String> {
+    let ranged = manifest.process.is_some() || (manifest.ui.is_some() && code.is_some());
+    // A written plugin's write asked: no later API stops a version it stored.
+    if ranged && row.source != PluginSource::Written {
+        manifest.runs_on(taji_plugin::API)?;
+    }
     let ui = framed(&manifest, code)?;
     let package = code;
     let code = (manifest.ui.is_some() || manifest.details.is_some())
@@ -1799,8 +1803,8 @@ impl Registry {
     }
 
     /// Every check [`Self::seat`] makes of `m` before its `build`, against
-    /// the registry without the plugin `seat` put under `m.id`: a process
-    /// plugin's own rules, its `taji` range among them, core overlap, claims,
+    /// the registry without the plugin `seat` put under `m.id`, its `taji`
+    /// range aside: a process plugin's own rules, core overlap, claims,
     /// forms, an id `add`, `admit` or `host` holds.
     ///
     /// # Errors
@@ -2182,7 +2186,7 @@ impl Registry {
                 self.switchable.insert(m.id.clone(), Some(code.clone()));
                 if self.off.contains(&m.id) {
                     let mark = taji_host::mark(code, &m).map(|bytes| bytes.map(Cow::Owned));
-                    let ui = framed(&m, Some(code));
+                    let ui = (m.runs_on(taji_plugin::API)).and_then(|()| framed(&m, Some(code)));
                     let (mark, ui) = match (mark, ui) {
                         (Ok(mark), Ok(ui)) => (mark, ui),
                         // Its switch turned on reads the package again and refuses it there.
@@ -2983,6 +2987,15 @@ impl Registry {
         ))
     }
 
+    /// What the panes of the seated plugin `id` were granted to read
+    /// ([`Manifest::ui_reads`]); none for one not seated or with no `[ui]`.
+    #[must_use]
+    pub fn pane_reads(&self, id: &str) -> Option<Vec<String>> {
+        let t = read(&self.tables);
+        let (_, p) = t.added().find(|(_, p)| p.manifest.id == id)?;
+        p.manifest.ui.is_some().then(|| p.manifest.ui_reads())
+    }
+
     /// Every plugin's `(id, about)` where its manifest declares one, in slot order.
     #[must_use]
     pub fn abouts(&self) -> Vec<(String, String)> {
@@ -3035,6 +3048,15 @@ impl Registry {
         };
         self.enabled(&*plugin, &manifest).ok()?;
         Some((code, manifest))
+    }
+
+    /// The package directory of the draft seated under `id`: a written plugin
+    /// with no version stored (`written::provisional`).
+    pub(crate) fn draft(&self, id: &str) -> Option<PathBuf> {
+        let t = read(&self.tables);
+        let (_, p) = t.added().find(|(_, p)| p.manifest.id == id)?;
+        let unstored = p.row.written.as_ref()?.head.is_none();
+        unstored.then(|| p.code.clone())?
     }
 
     /// `id`'s declared mark: its file's bytes, and the decl. Any seated
@@ -4867,6 +4889,12 @@ hosts = ["127.0.0.1:9"]
                 Ok(()),
             ),
             (
+                "a sum's read",
+                "\"calc\"",
+                String::new(),
+                Ok(()),
+            ),
+            (
                 "an account's read",
                 "\"positions\"",
                 String::new(),
@@ -6367,7 +6395,7 @@ done
         );
         for (version, owner) in host.scripts().iter() {
             let plugin = &owner.plugin;
-            let answer = crate::wire::to_wire(crate::customs::check(&version.source));
+            let answer = crate::wire::to_wire(crate::customs::check(&version.source, &[]));
             let what = format!("{plugin} {}: {answer}", version.name);
             assert_eq!(answer["errors"], json!([]), "{what}");
             let report = &answer["report"];
@@ -7162,7 +7190,7 @@ style = [{ name = "opacity", type = "float", default = 0.8, min = 0, max = 1 }]
     /// carries its kind's props schema, null for a kind that holds none.
     #[test]
     fn the_stock_kinds_are_the_kernel_plugins_and_list_their_props() {
-        use crate::stock_panes::{CARD, LEVELS, PROFILE, TABLE, schema};
+        use crate::stock_panes::{CARD, LEVELS, PROFILE, TABLE, VIEW, schema};
         use schemars::Schema;
         let (wake, _) = crate::data::wake_lanes();
         let mut registry = Registry::new(&wake, None);
@@ -7179,6 +7207,7 @@ style = [{ name = "opacity", type = "float", default = 0.8, min = 0, max = 1 }]
                 {"kind": CARD, "label": "Card", "props": schema(CARD).map(Schema::to_value)},
                 {"kind": PROFILE, "label": "Profile", "props": schema(PROFILE).map(Schema::to_value)},
                 {"kind": LEVELS, "label": "Levels", "props": schema(LEVELS).map(Schema::to_value)},
+                {"kind": VIEW, "label": "View", "props": schema(VIEW).map(Schema::to_value)},
             ])
         );
 
@@ -7370,6 +7399,7 @@ style = [{ name = "opacity", type = "float", default = 0.8, min = 0, max = 1 }]
             let p = taji_brokerage::ProviderId::from_wire(self.0.id).expect("a registered id");
             let tick = taji_brokerage::QuoteTick {
                 volume: None,
+                day: None,
                 symbol: item.key().to_string(),
                 class: taji_brokerage::InstrumentClass::Equity,
                 provider: p,

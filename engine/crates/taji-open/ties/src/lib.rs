@@ -14,6 +14,7 @@ pub static BUILD: Ties = Ties {
     seat: &[
         "massive",
         "unusual-whales",
+        "fmp",
         "ibkr",
         "alpaca",
         "fred",
@@ -40,6 +41,7 @@ pub static BUILD: Ties = Ties {
         "databento",
         "massive",
         "unusual-whales",
+        "fmp",
         "fred",
         "edgar",
         "cboe-daily",
@@ -59,6 +61,7 @@ pub static BUILD: Ties = Ties {
         "databento",
         "massive",
         "unusual-whales",
+        "fmp",
         "edgar",
         "fred",
         "cboe-daily",
@@ -75,6 +78,7 @@ pub static BUILD: Ties = Ties {
         "robinhood-agentic",
         "massive",
         "unusual-whales",
+        "fmp",
         "ibkr",
         "schwab",
         "tradovate",
@@ -94,12 +98,13 @@ pub static BUILD: Ties = Ties {
         ("robinhood-agentic", 0),
         ("massive", 0),
         ("unusual-whales", 0),
+        ("fmp", 3),  // Few calls a day on its free plan: after every venue's own data.
         ("ibkr", 1), // A point waits up to 5 s on its snapshot.
         ("schwab", 0),
         ("tradovate", 0),
         ("edgar", 0),
         ("fred", 0),
-        ("yahoo", 3), // Unofficial: after every other.
+        ("yahoo", 4), // Unofficial: after every other.
         ("cboe-daily", 0),
         ("ssga", 0),
         ("coinbase", 0),
@@ -132,22 +137,37 @@ pub static BUILD: Ties = Ties {
         (
             DataProduct::News,
             None,
-            &["alpaca", "massive", "ibkr", "yahoo"],
+            &["alpaca", "massive", "ibkr", "fmp", "yahoo"],
         ),
         (
             DataProduct::CorporateActions,
             None,
-            &["massive", "alpaca", "databento", "ibkr", "yahoo"],
+            &["massive", "alpaca", "databento", "ibkr", "fmp", "yahoo"],
         ),
-        (DataProduct::Ipos, None, &["massive", "yahoo"]),
+        (DataProduct::Ipos, None, &["massive", "fmp", "yahoo"]),
         (
             DataProduct::OptionFlow,
             None,
             &["massive", "databento", "unusual-whales"],
         ),
         // Orders each `economic` role's holders (the calendar's, the values');
-        // a holder this row does not name comes after, by id.
-        (DataProduct::Economic, None, &["yahoo", "fred"]),
+        // a holder this row does not name comes after, by id. FMP's calendar
+        // states estimates, Yahoo's none.
+        (DataProduct::Economic, None, &["fmp", "yahoo", "fred"]),
+        // EDGAR's rows are the filing; FMP's a copy of it.
+        (DataProduct::InsiderTrades, None, &["edgar", "fmp"]),
+        (DataProduct::ExecutiveComp, None, &["edgar", "fmp"]),
+        (
+            DataProduct::PoliticalTrades,
+            None,
+            &["robinhood-agentic", "fmp"],
+        ),
+        // FMP states more periods and lines than Yahoo.
+        (DataProduct::Estimates, None, &["fmp", "yahoo"]),
+        (DataProduct::Ratings, None, &["fmp", "yahoo"]),
+        (DataProduct::Transcripts, None, &["fmp"]),
+        // SSGA files its own funds and dates them.
+        (DataProduct::Constituents, None, &["ssga", "fmp"]),
         (
             DataProduct::Statistics,
             None,
@@ -170,7 +190,7 @@ pub static BUILD: Ties = Ties {
         (
             DataProduct::Fundamentals,
             None,
-            &["edgar", "massive", "robinhood-agentic", "yahoo"],
+            &["edgar", "massive", "fmp", "robinhood-agentic", "yahoo"],
         ),
         // EDGAR states each filing's period, URL and items, which Robinhood's index lacks.
         (DataProduct::Filings, None, &["edgar", "robinhood-agentic"]),
@@ -216,6 +236,7 @@ pub static BUILD: Ties = Ties {
     ],
     // Yahoo is unofficial.
     last: &["yahoo"],
+    now_last: &["fmp"],
     // On a plan it opens first.
     live_first: &["databento"],
     // The ranking for symbol details: Yahoo last among vendors in every
@@ -233,13 +254,14 @@ pub static BUILD: Ties = Ties {
                     "ibkr",
                     "massive",
                     "robinhood-agentic",
+                    "fmp",
                     "yahoo",
                 ],
             ),
             (
                 Equity,
                 "profile",
-                &["robinhood-agentic", "massive", "ibkr", "yahoo"],
+                &["robinhood-agentic", "massive", "ibkr", "fmp", "yahoo"],
             ),
             (
                 Equity,
@@ -251,6 +273,7 @@ pub static BUILD: Ties = Ties {
                     "schwab",
                     "massive",
                     "robinhood-agentic",
+                    "fmp",
                     "yahoo",
                 ],
             ),
@@ -262,6 +285,7 @@ pub static BUILD: Ties = Ties {
                     "schwab",
                     "massive",
                     "tradestation",
+                    "fmp",
                     "yahoo",
                 ],
             ),
@@ -323,17 +347,17 @@ pub static BUILD: Ties = Ties {
         (
             DataProduct::Earnings,
             "revenue_estimate",
-            &["massive", "yahoo"],
+            &["massive", "fmp", "yahoo"],
         ),
         (
             DataProduct::Earnings,
             "revenue_actual",
-            &["massive", "edgar", "yahoo"],
+            &["massive", "edgar", "fmp", "yahoo"],
         ),
         (
             DataProduct::Fundamentals,
             "lines",
-            &["edgar", "massive", "yahoo", "robinhood-agentic"],
+            &["edgar", "massive", "fmp", "yahoo", "robinhood-agentic"],
         ),
     ],
     chains: &[

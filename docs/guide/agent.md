@@ -1,6 +1,6 @@
 # Connect your agent
 
-Your AI app reads Taji's charts and data, and stages orders that wait for your approval. You need Taji [installed](app.md) and Claude Code signed in; [Other setups](#other-setups) covers other apps and a source checkout.
+Your AI app reads Taji's charts and data, and places orders, which on a live account wait for your approval. You need Taji [installed](app.md) and Claude Code signed in; [Other setups](#other-setups) covers other apps and a source checkout.
 
 ## 1. Add Taji to Claude Code
 
@@ -47,7 +47,13 @@ You can also talk to your agent inside Taji's window.
 3. Type `/` for commands such as `/open`, `/split`, `/layout`, `/symbol` and `/alert`, which need no agent. A pane's **Ask** orb, or `⌘⇧K`, puts that pane in your draft.
 4. Or [talk](#talk-to-it): press Voice or `⌘⇧V` and speak.
 
-The conversation floats: **Place as pane** puts it in the canvas, **Pop out** in a window, and `✕` hides it while its turn runs on.
+The conversation floats: **Place as pane** puts it in the canvas, **Pop out** in a window, and `✕` hides it while its turn runs on, as it does when you close Taji's window.
+
+An answer that is clearer drawn than written comes as a view: figures, tables, sliders and charts floating over the canvas. Claude's views draw while it writes them, part by part, each figure reading its data as it lands, and a slider you move meanwhile stays where you put it, unless the finished view does not take that value, which a note says; another agent's appear once written. **Keep** puts a view on the desk, **Eject to TSX** opens it as a pane whose code is yours to change, and `✕` lets it go.
+
+Ask for a change to a view ("start the slider at 10%", "add a column for volume") and your agent changes that part alone; what you moved stays where you put it.
+
+Under an answer that changed your desks is a line, `Changed 5 things`. Click it to see each one. **Undo 3** takes back the three nothing has touched since, and **Redo** puts them back, a pane once you show the layout it was in. A drawing your agent deleted comes back with its alert. In a view Undo takes back the parts your agent changed, and a slider you moved stays where you put it. The rest is listed under **Stays**: what you changed after your agent did, with what it is now, and what Undo never takes back, such as an alert, a watchlist row, a layout move, a closed pane or a setting. Orders are never undone here: cancel them in [Trade](trading.md). Taji keeps the last 20 requests, until it restarts.
 
 A chat opens in Auto: the client asks nothing, and only Taji's own holds apply ([below](#bound-your-agent)). In a mode that asks, such as Claude Code's Manual, you allow each call. An order asks once, in Taji's approval card.
 
@@ -55,14 +61,14 @@ Each chat starts in an empty directory, without your settings, MCP servers or pl
 
 ## Bound your agent
 
-- **It can** read data and the desk, drive the window (desks, layouts, panes, charts, indicators, alerts, watchlists, notes and most settings), and stage, place and cancel orders. Removing a drawing an alert rides disarms that alert.
+- **It can** read data and the desk, drive the window (desks, layouts, panes, charts, indicators, alerts, watchlists, notes and most settings), place and cancel orders, and stage one in your ticket when you ask. Removing a drawing an alert rides disarms that alert until Undo brings the drawing back.
 - **It waits for you** to approve an order while its account's Agent approvals is on, as a live account's is until you turn it off ([Trade](trading.md)). A cancel or disarm that strips an exit over held shares waits too.
 - **These always wait**, whatever the account:
   - linking, unlinking, renaming or preferring an account or provider, and the vault's timer and lock (`link/…`);
   - connecting or disconnecting an agent app (`agent/{detect,connect,disconnect}`) and an account's `approve`;
   - a `ui/settings/set` of `taji.trading`, `taji.plugins.registry`, `taji.keys`, `taji.open_at_login`, `taji.agent.wakes`, `update_url` or `report_url`;
   - an alert that starts your agent.
-- **It cannot** seal, unlock or erase the vault, start a conversation, search your chats, set the data budget, install or remove a plugin, or switch an account's approvals.
+- **It cannot** seal, unlock or erase the vault, start a conversation, search your chats, set the data budget, install or remove a plugin, switch an account's approvals, or replace, clear or send an order you staged in your ticket.
 - **It never sees a key you hold.** You type keys into the link sheet, and no read returns one ([0005](../decisions/0005-no-key-reaches-a-client.md)).
 
 Given a shell, your agent runs as you and can read `wire-token`, which reaches the vault and plugin installs ([Security](../architecture/security.md)). Only your hand in Taji's window approves its acts or turns approvals off.
@@ -74,7 +80,7 @@ Your agent can start on its own when something happens that you asked it to hand
 | Event | Turn it on |
 |---|---|
 | An alert fires | **Start my agent** in the alert's **Notifications**. The alert's message is the task: "check if NVDA still ranks top five". |
-| A time comes | The same switch on an alert set to fire at a time ("15:45 ET every session"). |
+| A time comes | The same switch on an alert set to fire at a time ("today at 15:45 ET"). It fires once. |
 | A tool your agent wrote faults | **Let my agent fix this unprompted** on the tool's pane, under Fix. |
 | Taji holds a strategy | **Start my agent when Taji holds it** on the strategy's row in **Connections**. |
 
@@ -90,7 +96,7 @@ The agent chip counts the turns you have not opened; its menu lists them under *
 | Six turns an hour in all | Not started: "6 turns started in the last hour" |
 | A fault waits 60 s, and longer while you are working with your agent | Nothing starts if a fixed version is seated meanwhile |
 
-With the window closed, Taji in the tray still starts the turn; an approval waits until you open the window. While Taji is quit, nothing fires.
+With the window closed, Taji in the tray still starts the turn; an approval waits until you open the window, and a notification says what waits. While Taji is quit, nothing fires.
 
 ## Talk to it
 
@@ -231,7 +237,7 @@ Message the agent from a chat app, or open the whole window on your phone: [Reac
 
 ## Watch a session reach the wire
 
-Each tool call is one request to Taji's local API, the wire, so anything your agent does you can send yourself. This session reads a chart, adds an RSI, stages a `taji_sim` order and reads the voice providers. `{desk}` stands for the desk's id.
+Each tool call is one request to Taji's local API, the wire, so anything your agent does you can send yourself. This session reads a chart, adds an RSI, puts a `taji_sim` order in your ticket, as you asked, and reads the voice providers. `{desk}` stands for the desk's id.
 
 ```json file="examples/agent/calls.json" title="calls.json"
 [
@@ -248,8 +254,8 @@ Each tool call is one request to Taji's local API, the wire, so anything your ag
 1. **`read {route: "read/desk/<id>/chart/1/view"}`** is `GET /read/desk/{desk}/chart/1/view`: the chart's symbol, timeframe, style and settings.
 2. **`describe {route: "verb/desk/<id>/chart/add_indicator"}`** answers from the bridge's copy of `GET /read/routes`: the route's summary, scopes, body and refusals. `calls.json` does not make it.
 3. **`call {route: "verb/desk/<id>/chart/add_indicator", body: {pane_id: 1, definition: "rsi", params: {}}}`** adds the indicator with its defaults, the `RSI 14` in the picture.
-4. **`read {route: "get/quotes", query: {symbols: "equity:SPY"}}`** is the price the agent stages against.
-5. **`stage {route: "verb/trading/taji_sim/draft/stage", body: {…}}`** stages a draft no venue hears. Its `rev` is the version that placing it needs.
+4. **`read {route: "get/quotes", query: {symbols: "equity:SPY"}}`** is the last price, the order's `spot`.
+5. **`stage {route: "verb/trading/taji_sim/draft/stage", body: {…}}`** fills the ticket, which no venue hears: you change it and send it.
 
 <details>
 <summary>The kernel's answers</summary>
@@ -258,7 +264,7 @@ Each tool call is one request to Taji's local API, the wire, so anything your ag
 {
   "adjust_dividends": false,
   "axis": "right",
-  "bar_count": 2317,
+  "bar_count": 2319,
   "box": null,
   "box_method": null,
   "box_size": null,
@@ -421,7 +427,7 @@ Each tool call is one request to Taji's local API, the wire, so anything your ag
 ```json file="examples/agent/indicator.json"
 {
   "node": "desk/01a241ad-34c0-75ea-b767-427c00000002/chart/1/indicators/01a241ad-34c0-7dfe-af99-50df00000004",
-  "seq": 1796398200000024
+  "seq": 1796398200000032
 }
 ```
 
@@ -433,6 +439,7 @@ Each tool call is one request to Taji's local API, the wire, so anything your ag
     "ts_init": 1796398200000000000,
     "provider": "samplefeed",
     "delayed": false,
+    "delay_s": null,
     "halted": null,
     "session": null,
     "bid": 141.27,
@@ -444,6 +451,7 @@ Each tool call is one request to Taji's local API, the wire, so anything your ag
     "last_ts": null,
     "last_exchange": null,
     "last_conditions": [],
+    "volume": null,
     "prev_close": 142.62,
     "change": -1.34,
     "change_pct": -0.9396,
@@ -452,7 +460,12 @@ Each tool call is one request to Taji's local API, the wire, so anything your ag
     "session_change_pct": null,
     "market_session": "regular",
     "next_session": "post",
-    "next_at": "2026-12-04T21:00:00+00:00"
+    "next_at": "2026-12-04T21:00:00+00:00",
+    "computed": [
+      "prev_close",
+      "change",
+      "change_pct"
+    ]
   }
 ]
 ```
@@ -468,7 +481,7 @@ Each tool call is one request to Taji's local API, the wire, so anything your ag
 
 *Captured 2026-12-04 on a headless kernel reading a made-up daily series and quote for SPY.*
 
-To send the draft, the agent calls `order` with the stage's `rev`. While the account's Agent approvals is on, Taji parks it and waits for you in the window ([Bound your agent](#bound-your-agent)).
+Ask it to place an order instead, and it calls `order` with every term in the call, your ticket untouched: [Have your agent place a `taji_sim` order](../cookbook/agent-sim-order.md).
 
 ## Other setups
 

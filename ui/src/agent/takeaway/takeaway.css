@@ -8,7 +8,7 @@
 .ta[data-dock="center"]{left:anchor(center);translate:-50% 0}
 .ta[data-dock="left"]{left:calc(anchor(left) + 6px)}
 .ta[data-dock="right"]{right:calc(anchor(right) + 6px)}
-/* Folded (no dock clears the agent's proposal), or folded in place (none clears an anchor) where no folded dock clears: over the proposal, 8 px above it, its left edge; folded beside the agent's float, or in place where a folded dock clears, at its dock. */
+/* Folded (no dock clears the agent's proposal), or folded in place (none clears an anchor, or a pane it is about) where no folded dock clears: over the proposal, 8 px above it, its left edge; folded beside the agent's float, or in place where a folded dock clears, at its dock. */
 .ta-proposal{anchor-name:--ta-proposal}
 .ta[data-over="proposal"]{position-anchor:--ta-proposal;left:anchor(left);bottom:calc(anchor(top) + 8px)}
 .ta p{margin:0 0 var(--sp-8)}
@@ -16,6 +16,9 @@
 .ta strong{font-weight:600}
 .ta-head{display:flex;align-items:center;gap:var(--sp-8);margin-bottom:var(--sp-4);font-size:var(--fs-page-caption);font-weight:600}
 .ta-head>:first-child{flex:1}
+/* The agent's name, and the takeaway's own time beside it, under it where the head is narrow; over the button's stretch, so its tip shows and a press on it still opens. */
+.ta-who{display:flex;flex-wrap:wrap;column-gap:var(--sp-8);white-space:nowrap}
+.ta-when{position:relative;z-index:1;color:var(--ink-2);font-weight:400}
 /* Its head opens and folds a card folded in place; folded, the whole card is the target, Dismiss above it. */
 .ta-toggle{padding:0;border:0;background:none;color:inherit;font:inherit;text-align:start;cursor:pointer}
 .ta[data-folded] .ta-toggle::after{content:"";position:absolute;inset:0;border-radius:inherit}

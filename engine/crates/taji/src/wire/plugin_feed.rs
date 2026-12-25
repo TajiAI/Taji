@@ -77,6 +77,7 @@ use taji_brokerage::{
 use taji_host::{FED_DEPTH, Fed, RowKind};
 use taji_plugin::{Refusal, Scope};
 use taji_trading::depth::Slice;
+use taji_trading::hub::history::HistoryAsk;
 use taji_trading::hub::{Feed, HistoryPlane};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -183,6 +184,9 @@ pub(crate) fn refusal(product: &str, query: &str, every: Option<Duration>) -> Op
 /// ending before its `from`, where a walk back over fixtures ends, is judged as
 /// a second's.
 pub(crate) fn get_refusal(product: &str, query: &str, newest: i64) -> Option<Refusal> {
+    if let Err(refused) = taji_host::sums_nothing(product, query) {
+        return Some(refused);
+    }
     let asked = asked_product(product)?;
     let words = Words::new(query);
     let [from, to, at] = ["from", "to", "at"].map(|key| words.seconds(key).ok().flatten());
@@ -207,6 +211,16 @@ pub(crate) fn get_refusal(product: &str, query: &str, newest: i64) -> Option<Ref
         judged.push("store_only=1");
     }
     super::data::refusal(asked, &judged.join("&"), now).map(|reply| refused(&reply))
+}
+
+/// A plugin's `scan` as the hub reads it, or its refusal before any read:
+/// `taji plugin check` answers each through it.
+pub(crate) fn scan_ask(body: &Value) -> Result<HistoryAsk, Refusal> {
+    let ask = super::ws::history_ask(body)?;
+    match ask.refusal() {
+        Some(why) => Err(refused(&super::data::read_refusal(why))),
+        None => Ok(ask),
+    }
 }
 
 /// A plugin's input ask read as the kernel reads it before any hub: its kind,
@@ -1348,6 +1362,7 @@ mod tests {
     fn quote_tick(bid: i64, ask: i64) -> taji_brokerage::QuoteTick {
         taji_brokerage::QuoteTick {
             volume: None,
+            day: None,
             symbol: "$SPX".into(),
             class: taji_brokerage::InstrumentClass::Index,
             provider: taji_alpaca::provider(),

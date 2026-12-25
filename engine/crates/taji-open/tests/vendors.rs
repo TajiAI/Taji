@@ -18,13 +18,14 @@ use taji_trading::hub::{Hub, capped, fake};
 
 /// Every provider with a bars row once the kernel is composed, in
 /// `capped`'s order.
-const CAPPED: [&str; 17] = [
+const CAPPED: [&str; 18] = [
     "alpaca",
     "tradestation",
     "databento",
     "robinhood-agentic",
     "massive",
     "unusual-whales",
+    "fmp",
     "ibkr",
     "schwab",
     "tradovate",

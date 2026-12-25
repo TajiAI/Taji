@@ -11,8 +11,8 @@ import { sortLine } from "../ui/sortLine";
 import "./table.css";
 
 /** `n` right-aligns the column; `lead` comes before the head's words and `aside` after them, outside its sort button: a
- *  menu, a caption. */
-export type Meta = { width?: string; td?: string; n?: boolean; lead?: ReactNode; aside?: ReactNode };
+ *  menu, a caption; `tip` is what more a sorting head says of itself, a sum's formula. */
+export type Meta = { width?: string; td?: string; n?: boolean; lead?: ReactNode; aside?: ReactNode; tip?: string };
 export const features = tableFeatures({ columnMeta: {} as Meta });
 export type Columns<T extends RowData> = TableOptions<typeof features, T>["columns"];
 type RowProps = HTMLAttributes<HTMLTableRowElement> & Record<`data-${string}`, string>;
@@ -119,7 +119,7 @@ export default function Table<Row extends RowData>({
                   >
                     {head && header.column.columnDef.meta?.lead}
                     {head && rawOf<Row>(header.column.columnDef) ? (
-                      <button type="button" className="th-sort" onClick={() => sortBy(id, typeof header.column.columnDef.header === "string" ? header.column.columnDef.header : id)}>
+                      <button type="button" className="th-sort" data-tip={header.column.columnDef.meta?.tip} aria-description={header.column.columnDef.meta?.tip} onClick={() => sortBy(id, typeof header.column.columnDef.header === "string" ? header.column.columnDef.header : id)}>
                         <span>{head}</span>
                         {dir !== null && (dir === 1 ? <ArrowUp size={14} strokeWidth={1.75} aria-hidden /> : <ArrowDown size={14} strokeWidth={1.75} aria-hidden />)}
                       </button>

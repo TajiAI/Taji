@@ -74,7 +74,6 @@ function legend(
         segments={[]}
         gaps={[]}
         draws={[]}
-        providers={[]}
         pin={null}
         rows={[{ ...(o.bar ?? { t: TICK - 300 }), o: 254.1, h: 254.6, l: 253.9, c: 254.38, v: 1000 }]}
         ha={null}
@@ -235,7 +234,7 @@ test("pre-market's card says when the session opens fully", () => {
 test("a source with no rate limit still shows its chip, so a pinned chart can be unpinned", () => {
   const html = renderToStaticMarkup(
     <QueryClientProvider client={new QueryClient()}>
-      <Limits chart="desk/d/chart/1" source="yahoo" liveness="delayed" segments={[]} gaps={[]} draws={[]} providers={[{ provider: "yahoo", serves: true, tier: "delayed", basis: "split" }]} pin="yahoo" zone="America/New_York" />
+      <Limits chart="desk/d/chart/1" item="equity:AAPL" source="yahoo" liveness="delayed" segments={[]} gaps={[]} draws={[]} pin="yahoo" zone="America/New_York" />
     </QueryClientProvider>,
   );
   expect(html).toContain('data-eid="pane.legend.limits.chip"');
@@ -636,7 +635,7 @@ test("the title row's flag sets red on a listed symbol, clears a set one, and sa
     ["desk/d/watchlist/flag", { symbol: "equity:AAPL", flag: null }],
     ["desk/d/watchlist/flag", { symbol: "equity:AAPL", flag: "red" }],
   ]);
-  expect(await flagAct("d", "equity:AAPL", null, answer(409, { error: "not_listed", reason: "AAPL is not on the watchlist" }))).toBe("409 · not_listed: AAPL is not on the watchlist");
+  expect(await flagAct("d", "equity:AAPL", null, answer(409, { error: "not_listed", reason: "AAPL is not on the watchlist" }))).toBe("AAPL is not on the watchlist");
 });
 
 test("at rest a forward-shifted output reads its far right, past the last bar; hovered, or unshifted, the bar's own", () => {

@@ -1747,7 +1747,7 @@ mod tests {
         taji_host::register_products(&manifest).expect("registers");
         crate::plugin::set_product_words(&manifest.id, Some(&manifest));
         let script = std::fs::read_to_string(root.join("indicators/toy_one_ratio.rs")).unwrap();
-        let checked = crate::customs::check(&script);
+        let checked = crate::customs::check(&script, &[]);
         assert!(checked.errors.is_empty(), "{:?}", checked.errors);
         assert_eq!(
             checked.report.as_ref().and_then(crate::customs::failed),
@@ -1814,7 +1814,7 @@ mod tests {
         let dir = tmp.path().to_str().unwrap();
         plugin(&words(&["new", "toy-one", "--feature", "--dir", dir])).unwrap();
         let root = tmp.path().join("toy-one");
-        let manifest = crate::plugin_check::manifest(&root).unwrap();
+        let manifest = crate::plugin_check::manifest(&root, taji_host::Kind::Dev).unwrap();
         let fixtures = crate::plugin_check::fixtures(&root, &manifest).unwrap();
         let batches = &fixtures.0["chains"].batches;
         assert!(!batches.is_empty());

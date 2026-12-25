@@ -155,7 +155,7 @@ test("on the phone the position's bar drags out a stop: the ghost clamped as cla
 });
 
 /** A chart's working stop `row`, its `last`, instrument, digits and scale. */
-type On = { row: typeof STOP; last: () => number; spec: typeof EQUITY; digits: number; y: typeof y };
+type On = { row: typeof STOP; last: () => number; kept?: boolean; spec: typeof EQUITY; digits: number; y: typeof y };
 const AAPL: On = { row: STOP, last: () => 185.22, spec: EQUITY, digits: 2, y };
 
 /** The working stop drawn under `link`, on the phone unless `touch` is false. */
@@ -177,7 +177,7 @@ async function stopLine(link: { state: "on" | "off" | "nonet"; heard: string | n
         h(
           QueryClientProvider,
           { client },
-          h(Orders, { account: ACCOUNT, item: "equity:AAPL", last: on.last, y: on.y, below: 0, digits: on.digits, spec: on.spec, camera: signal(), onGesture: (active: boolean) => void gestures.push(active), buttonsTop: null, onButtons: () => {}, touch }),
+          h(Orders, { account: ACCOUNT, item: "equity:AAPL", last: on.last, kept: on.kept, y: on.y, below: 0, digits: on.digits, spec: on.spec, camera: signal(), onGesture: (active: boolean) => void gestures.push(active), buttonsTop: null, onButtons: () => {}, touch }),
         ),
       ),
     ),
@@ -191,12 +191,13 @@ async function stopLine(link: { state: "on" | "off" | "nonet"; heard: string | n
     await act(() => new Promise((done) => requestAnimationFrame(() => done(undefined))));
     await act(async () => press(pill, "pointerup", to));
   };
-  /** The tapped line's bar's Cancel pressed. */
-  const cancel = async () => {
+  /** The tapped line's bar's `act` pressed. */
+  const tapped = async (act_: "modify" | "cancel") => {
     await act(async () => press(pill, "pointerdown"));
     await act(async () => press(pill, "pointerup"));
-    await act(async () => at(`ch.acts.${line}.cancel`)!.click());
+    await act(async () => at(`ch.acts.${line}.${act_}`)!.click());
   };
+  const cancel = () => tapped("cancel");
   /** A drag the browser took over: the pointer lost, no release. */
   const lose = async (to: number) => {
     await act(async () => press(pill, "pointerdown", 220));
@@ -206,7 +207,7 @@ async function stopLine(link: { state: "on" | "off" | "nonet"; heard: string | n
   };
   /** A release with no press before it, as a stale gesture would take. */
   const stray = (to: number) => act(async () => press(pill, "pointerup", to));
-  return { line, drag, lose, stray, cancel, unmount: () => act(async () => root.unmount()) };
+  return { line, drag, lose, stray, tapped, cancel, unmount: () => act(async () => root.unmount()) };
 }
 
 const ON = { state: "on", heard: null, stale: false } as const;
@@ -373,4 +374,14 @@ test("on the phone with One-click trading on, the staged line's Buy places nothi
   expect(verbs.filter((one) => one.path.endsWith("/draft/place"))).toEqual([]);
   await act(async () => root.unmount());
   previewTrading(null);
+});
+
+test("while the bars drawn are a left series', Modify stages its draft at the order's own price, never the old close", async () => {
+  for (const [kept, spot] of [[true, "180.50"], [false, "185.22"]] as const) {
+    verbs.length = 0;
+    const { tapped, unmount } = await stopLine(ON, { ...AAPL, kept });
+    await tapped("modify");
+    expect(verbs.map(({ body }) => (body as { spot: string }).spot)).toEqual([spot]);
+    await unmount();
+  }
 });

@@ -188,7 +188,7 @@ export function Stats({ item, fmt, mark, option, summary, eid, leg = false }: { 
   const px = (text: string | null | undefined) => (decimalNumber(text) === null ? DASH : fmt(Number(text)));
   const sided = (price: number | null, n: number | null) => (price === null ? DASH : n === null ? fmt(price) : `${fmt(price)} × ${size(n)}`);
   const [last, volume]: [string, string][] = [
-    ["Last trade", px(option?.last ?? day?.last)],
+    ["Last trade", px(option?.last ?? (day?.lapsed === undefined ? day?.last : null))],
     ["Volume", grouped(bar?.v)],
   ];
   const cells: [string, string][][] = [

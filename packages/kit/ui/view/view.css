@@ -1,0 +1,109 @@
+/* The view parts (index.ts): layout, figures and controls on tokens.css alone. `vw` names the container a part sizes to. */
+:is(.vw-stack,.vw-grid){--vw-gap:var(--sp-12);gap:var(--vw-gap);min-width:0}
+:is(.vw-stack,.vw-grid)[data-gap="s"]{--vw-gap:var(--sp-8)}
+:is(.vw-stack,.vw-grid)[data-gap="l"]{--vw-gap:var(--sp-24)}
+.vw-stack{display:flex;flex-direction:column}
+.vw-stack[data-row-wise]{flex-flow:row wrap;align-items:flex-start}
+/* a container's width is not its contents': each takes the line, and in a row shares it */
+:is(.vw-card,.vw-grid){container:vw / inline-size;width:100%}
+.vw-stack[data-row-wise]>:is(.vw-card,.vw-grid,.vw-section,.vw-stack,.vw-field){flex:1 1 200px;width:auto}
+/* as many equal columns as fit at --vw-min; capped, a column is never narrower than its share of --vw-cols */
+.vw-grid{--vw-col:var(--vw-min);--vw-fit:auto-fit;display:grid;grid-template-columns:repeat(var(--vw-fit),minmax(min(100%,var(--vw-col)),1fr))}
+.vw-grid[data-capped]{--vw-col:max(var(--vw-min),(100% - (var(--vw-cols) - 1)*var(--vw-gap))/var(--vw-cols))}
+/* a view still being written holds the columns its next parts take, so no part drawn is resized by the one after it */
+[data-writing] .vw-grid{--vw-fit:auto-fill}
+
+.vw-card-in{display:flex;flex-direction:column;gap:var(--sp-12);padding:var(--sp-16)}
+.vw-section{display:flex;flex-direction:column;gap:var(--sp-12);min-width:0}
+.vw-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--sp-4) var(--sp-12)}
+.vw-head h3{min-width:0;font-size:var(--fs-title);font-weight:600;line-height:1.3;color:var(--ink);overflow-wrap:anywhere}
+.vw-card .vw-head h3{font-size:var(--fs-ui)}
+.vw-aside{margin-left:auto;font-size:var(--fs-dense);color:var(--ink-2)}
+
+.vw-stat{display:flex;flex-direction:column;gap:var(--sp-2);min-width:0}
+.vw-stat dt{font-size:var(--fs-dense);line-height:var(--lh-dense);color:var(--ink-2)}
+.vw-stat .vw-stat-v{font-size:var(--fs-figure);font-weight:600;line-height:1.2;font-variant-numeric:tabular-nums;color:var(--ink);overflow-wrap:anywhere}
+.vw-stat .vw-stat-d{font-size:var(--fs-body);font-weight:500;font-variant-numeric:tabular-nums;color:var(--ink-2)}
+.vw-stat .vw-stat-x{font-size:var(--fs-dense);line-height:var(--lh-dense);font-variant-numeric:tabular-nums;color:var(--ink-2)}
+.vw-stat dd[data-direction="up"],.vw-stat dd [data-direction="up"]{color:var(--up-list)}
+.vw-stat dd[data-direction="down"],.vw-stat dd [data-direction="down"]{color:var(--down)}
+.vw-stat .vw-stat-by{font-size:var(--fs-micro);line-height:var(--lh-dense);color:var(--ink-2)}
+/* in a card the figure is the answer, large; those a grid sets side by side in it are its small tiles, two or three across */
+.vw-card .vw-stat-v{font-size:var(--fs-quote)}
+.vw-card .vw-grid>.vw-stat,.vw-card .vw-grid>.vw-stack>.vw-stat{gap:0;padding:var(--sp-6) var(--sp-8);border-radius:var(--r-well);background:var(--well);}
+.vw-card .vw-grid>.vw-stat dt,.vw-card .vw-grid>.vw-stack>.vw-stat dt{font-size:var(--fs-micro)}
+.vw-card .vw-grid>.vw-stat .vw-stat-v,.vw-card .vw-grid>.vw-stack>.vw-stat .vw-stat-v{font-size:var(--fs-body);line-height:var(--lh-body)}
+.vw-card .vw-grid>.vw-stat .vw-stat-d,.vw-card .vw-grid>.vw-stack>.vw-stat .vw-stat-d{font-size:var(--fs-dense)}
+.vw-card .vw-grid:has(>.vw-stat):not(:has(>:not(.vw-stat))){--vw-gap:var(--sp-8);--vw-col:max(80px,(100% - 2*var(--vw-gap))/3)}
+.vw-card .vw-grid[data-capped]:has(>.vw-stat):not(:has(>:not(.vw-stat))){--vw-col:max(80px,(100% - (var(--vw-cols) - 1)*var(--vw-gap))/var(--vw-cols))}
+.vw-unit{font-size:var(--fs-dense);font-weight:400;color:var(--ink-2)}
+.vw-stat-v .vw-unit{margin-left:var(--sp-4)}
+@container vw (width < 240px){
+  .vw-card-in{padding:var(--sp-12)}
+  .vw-stat .vw-stat-v{font-size:var(--fs-title)}
+  .vw-card .vw-stat-v{font-size:var(--fs-figure)}
+}
+/* two across, a last one alone takes the row, on one line */
+@container vw (width < 256px){
+  .vw-card .vw-grid>.vw-stat:last-child:nth-child(odd){grid-column:1/-1;flex-flow:row wrap;justify-content:space-between;align-items:baseline}
+}
+
+/* a drawing kept while its new words are read, dimmed as a search's stale rows are */
+.vw-held{opacity:.5}
+/* the line under a part: whose it is, from when, how late */
+.vw-by{margin:0;min-height:var(--lh-dense);font-size:var(--fs-micro);line-height:var(--lh-dense);color:var(--ink-2)}
+.vw-by-word{white-space:nowrap}
+.vw-late{color:var(--st-delay)}
+.vw-by-box{padding:var(--sp-4) var(--sp-8)}
+.vw-by-box:empty{display:none}
+.vw-stat-by .chip{font-size:inherit;line-height:inherit}
+
+/* a round value's line across a plot, behind what is drawn */
+.vw-rule{position:absolute;inset-inline:0;border-top:1px solid var(--hair-glass)}
+/* three dates meet under a plot this narrow: the two at its ends stay */
+.vw-across{container-type:inline-size}
+@container (width < 176px){.vw-across>span:nth-child(2):nth-last-child(2){display:none}}
+/* a table in a card stands on the card, not in a well of its own */
+.vw-card .tbl.dense{border-radius:0;background:none;box-shadow:none}
+.vw-card .tbl.dense :is(th,td):first-child{padding-left:0}
+.vw-card .tbl.dense :is(th,td):last-child{padding-right:0}
+.vw-card .tbl.dense td{color:var(--ink);font-weight:400}
+/* ten rows and their head stand whole in a listing's 320px */
+@media (pointer:fine){.vw-card .tbl.dense td{height:28px}}
+.vw-card .listing>.tbl th{background:var(--surface-card)}
+
+.vw-field{display:flex;flex-direction:column;gap:var(--sp-4);min-width:0}
+.vw-label{display:flex;align-items:baseline;justify-content:space-between;gap:var(--sp-12);font-size:var(--fs-dense);line-height:var(--lh-dense);color:var(--ink-2)}
+.vw-field .vw-said{flex:none;font-size:var(--fs-body);font-variant-numeric:tabular-nums;color:var(--ink)}
+
+/* the fill ends under the thumb's centre, whose travel is the track less one thumb; the unfilled track is 3:1 on every ground */
+.vw-range{--thumb:16px;--track:4px;--fill:var(--accent);--rest:var(--ink-hint);--knob:var(--ink-white);
+  --at:clamp(0,(var(--control-value) - var(--control-min))/(var(--control-max) - var(--control-min)),1);
+  --filled:calc(var(--at)*(100% - var(--thumb)) + var(--thumb)/2);
+  appearance:none;display:block;width:100%;height:28px;margin:0;padding:0;border:0;border-radius:var(--r-control);background:none;cursor:pointer}
+.vw-range::-webkit-slider-runnable-track{height:var(--track);border-radius:var(--r-pill);
+  background:linear-gradient(to right,var(--fill) var(--filled),var(--rest) var(--filled))}
+.vw-range::-webkit-slider-thumb{appearance:none;width:var(--thumb);height:var(--thumb);margin-top:calc((var(--track) - var(--thumb))/2);border:0;border-radius:50%;background:var(--knob)}
+.vw-range::-moz-range-track{height:var(--track);border-radius:var(--r-pill);background:var(--rest)}
+.vw-range::-moz-range-progress{height:var(--track);border-radius:var(--r-pill);background:var(--fill)}
+.vw-range::-moz-range-thumb{width:var(--thumb);height:var(--thumb);border:0;border-radius:50%;background:var(--knob)}
+.vw-range:focus-visible{outline:3px solid var(--focus-ring);outline-offset:1px}
+.vw-range:disabled{opacity:.4;cursor:default}
+
+.vw-number{display:flex;align-items:center;gap:var(--sp-8)}
+.vw-number :is(.num,.select){flex:1;min-width:0;width:100%;height:34px;padding:0 var(--sp-8);border:1px solid var(--line-control);border-radius:var(--r-field);
+  background:var(--well);color:var(--ink);font:inherit;font-size:var(--fs-ui);font-variant-numeric:tabular-nums}
+.vw-number :is(.num,.select):focus-visible{border-color:var(--ink-3)}
+.vw-number .num[aria-invalid="true"]{border-color:var(--down)}
+.vw-number .num:disabled{opacity:.4;cursor:default}
+.vw-why{font-size:var(--fs-dense);line-height:var(--lh-dense);color:var(--ink)}
+.vw-why:empty{display:none}
+
+@media (pointer:coarse){
+  .vw-range{height:44px;--thumb:24px}
+  .vw-number :is(.num,.select){height:44px;font-size:var(--fs-title)}
+}
+/* forced colours drop the thumb's fill and the track's inks */
+@media (forced-colors:active){
+  .vw-range{forced-color-adjust:none;--fill:Highlight;--rest:CanvasText;--knob:ButtonText}
+}

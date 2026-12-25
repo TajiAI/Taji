@@ -50,6 +50,21 @@ export function publishGates(next: HTMLElement | null) {
 }
 const gatesNow = () => gates;
 export const useGates = () => useSyncExternalStore(listen, gatesNow, gatesNow);
+let answerEdge: number | null = null;
+/** The left edge an open answer's frame opens at (`shell/Answers.tsx`), in viewport px; null while none is open. */
+export function publishAnswerEdge(next: number | null) {
+  if (answerEdge === next) return;
+  answerEdge = next;
+  for (const wake of heard) wake();
+}
+const edgeNow = () => answerEdge;
+export const useAnswerEdge = () => useSyncExternalStore(listen, edgeNow, edgeNow);
+/** Where a `w`-wide float with no kept place stands on the chart `card`: its centre, or where that would cover the answer
+ *  open from `edge`, the middle of what is left of it, never past the card's own left. */
+export function firstLeft(card: { left: number; centre: number; gap: number }, w: number, edge: number | null): number {
+  const x = card.centre - w / 2;
+  return edge === null || x + w + card.gap <= edge ? x : Math.max(card.left + card.gap, (card.left + edge - w) / 2);
+}
 const slotNow = () => slot;
 const paneNow = () => slot?.paneId ?? null;
 const shownNow = () => (slot?.shown ? slot.paneId : null);

@@ -29,6 +29,29 @@ const pinClock = async (clock: Clock, value: string) => {
   if (anchor === "" || Number.isNaN(Number(anchor))) throw new Error(`TAJI_CLOCK=${JSON.stringify(value)} is not <RFC 3339 instant>[@<unix seconds>]`);
   return clock.install({ time: new Date(Date.parse(instant!) + Date.now() - Number(anchor) * 1000) });
 };
+// Resolves once every `get` sent since on a socket the page opens (`packages/plugin/state/socket.ts`'s frames) has been
+// answered for 1.5 s: a layer reads a long span in pieces, newest first, each asked as the last one lands.
+const readsOf = (page: import("playwright-core").Page) => {
+  const out = new Map<string, string>();
+  let last = Date.now();
+  let sockets = 0;
+  page.on("websocket", (ws) => {
+    const at = `${++sockets}:`;
+    ws.on("framesent", ({ payload }) => {
+      const sent = typeof payload === "string" ? JSON.parse(payload) : {};
+      if (sent.type === "get") out.set(at + sent.id, `${sent.product} ${sent.query}`), (last = Date.now());
+    });
+    ws.on("framereceived", ({ payload }) => {
+      const { id, type } = JSON.parse(typeof payload === "string" ? payload : payload.subarray(4, 4 + payload.readUInt32LE(0)).toString());
+      if (["rows", "json", "error"].includes(type) && out.delete(at + id)) last = Date.now();
+    });
+    ws.on("close", () => out.forEach((_, id) => id.startsWith(at) && out.delete(id)));
+  });
+  return async () => {
+    for (const end = Date.now() + 90_000; out.size > 0 || Date.now() - last < 1500; await page.waitForTimeout(100))
+      if (Date.now() > end) throw new Error(`pane ${paneId} still reads after 90 s, unanswered: ${[...out.values()].join("; ") || "none"}; no picture taken`);
+  };
+};
 // A picture of a pane that says it is faulted or stale documents a failure: refuse it, naming each mark.
 const refuseMarks = async (pane: Locator) => {
   const marks = await pane.locator('.lg-fault, [data-eid="pane.legend.stale"]').evaluateAll((els) =>
@@ -97,6 +120,7 @@ if (kind === "chart") {
     const viewport = { width: 1440, height: 900 };
     const page = await browser.newPage({ viewport, deviceScaleFactor: 2, reducedMotion: "reduce" });
     page.on("pageerror", (e) => console.error("pageerror:", e.message));
+    let settled = readsOf(page);
     if (pin) await pinClock(page.clock, pin);
     await page.goto(`${url}&view=desk`, { waitUntil: "domcontentloaded" });
     const pane = page.locator(PANE);
@@ -104,7 +128,8 @@ if (kind === "chart") {
     if (clean) {
       await fit(pane, viewport, (width, height) => page.setViewportSize({ width, height }));
       // A chart keeps its bar spacing as it grows, so the visible range holds only at the size it opened at: open it again,
-      // on a fresh nonce, at this one.
+      // on a fresh nonce, at this one. The page left has reads out that no one answers now.
+      settled = readsOf(page);
       await page.goto(`${((await asked("POST", "/verb/ui/open")) as { url: string }).url}&view=desk`, { waitUntil: "domcontentloaded" });
       await pane.locator("canvas[data-bars]").first().waitFor({ timeout: 30_000 });
       await fit(pane, viewport, () => Promise.reject(new Error(`pane ${paneId} opened again at another size`)));
@@ -128,8 +153,7 @@ if (kind === "chart") {
     );
     // The page's CSP refuses an injected stylesheet; an element's own style is not one.
     await pane.locator('[data-eid="pane.legend.liveness"], [data-eid="bottom.zone"] .num').evaluateAll((els) => els.forEach((el) => ((el as HTMLElement).style.visibility = "hidden")));
-    // The last frame lands after the bars count: one more beat before the picture.
-    await page.waitForTimeout(1500);
+    await settled();
     await refuseMarks(pane);
     if (clean) {
       await hideChrome(pane);

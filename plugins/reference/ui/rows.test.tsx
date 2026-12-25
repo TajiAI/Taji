@@ -3,9 +3,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { compOf, dollars } from "./Executives";
-import { Body, FinTable, performance, type Answer, type Read } from "./Financials";
+import { Body, performance, type Answer, type Read } from "./Financials";
+import { FinTable } from "./parts";
 import { figure } from "@taji/kit/financials/Chart";
-import { financialsOf, statementOf, statisticsOf, targetOf, type StatementKind, TABS } from "@taji/kit/financials/rows";
+import { statementOf, statisticsOf, targetOf, type StatementKind, TABS } from "@taji/kit/financials/rows";
 import { SectionsOf } from "./Sections";
 import { tableFromIPC } from "apache-arrow";
 import { dataAnswer, fixture } from "@taji/plugin/test";
@@ -22,10 +23,10 @@ const fundamentals = fixture<Fixture & { rows: number }>("wire/data-fundamentals
 /** `page` over a kernel that names AAPL a stock; every other read pending. */
 const client = (page: ReactNode) => {
   const seeded = new QueryClient();
-  seeded.setQueryData(["read", `get/details?symbols=${encodeURIComponent("equity:AAPL")}`], { name: "Apple Inc.", kind: "stock" });
+  seeded.setQueryData(["read", `get/details?symbols=${encodeURIComponent("equity:AAPL")}`], { rows: [{ name: "Apple Inc.", kind: "stock" }] });
   return renderToStaticMarkup(<QueryClientProvider client={seeded}>{page}</QueryClientProvider>);
 };
-const read = (answer: unknown, error: Error | null = null): Read => ({ ...financialsOf(answer), pending: false, error });
+const read = (answer: unknown, error: Error | null = null): Read => ({ income: incomeOf(answer), pending: false, error });
 const answered = (data: unknown, error: Error | null = null, pending = false): Answer => ({ data, pending, error });
 const incomeOf = (answer: unknown) => statementOf(answer, "income");
 
@@ -90,7 +91,6 @@ test("the kernel's income lines lay out as annual and quarterly rows, TTM the la
   expect(income.annual.lines[1]!.values).toEqual([-228e9, -240e9, -246e9]);
   expect(income.annual.lines[1]!.growth).toBeUndefined();
   expect(income.quarterly.periods).toEqual(["Q3 '25"]);
-  expect(financialsOf(answer)).toEqual({ income, target: null });
 });
 
 test("a statement in its reporting currency names it in the header, its figures as any money", () => {
@@ -160,9 +160,8 @@ test("the kernel's own fundamentals fixture, through the window's Arrow decode, 
     ["Cost of goods sold", [-500000, -600000], undefined],
     ["Net income", [null, 250000], [null, null]],
   ]);
-  // No annual rows: Annual is empty, never the quarters; no analyst rows: no target.
+  // No annual rows: Annual is empty, never the quarters.
   expect(income.annual.periods).toEqual([]);
-  expect(financialsOf({ rows }).target).toBeNull();
 });
 
 test("a tax is as the kernel signs it: an expense negative, a benefit positive", () => {
@@ -180,7 +179,7 @@ test("the net margin is the kernel's net_margin line, else none: never computed 
   expect(performance(margined.annual).at(-1)).toMatchObject({ name: "Net margin %", values: [19.5] });
 });
 
-test("the price target is the kernel's target_price and target_upside together, else the section is the empty state", () => {
+test("the price target is the kernel's target_price and target_upside together", () => {
   const analyst = (line: string, value: number, knowable_utc: number) => ({ symbol: "AAPL", knowable_utc, kind: "analyst", period: "snapshot", line, value: String(value), unit: line === "target_price" ? "usd" : "percent" });
   expect(targetOf(null)).toBeNull();
   expect(targetOf({ rows: [analyst("target_upside", 4.5, 2)] })).toBeNull();
@@ -188,14 +187,8 @@ test("the price target is the kernel's target_price and target_upside together, 
   // An upside off another target than the newest is not this target's.
   expect(targetOf({ rows: [analyst("target_price", 266, 3), analyst("target_upside", 4.5, 2)] })).toBeNull();
   expect(targetOf({ rows: [analyst("target_upside", 4.5, 2), analyst("target_price", 266, 2), analyst("target_price", 240, 1)] })).toEqual({ price: 266, upside: 4.5 });
-  const details = (answer: unknown) => client(<SectionsOf item="equity:AAPL" keyStats shown={new Set(["Financials", "Analysts"])} read={read(answer)} />);
-  const section = (html: string) => html.match(/data-eid="details\.analysts".*?(?=<div class="dt-sec ds-sec" data-eid="details\.(?!analysts)|$)/s)![0];
-  const none = section(details(null));
-  expect(none).toContain("Analyst rating is not served by your linked providers");
-  expect(none).not.toContain("1 year price target");
-  const served = section(details({ rows: [...period("annual", "2025-12-31", 2025, null, 100e9, 20e9), analyst("target_price", 266, 2), analyst("target_upside", 4.5, 2)] }));
-  expect(served).toContain('266.00 <span class="fn-up">(+4.50%)</span>');
-  expect(served).not.toContain("not served");
+  // A firm's target set today is known when the mean is: the mean, stated first, is the one the kernel's upside is off.
+  expect(targetOf({ rows: [analyst("target_price", 266, 2), analyst("target_price", 300, 2), analyst("target_upside", 4.5, 2)] })).toEqual({ price: 266, upside: 4.5 });
 });
 
 test("quarterly rows alone leave Annual empty, never the quarterly table", () => {
@@ -209,8 +202,7 @@ test("a served statement holding only revenue and taxes renders every view witho
   const rows = { rows: [fact("annual", "2025-12-31", 2025, null, "revenue", 100e9), fact("annual", "2025-12-31", 2025, null, "income_taxes", -4e9)] };
   const served = read(rows);
   expect(served.income).not.toBeNull();
-  // Executives reads its own product, not this answer.
-  for (const tab of TABS.filter((one) => one !== "Executives"))
+  for (const tab of ["Overview", "Statements", "Statistics", "Segments"] as const)
     for (const statement of ["income", "balance", "cash_flow"] as const)
       expect(client(<Body item="equity:AAPL" answer={answered(rows)} tab={tab} statement={statement} onStatement={() => {}} onTab={() => {}} />).length).toBeGreaterThan(0);
   const details = client(<SectionsOf item="equity:AAPL" keyStats shown={new Set(["Financials", "Analysts"])} read={served} />);
@@ -220,7 +212,7 @@ test("a served statement holding only revenue and taxes renders every view witho
 
 test("a refusal, an empty answer or an unknown shape holds no income statement", () => {
   for (const answer of [null, { error: "not_served", product: "fundamentals", skipped: [] }, { rows: [] }, { rows: [{ what: 1 }] }, { rows: [{ kind: "income", period: "annual", period_end_date: "2025-01-01" }] }, { rows: [{ timeframe: "annual", period_end: "2025-01-01", revenue: 1 }] }])
-    expect(financialsOf(answer).income).toBeNull();
+    expect(incomeOf(answer)).toBeNull();
 });
 
 test("figures read in compact words", () => {
@@ -299,7 +291,7 @@ test("each tab shows its own kind's figures; the others, a refused read or one t
   expect(stats).toContain("28.50");
   expect(stats).not.toContain("not served");
   expect(stats).not.toContain("data-lit");
-  for (const tab of ["Dividends", "Earnings", "Segments"] as const) expect(page(served, tab)).toContain(`${tab} is not served by your linked providers`);
+  expect(page(served, "Segments")).toContain("Segments is not served by your linked providers");
   expect(page(served, "Statements", "balance")).toContain("The balance sheet is not served by your linked providers");
   expect(page(served, "Statements", "cash_flow")).toContain("The cash flow statement is not served by your linked providers");
   expect(page(answered({ rows: [ratio("pe", 28.5, "ratio")] }), "Statistics")).toContain("28.50");

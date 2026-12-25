@@ -1,0 +1,15 @@
+http GET /stable/search-symbol?query=berkshire&limit=50
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/search-name?query=berkshire&limit=50
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/profile?symbol=BRK-B
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+

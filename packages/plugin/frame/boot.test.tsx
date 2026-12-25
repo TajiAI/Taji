@@ -1,17 +1,20 @@
 // `frame(loader)`: the port is connected before the loader runs, so a module that fails to load leaves a frame that
-// still answers the host, having said no `hello`, and the fault is reported instead. A body that throws, and an unhandled
-// rejection, are reported once per message too. The frame takes the pane's declared state at boot, and `mount` answers once drawn.
+// still answers the host, having said no `hello`, and the fault is reported instead, marked `render`. A body that throws, and an unhandled
+// rejection, are reported once per message too, the body's marked `render` once nothing of it is drawn. The frame takes the pane's declared state at boot, and `mount` answers once drawn.
+// A body reads `usePaneShown` false while the host says the pane is hidden, and is first drawn with the last props heard before it was.
 import { afterAll, expect, jest, test } from "bun:test";
 import type { Plugin } from "../plugin";
 import { registerDom, until } from "@taji/kit/test/dom";
 
 registerDom();
-const { act } = await import("react");
-const { frame } = await import("./boot");
+const { act, useState } = await import("react");
+const { frame, served } = await import("./boot");
 const { connect } = await import("./channel");
 const { setTransport } = await import("../state/transport");
 const { STATE_MS, usePaneState } = await import("../state/paneState");
 const { useNode } = await import("../state/store");
+const { Refused } = await import("../state/wire");
+const { usePaneShown } = await import("../ui/shown");
 const { RENDERED_WAIT_MS } = await import("./boot");
 
 afterAll(() => setTransport(null));
@@ -21,13 +24,13 @@ test("a loader that rejects sends no hello and leaves the port connected", async
   const failed = new Error("the pane's module failed to load");
   const { port1, port2 } = new MessageChannel();
   let hellos = 0;
-  const faults: { message: string }[] = [];
-  const host = connect(port2, { hello: () => void hellos++, fault: (f) => void faults.push(f as { message: string }) });
+  const faults: { message: string; render: boolean }[] = [];
+  const host = connect(port2, { hello: () => void hellos++, fault: (f) => void faults.push(f as { message: string; render: boolean }) });
   const started = frame(() => Promise.reject(failed));
   dispatchEvent(new MessageEvent("message", { source: window, ports: [port1] }));
   await started;
   expect(await host.call("closeTopmost")).toBe(false);
-  expect(faults.map((f) => f.message)).toEqual([failed.message]);
+  expect(faults.map((f) => [f.message, f.render])).toEqual([[failed.message, true]]);
   expect(hellos).toBe(0);
   host.close();
 });
@@ -43,7 +46,7 @@ async function mounted(host: { call(name: string, ...args: unknown[]): Promise<u
 async function up(plugin: Plugin, more: Record<string, (...args: any[]) => unknown> = {}) {
   document.body.replaceChildren(Object.assign(document.createElement("div"), { id: "root" }));
   const { port1, port2 } = new MessageChannel();
-  const faults: { message: string; stack: string }[] = [];
+  const faults: { message: string; stack: string; render: boolean }[] = [];
   const host = connect(port2, { hello: () => {}, read: () => ({}), fault: (f) => void faults.push(f as never), overlay: () => {}, ...more });
   const started = frame(plugin);
   dispatchEvent(new MessageEvent("message", { source: window, ports: [port1] }));
@@ -71,7 +74,7 @@ test("a data-tip in the frame's body shows one kit tip in the frame, across a re
   host.close();
 });
 
-test("a body that throws is reported once across renders and draws the sentence", async () => {
+test("a body that throws is reported once across renders, marked render, and draws nothing: the host draws its fault", async () => {
   const Bad = () => {
     throw new Error("the body threw");
   };
@@ -86,8 +89,8 @@ test("a body that throws is reported once across renders and draws the sentence"
   } finally {
     console.error = quiet;
   }
-  expect(faults.map((f) => f.message)).toEqual(["the body threw"]);
-  expect(document.querySelector(".framed-off")?.textContent).toBe("This pane failed.");
+  expect(faults.map((f) => [f.message, f.render])).toEqual([["the body threw", true]]);
+  expect(document.getElementById("root")!.textContent).toBe("");
   host.close();
 });
 
@@ -96,7 +99,17 @@ test("an unhandled rejection is reported", async () => {
   const reason = new Error("nobody caught this");
   dispatchEvent(Object.assign(new Event("unhandledrejection"), { reason }));
   await until(() => faults.length > 0);
-  expect(faults.map((f) => f.message)).toEqual(["nobody caught this"]);
+  expect(faults.map((f) => [f.message, f.render])).toEqual([["nobody caught this", false]]);
+  host.close();
+});
+
+test("a refused read is a sentence where a pane draws it, and is reported to its author with its route and status", async () => {
+  const { host, faults } = await up({ id: "t3" } as Plugin);
+  const reason = new Refused("get/acme.levels", 501, { error: "not_served", reason: "no provider serves it" });
+  expect(reason.message).toBe("No provider serves it");
+  dispatchEvent(Object.assign(new Event("unhandledrejection"), { reason }));
+  await until(() => faults.length > 0);
+  expect(faults.map((f) => f.message)).toEqual(["read get/acme.levels: 501: No provider serves it"]);
   host.close();
 });
 
@@ -118,6 +131,40 @@ test("a host serving no state still mounts", async () => {
   }
   expect(document.getElementById("root")!.textContent).toBe("shown");
   host.close();
+});
+
+test("a body told it is hidden reads usePaneShown false, is not handed that prop, nor the names and tapes its frame is, and keeps its own state", async () => {
+  const Shown = (props: object) => {
+    const [first] = useState(() => mounts++);
+    return <p>{[usePaneShown(), Object.keys(props).join(), first].join(" ")}</p>;
+  };
+  let mounts = 0;
+  const { host } = await up({ id: "s6", panes: [{ kind: "shown", Body: Shown }] } as unknown as Plugin, holding(null).serve);
+  const text = () => document.getElementById("root")!.textContent;
+  await mounted(host, "shown");
+  expect(text()).toBe("true  0");
+  void host.call("props", { chart: null, hidden: true, providers: [], tapes: [] });
+  await until(() => text() !== "true  0");
+  expect(text()).toBe("false chart 0");
+  void host.call("props", { chart: null });
+  await until(() => text() !== "false chart 0");
+  expect(text()).toBe("true chart 0");
+  host.close();
+});
+
+test("props that change before the body is drawn are the ones it is drawn with, once", async () => {
+  const plugin = { id: "s7", panes: [{ kind: "shown", Body: () => null }] } as unknown as Plugin;
+  const booted = Promise.withResolvers<void>();
+  const drawn: unknown[] = [];
+  const { mount, props } = served(Promise.resolve(plugin), (_body, given) => void drawn.push(given), booted.promise);
+  // Its tab opened while the frame still boots.
+  const mounting = mount("panes", "shown", { chart: "a", hidden: true });
+  const told = [props({ chart: "b", hidden: true }), props({ chart: "b" })];
+  booted.resolve();
+  await Promise.all([mounting, ...told]);
+  expect(drawn).toEqual([{ chart: "b" }]);
+  await props({ chart: "c" });
+  expect(drawn).toEqual([{ chart: "b" }, { chart: "c" }]);
 });
 
 test("a body reading handed state draws it on its first commit", async () => {
@@ -156,7 +203,7 @@ test("mount does not answer while a read is out, and does once RENDERED_WAIT_MS 
   host.close();
 });
 
-test("a body that throws on handed state is drawn again without it, with one fault", async () => {
+test("a body that throws on handed state is drawn again without it, with one fault the frame drew past", async () => {
   const Shaped = () => {
     const [v] = usePaneState<{ ok: boolean }>("v", { ok: true });
     if (!v.ok) throw new Error("the old shape");
@@ -177,8 +224,31 @@ test("a body that throws on handed state is drawn again without it, with one fau
     jest.useRealTimers();
     console.error = quiet;
   }
-  expect(faults.map((f) => f.message)).toEqual(["the old shape"]);
+  expect(faults.map((f) => [f.message, f.render])).toEqual([["the old shape", false]]);
   expect(document.getElementById("root")!.textContent).toBe("clean");
   expect(held.pushes.at(-1)).toBe('{"state":{"v":{"ok":true}},"scroll":{}}');
+  host.close();
+});
+
+test("a body that throws on handed state and again without it is reported twice, the second marked render", async () => {
+  const Bad = () => {
+    usePaneState("v", 0);
+    throw new Error("always");
+  };
+  const { host, faults } = await up({ id: "s5", panes: [{ kind: "bad", Body: Bad }] } as unknown as Plugin, holding('{"state":{"v":1},"scroll":{}}').serve);
+  const quiet = console.error;
+  console.error = () => {};
+  jest.useFakeTimers();
+  try {
+    let answered = false;
+    void host.call("mount", "panes", "bad", {}).then(() => void (answered = true));
+    // As above: the mount's own turns.
+    while (!answered || faults.length < 2)
+      await act(async () => (jest.advanceTimersByTime(STATE_MS), void (await new Promise((turn) => setImmediate(turn)))));
+  } finally {
+    jest.useRealTimers();
+    console.error = quiet;
+  }
+  expect(faults.map((f) => [f.message, f.render])).toEqual([["always", false], ["always", true]]);
   host.close();
 });

@@ -4,6 +4,7 @@
 // page also draws the sheet's forms and posts them with this token (`ui/src/link/Sheet.tsx`); the window's never do.
 import type { paths } from "@taji/wire";
 import { forceWebGL } from "@taji/kit/art/gl";
+import { said } from "@taji/kit/trade/refusal";
 import { holdToken, openSocket, wireToken, type AgentEvent } from "./socket";
 import { via } from "./transport";
 
@@ -151,10 +152,10 @@ async function carry(send: (held: string) => Promise<Response>): Promise<Respons
   return answer;
 }
 
-/** A refused read: its status and the kernel's body, for `refusalLine`. */
+/** A refused read: its route, its status and the kernel's body, its message that body in a sentence. */
 export class Refused extends Error {
   constructor(readonly path: string, readonly status: number, readonly body: unknown) {
-    super(`read ${path}: ${status}`);
+    super(said(body));
   }
 }
 

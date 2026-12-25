@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Taji's Python: CPython 3.15.2 bare (the standard library alone), `sdk/` (packages/taji-py/src), and under
+# Taji's Python: CPython 3.15.3 bare (the standard library alone), `sdk/` (packages/taji-py/src), and under
 # `envs/<the lock's sha256>/` substrate/taji-python/requirements.lock's environment
 # (wheels only, hashes required): a `--target` directory a process names in
 # `TAJI_SITE`. Needs `uv`. Archives are kept across runs under target/python-dist/.
@@ -24,38 +24,38 @@ ROOT="$(cd "$(dirname "$0")/../../../.." && pwd)"
 LOCK="$ROOT/substrate/taji-python/requirements.lock"
 CHECKERS="$ROOT/substrate/taji-python/checkers.lock"
 CACHE="$ROOT/target/python-dist"
-RELEASE=20261124
-VERSION=3.15.2
+RELEASE=20261215
+VERSION=3.15.3
 EMBED=python-$VERSION-embed-amd64.zip
-EMBED_SHA=d012f3aa29cf07436dae8aea1fec0fd195c2612a0b059b1f915ae0afb9ad1f62
-UV_VERSION=0.13.10
-UV_SOURCE_SHA=c74718c9167796fbb82956637e4b162303b3e10d275c3056276c6143dab713fa
+EMBED_SHA=7a81e95e5d28752c0a22b3eb6511738ce22749c78d58785bcd41678477b1be50
+UV_VERSION=0.14.0
+UV_SOURCE_SHA=19b0137ea0cd936d640eb62ea5c1666515bba457eb234f5777e6f5c86b05ca5a
 
 command -v uv > /dev/null || { echo "python.sh: uv is not on PATH: install uv (https://docs.astral.sh/uv/), then run make setup again" >&2; exit 1; }
 
 sha256() { if command -v sha256sum > /dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
 pinned() { # <triple> → its python-build-standalone archive's sha256
     case $1 in
-        aarch64-apple-darwin) echo 2cc8874f034f7a0deff879530020108ebe6d318f5e8c6689673a866ab5fb7fdc ;;
-        x86_64-apple-darwin) echo f076837c5fb804e6f200841c3be3b2050633f7e19ea97934f81fd9727ada6b71 ;;
-        x86_64-unknown-linux-gnu) echo d94bcba1ca1c63f591fa63109c3eeaacc76ee6796844ac7bdf2ae10715646f05 ;;
-        aarch64-unknown-linux-gnu) echo dac9832fe240524c092015b99ed76fcef1a32a096d744fcb39eafa980d1a0ffa ;;
-        x86_64-pc-windows-msvc) echo 547cdbb844edc425b235513fdf0267f64e8e59c8f484527bb7ef92d3aad91dd9 ;;
+        aarch64-apple-darwin) echo 84b278fa787bc1df60ca98b94e717170ac663718e63e0babaa5777d152578646 ;;
+        x86_64-apple-darwin) echo db6b7cd50c3ef04829f2d188d1ca78c4c3a5779f3dc9818229d83d08686ad198 ;;
+        x86_64-unknown-linux-gnu) echo 8b24d2ebd7326059c68fabc9101526523421fc54b3a56e89e77b113111677da5 ;;
+        aarch64-unknown-linux-gnu) echo f3cc37a6c2bc9e6e7b1dbae6c4b831a9c40721e06030b8421d0dc1669057e46d ;;
+        x86_64-pc-windows-msvc) echo 54093039080d089b12c3f769ce81cbe7f5b1508de1b228acd9f336d5d41d01ae ;;
     esac
 }
 full_pinned() { # <triple> → its python-build-standalone `full` archive's sha256 (the install_only one drops licenses/ and PYTHON.json)
     case $1 in
-        aarch64-apple-darwin) echo 012f21b84a2f11d2b03f2e81894de10b1c1c85358e70a31ffd2390fb83d3ba6c ;;
-        x86_64-unknown-linux-gnu) echo 7ede0d77fbbf8fcffa746dbb5fbdf4442f42bccb944473023a4fe2ba49763f3b ;;
+        aarch64-apple-darwin) echo 51d13719be1159281476524d55993a4a6d96da226a4bf4fe58a1e1113872c5ce ;;
+        x86_64-unknown-linux-gnu) echo c6c9271d0d24d69cefb9af9c43e9f1f183d54ef5d3ba65383a14b999768a5b0c ;;
     esac
 }
 uv_pinned() { # <triple> → its uv archive's sha256
     case $1 in
-        aarch64-apple-darwin) echo e419bf07533bdbf48795fc793601c834dd79db57a8c49ce8e25cfe3a8639958d ;;
-        x86_64-apple-darwin) echo 153e03197588204c04fc4c81cc4bafbfa4280222a385e4ee36a87aeec0ae63b4 ;;
-        x86_64-unknown-linux-gnu) echo bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c ;;
-        aarch64-unknown-linux-gnu) echo 14590f644805a6234ffe071154340669e38137f38e60aa9629690119704107d2 ;;
-        x86_64-pc-windows-msvc) echo 297b3881fe1adfb922becc2c1613202abb41dc83ea5ff43d472aa087ca1f8683 ;;
+        aarch64-apple-darwin) echo 9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1 ;;
+        x86_64-apple-darwin) echo 07fdb9ee2c47f75a690aa112499a47795d16f4d4c6003e1fb039d129a7f75f45 ;;
+        x86_64-unknown-linux-gnu) echo 5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9 ;;
+        aarch64-unknown-linux-gnu) echo 8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef ;;
+        x86_64-pc-windows-msvc) echo 4599e5fcab7f4eb1c1524c2ead0a95f825971b5d32015cdc22477193b4b7e27f ;;
     esac
 }
 fetch() { # <file> <url> <sha256>: <cache>/<file>, downloaded once and checked
@@ -209,7 +209,8 @@ tar -xzf "$CACHE/uv-$UV_VERSION-source.tar.gz" -C "$NOTICE_INPUTS"
 
 # What Taji's Python never loads: Tcl/Tk, the IDE, the installers, pip, every test suite, the static library,
 # headers, man pages, every executable but the interpreter, the wheels' entry-point scripts, the sources' stale
-# bytecode, and libpython (python3.15 holds the interpreter and links none).
+# bytecode, libpython (python3.15 holds the interpreter and links none), and pyarrow's Flight and S3 (Windows' names
+# have no `lib`), headers and Cython sources.
 [[ ! -d "$PY/bin" ]] || find "$PY/bin" -mindepth 1 ! -name python3.15 -exec rm -rf {} +
 rm -rf "${PY:?}"/{include,share} "${PY:?}"/lib/{tcl,tk,itcl,thread,libtcl,libtk}* "${PY:?}/lib/pkgconfig" "${ENV:?}/bin" \
     "${PY:?}"/lib/libpython3*
@@ -217,7 +218,9 @@ rm -rf "${PY:?}"/{include,share} "${PY:?}"/lib/{tcl,tk,itcl,thread,libtcl,libtk}
     "${STDLIB:?}"/lib-dynload/_tkinter*
 find "$PY" -type d \( -name test -o -name tests -o -name __pycache__ \) -prune -exec rm -rf {} +
 find "$PY" -name '*.a' -delete
-[[ -z "$(find "$PY" -type l)" ]] || { echo "python.sh: $PY holds a symlink, which Forge's copy would make absolute" >&2; exit 1; }
+rm -rf "${ENV:?}"/pyarrow/{include,src,flight.py,_flight*,_s3fs*,{lib,}arrow_{flight,python_flight,s3}*}
+find "$ENV/pyarrow" \( -name '*.pxd' -o -name '*.pyx' -o -name '*.pyi' \) -delete
+[[ -z "$(find "$PY" -type l)" ]] || { echo "python.sh: $PY holds a symlink, which packager's copy would make absolute" >&2; exit 1; }
 # Unchecked-hash bytecode imports yfinance in 0.44 s where its sources take 1.6 s, and never asks to write into the
 # signed bundle. Names relative to the stripped dir, so no builder's path ships; linecache finds them on sys.path.
 for TOP in ${STDLIB:+"$STDLIB"} "$ENV"; do
@@ -239,7 +242,7 @@ norm = lambda name: re.sub(r"[-_.]+", "-", name).lower()
 installed = {norm(d.metadata["Name"]): d for d in importlib.metadata.distributions(path=[site])}
 
 # The wheels' native libraries were audited at these versions, and substrate/taji-python/licenses/ holds their texts.
-for name, audited in {"lxml": "6.2.1", "curl-cffi": "0.17.0"}.items():
+for name, audited in {"lxml": "6.2.1", "curl-cffi": "0.17.1"}.items():
     if installed[name].version != audited:
         sys.exit(f"python.sh: {name} is {installed[name].version}, audited at {audited}: audit its native libraries, "
                  "then update this check and substrate/taji-python/licenses/")
@@ -253,7 +256,7 @@ def licence(meta):
     text = (meta.get("License") or "").strip()
     return text if text and "\n" not in text and len(text) < 80 else "see " + ", ".join(meta.get_all("License-File") or ["its dist-info"])
 
-# Only what is statically linked ships: a library the build takes from the OS (the Mac's zlib, libedit, ncurses) does not.
+# Only a library the build links statically has its text here: one it takes from the OS (the Mac's zlib, libedit, ncurses) does not ship.
 # _tkinter is the one extension python.sh deletes.
 libs = {}
 if pbs:
@@ -284,10 +287,10 @@ print("## Libraries linked into wheels\n")
 print("| Wheel | Library | Licence | Text in `licenses/` |\n|---|---|---|---|")
 if os_name != "windows":
     print("| lxml 6.2.1 | GNU libiconv 1.18 | LGPL-2.1-or-later | LGPL-2.1.txt; the source offer in libiconv-SOURCE |")
-print("| curl_cffi 0.17.0 | libcurl-impersonate 2.3.1 with curl 8.23.0, BoringSSL, nghttp2, nghttp3, ngtcp2, brotli, zstd, zlib "
+print("| curl_cffi 0.17.1 | libcurl-impersonate 2.4.2 with curl 8.23.0, BoringSSL, nghttp2, nghttp3, ngtcp2, brotli, zstd, zlib "
       "and c-ares | MIT, curl, OpenSSL, ISC, Apache-2.0, BSD-3-Clause, Zlib | curl_cffi-NOTICES.txt |")
 if os_name == "linux":
-    print("| curl_cffi 0.17.0 | libidn2 2.3.7 | LGPL-3.0-or-later | curl_cffi-NOTICES.txt, with the source offer |")
+    print("| curl_cffi 0.17.1 | libidn2 2.3.7 | LGPL-3.0-or-later | curl_cffi-NOTICES.txt, with the source offer |")
 print()
 print("## Packages\n")
 print("Each package's own licence text is in its `*.dist-info/` under `envs/`.\n")

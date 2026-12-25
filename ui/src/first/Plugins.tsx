@@ -82,7 +82,7 @@ export default function Plugins({ onContinue }: { onContinue: () => void }) {
         </div>
       </div>
       <div className="first-next">
-        <span className="first-status">Find more in Catalog, any time.</span>
+        <span className="first-status">Find more in Plugins, any time.</span>
         <Button variant="prominent" data-eid="first.continue" onClick={onContinue}>
           Open my desk
         </Button>

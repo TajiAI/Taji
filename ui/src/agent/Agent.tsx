@@ -14,12 +14,12 @@
 // the agent's own modes and model options (`Options.tsx`), Auto unless the user picks another; a plan card draws the plan
 // and the agent's own choices.
 import { Popover } from "@base-ui/react/popover";
-import { makeAssistantDataUI, SelectionToolbarPrimitive, TextMessagePartProvider, useAuiState, type ToolCallMessagePartComponent, type ToolCallMessagePartProps } from "@assistant-ui/react";
+import { makeAssistantDataUI, SelectionToolbarPrimitive, TextMessagePartProvider, useAuiState, useThreadViewport, type ToolCallMessagePartComponent, type ToolCallMessagePartProps } from "@assistant-ui/react";
 import { SentImage } from "@/components/assistant-ui/elements/attachment.aui";
 import { AppWindow, PanelRight, Reply, Sparkle, SquarePen, SquareSplitHorizontal, Square, X } from "lucide-react";
 import { useReducedMotion } from "motion/react";
-import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type PropsWithChildren, type ReactNode } from "react";
-import { Thread, type ThreadGroupPart } from "@/components/assistant-ui/elements/thread.aui";
+import { createContext, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type PropsWithChildren, type ReactNode } from "react";
+import { Thread, type ThreadComponents, type ThreadGroupPart } from "@/components/assistant-ui/elements/thread.aui";
 import { ToolGroupContent, ToolGroupRoot, ToolGroupTrigger } from "@/components/assistant-ui/elements/tool-group.aui";
 import { ThreadActions, ThreadList } from "@/components/assistant-ui/elements/thread-list.aui";
 import { ToolFallback } from "@/components/assistant-ui/elements/tool-fallback.aui";
@@ -32,7 +32,7 @@ import { TaskCard, type TaskCardState } from "@/components/assistant-ui/elements
 import { PermissionReach } from "@/components/assistant-ui/elements/permission-grant";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
-import { keep, say, setting, useNode, useOverlay, verb, type LinkNode } from "@taji/plugin";
+import { keep, sayRefused, setting, useNode, useOverlay, verb, type LinkNode } from "@taji/plugin";
 import { downLine, useLink } from "@taji/kit/state/link";
 import { BidiNote, showBidi } from "@taji/kit/ui/bidi";
 import { AccountFace } from "@taji/kit/book/AccountFace";
@@ -43,10 +43,10 @@ import type { LayoutNode } from "@taji/kit/shell/layout";
 import "./agent.css";
 import "./kit.css";
 import Corner, { fit, type Size } from "@taji/kit/ui/Corner";
-import { said, type Acts, type Artifact, type CardOrder, type FileDiff, type Mention, type Option, orderWords, type Output, type PlanApproval, type PlanEntry, type Steer, type Subagent, type SubagentState } from "./transcript";
+import { said, type Acts, type Artifact, type CardOrder, type FileDiff, type Mention, type Option, orderWords, type Output, type PlanApproval, type PlanEntry, type Steer, type Subagent, subagentLabels, type SubagentState } from "./transcript";
 import { AttachActs, ComposerChips, ComposerEnd, ComposerOver, ComposerTriggers, drawnComposer, MentionChip, panelKeys } from "./composer";
-import Float, { grow } from "@taji/kit/ui/Float";
-import { PopoverPop } from "@taji/kit/ui/Pop";
+import Float, { grow, slide } from "@taji/kit/ui/Float";
+import { PopoverPop, PopoverTrigger } from "@taji/kit/ui/Pop";
 import PhoneSheet, { useLayer, type Height } from "@taji/kit/ui/Sheet";
 import { Updown } from "@taji/kit/ui/Select";
 import { grabbed } from "@taji/kit/ui/drag";
@@ -55,10 +55,11 @@ import Said, { useSaid } from "@taji/kit/ui/Said";
 import { Unserved } from "@taji/plugin";
 import { Quiet } from "./HandStrip";
 import { agentWindow } from "./popout";
-import { useChat, type Agent as Offer } from "./Chat";
+import { useChat, useTranscript, type Agent as Offer } from "./Chat";
 import { PaneCard } from "./cards";
+import Changed from "./Changed";
 import { useChats } from "./chats";
-import { floatAt, keepPosition, keptPosition, publishGates, showAgent, usePlacedPane, useSlot, type Point } from "./place";
+import { firstLeft, floatAt, keepPosition, keptPosition, publishGates, showAgent, useAnswerEdge, usePlacedPane, useSlot, type Point } from "./place";
 import Act from "@taji/kit/ui/Act";
 import { Dots } from "./Dots";
 import ApprovalCard from "../shell/ApprovalCard";
@@ -176,8 +177,8 @@ export function CommandLine({ command, description }: { command: string; descrip
 const InGroup = createContext(false);
 
 /**
- * The kit's tool call, with what a venue or destructive tool acts on above it, a shell call's input as its command line,
- * what its card's always grants under it, then a command's output, the files it changes (from the moment it names them,
+ * The kit's tool call, a Taji tool's under the words for its work, with what a venue or destructive tool acts on above it, a shell call's input as its command line,
+ * what its card's always grants under it, then a command's output (its last lines while it runs), the files it changes (from the moment it names them,
  * its card's wait included), any other text it returned in the kit's Result slot, and, outside a tool group, the card of a
  * pane it placed or changed.
  */
@@ -235,22 +236,24 @@ export function ActsAsk({ id, acts, options, respond, argsText, agent, name }: {
   );
 }
 
-const TajiTool: ToolCallMessagePartComponent = (props) => {
+/** A call whose part is unchanged stays as drawn while the answer it is in grows. */
+const TajiTool: ToolCallMessagePartComponent = memo(function TajiTool(props) {
   const { deskId, phase, name } = useChat();
   const agent = phase.at === "pick" ? null : phase.agent;
   return <ToolCall {...props} deskId={deskId} agent={agent} name={agent === null ? "Your agent" : name(agent)} />;
-};
+});
 
 /** A tool call drawn for the chat on `deskId` whose agent is `agent`, named `name`. */
 export function ToolCall({ deskId, agent, name, ...props }: ToolCallMessagePartProps & { deskId: string | null; agent: string | null; name: string }) {
-  const out = props.result as Output | undefined;
   const artifact = (props.artifact ?? {}) as Artifact;
+  const out = props.result as Output | undefined;
+  const running = artifact.running;
   const input = props.args as { command?: unknown; description?: unknown; CommandLine?: unknown; toolSummary?: unknown } | undefined;
   // Antigravity's run_command names them `CommandLine` and `toolSummary`.
   const [line, why] = [input?.command ?? input?.CommandLine, input?.description ?? input?.toolSummary];
   const command = props.argsText && typeof line === "string" ? <CommandLine command={line} description={typeof why === "string" ? why : undefined} /> : undefined;
   const details = artifact.acts?.order && props.argsText ? <Details text={props.argsText} /> : undefined;
-  const shell = out?.console?.replace(/\n$/, "").split("\n");
+  const shell = (running ?? out)?.console?.replace(/\n$/, "").split("\n").slice(running ? -FOLD : 0);
   const waiting = props.approval && props.approval.approved === undefined && props.approval.resolution === undefined;
   const grants = waiting ? (props.approval?.options?.flatMap((option) => (option.grants ?? []).map((grant) => `${option.label}: ${grant}`)) ?? []) : [];
   const grouped = useContext(InGroup);
@@ -272,11 +275,11 @@ export function ToolCall({ deskId, agent, name, ...props }: ToolCallMessagePartP
   return (
     <div data-eid="agent.tool">
       {artifact.acts?.order ? <OrderCard order={artifact.acts.order} /> : artifact.acts ? <ActsLine acts={artifact.acts} /> : null}
-      <ToolFallback {...props} result={out?.text} argsView={command ?? details} />
+      <ToolFallback {...props} work={artifact.work} result={out?.text} argsView={command ?? details} />
       {grants.length > 0 && <PermissionReach className="cp-grants" data-eid="agent.card.grants" reach={grants} />}
       {shell && (
-        // An exit Claude leaves unsaid reads as its own rule does (claude-agent-acp renderer.js:254-257): 1 for a failure, else 0.
-        <TerminalBlock className="cp-out" data-eid="agent.tool.console" command={out?.command ?? props.toolName} lines={shell} visibleCount={shell.length} done exitCode={out?.exit ?? (props.isError ? 1 : 0)} maxCollapsedLines={FOLD} />
+        // An exit Claude leaves unsaid reads as its own rule does (claude-agent-acp renderer.js:283-288): 1 for a failure, else 0.
+        <TerminalBlock className="cp-out" data-eid="agent.tool.console" command={(running ?? out)?.command ?? props.toolName} lines={shell} visibleCount={shell.length} done={!running} exitCode={out?.exit ?? (props.isError ? 1 : 0)} maxCollapsedLines={FOLD} />
       )}
       {artifact.diffs?.map((diff, n) => <Diff key={n} diff={diff} />)}
       {artifact.posted && deskId && !grouped && <PaneCard deskId={deskId} call={props.toolCallId} posted={artifact.posted} />}
@@ -399,9 +402,7 @@ function SubagentList({ agents }: { agents: Subagent[] }) {
         <TaskCard
           key={agent.id}
           data-eid="agent.subagent"
-          label={agent.task ?? agent.title ?? "Subagent"}
-          // claude-agent-acp titles a subagent by its name or type (`rfdLabels`); an untyped one came titled `claude`.
-          meta={agent.task && agent.title !== "claude" ? agent.title : undefined}
+          {...subagentLabels(agent)}
           state={TASK[agent.state]}
           elapsed={agent.started === undefined ? undefined : elapsedOf((agent.ended ?? now) - agent.started)}
           trailing={busyAgent(agent) && agent.cancel ? <IconAct label="Stop this agent" eid="agent.subagent.stop" icon={Square} onClick={() => void stop(agent.id)} /> : undefined}
@@ -455,24 +456,76 @@ function SentChips() {
   return <MentionChips mentions={mentions} />;
 }
 
-/** A question sent into the running turn, where it landed in that turn: the user's bubble, marked. */
-const SteerUI = makeAssistantDataUI<Steer>({
-  name: "steer",
-  render: ({ data }) => (
-    <div className="cp-steered" data-eid="agent.steer">
-      <p className="cp-steer">Sent while working</p>
+/** A question's bubble under `line`: its mentions, its images, its words, muted while `pending`. */
+function Bubble({ eid, line, data, pending }: { eid: string; line: string; data: Omit<Steer, "pending">; pending: boolean }) {
+  return (
+    <div className="cp-steered" data-eid={eid} data-pending={pending || undefined}>
+      <p className="cp-steer">{line}</p>
       <MentionChips mentions={data.mentions} />
       {data.images.length > 0 && (
         <div className="cp-attach-row cp-attach-row--sent">
-          {data.images.map((src: string, n: number) => (
+          {data.images.map((src, n) => (
             <SentImage key={n} src={src} name={`Image ${n + 1}`} />
           ))}
         </div>
       )}
       {data.text && <p className="cp-steered-q">{data.text}</p>}
     </div>
-  ),
-});
+  );
+}
+
+/** A question sent into the running turn, where it landed in that turn: the user's bubble, marked. One just sent brings the view down to it. */
+function Steered({ data }: { data: Steer }) {
+  const pending = data.pending === true;
+  const toBottom = useThreadViewport((view) => view.scrollToBottom);
+  useLayoutEffect(() => void (pending && toBottom()), [pending, toBottom]);
+  return <Bubble eid="agent.steer" line={pending ? "Sending…" : "Sent while working"} data={data} pending={pending} />;
+}
+
+const SteerUI = makeAssistantDataUI<Steer>({ name: "steer", render: ({ data }) => <Steered data={data} /> });
+
+/** What the answered question changed, at its answer's end. */
+function Requested({ request }: { request: string }) {
+  return <Changed request={request} deskId={useChat().deskId} />;
+}
+
+const RequestUI = makeAssistantDataUI<{ request: string }>({ name: "request", render: ({ data }) => <Requested request={data.request} /> });
+
+/** The question that waits for its chat to open, in the thread's place until there is one. */
+function Waiting() {
+  return useTranscript().pending?.map(({ id, item }) => (
+    <Bubble key={id} eid="agent.waiting" line="Sends once the chat opens" data={{ text: item.text, mentions: item.mentions ?? [], images: item.images ?? [] }} pending />
+  ));
+}
+
+/** Tells `<Chat>` whether the thread here is on screen. */
+function Drawn() {
+  const { setDrawn } = useChat();
+  const drawn = useContext(ComposerDrawn);
+  useLayoutEffect(() => {
+    setDrawn(drawn);
+    return () => setDrawn(false);
+  }, [drawn, setDrawn]);
+  return null;
+}
+
+function Welcome() {
+  const { symbol } = useChat();
+  return <p className="cp-welcome-t">{symbol ? `Ask about ${symbol}` : "Ask anything"}</p>;
+}
+
+/** The kit's thread on Taji's parts, one object for the window's life: every message reads it. */
+const PARTS: ThreadComponents = {
+  ComposerExtra: ComposerEnd,
+  ComposerTop: ComposerChips,
+  ComposerTrigger: ComposerTriggers,
+  ComposerStart: AttachActs,
+  ComposerAbove: ComposerOver,
+  UserTop: SentChips,
+  ToolFallback: TajiTool,
+  ToolGroup: TajiToolGroup,
+  Welcome,
+};
 
 /** Where to get the agents that run on a CLI of your own; Taji carries the other two's. */
 const GET: Record<string, string> = {
@@ -578,7 +631,7 @@ export function Switcher() {
   if (phase.at === "pick") return null;
   return (
     <Popover.Root open={history} onOpenChange={(open) => open !== history && showHistory()} modal={inSheet}>
-      <Popover.Trigger className="select cp-switch" data-eid="agent.switch" aria-labelledby={`${named}-word ${named}-shown`}>
+      <PopoverTrigger className="select cp-switch" data-eid="agent.switch" aria-labelledby={`${named}-word ${named}-shown`}>
         <span id={`${named}-word`} hidden>
           Chat
         </span>
@@ -586,7 +639,7 @@ export function Switcher() {
           {title}
         </span>
         <Updown />
-      </Popover.Trigger>
+      </PopoverTrigger>
       <PopoverPop className="cp-chats" data-eid="agent.history.list">
         <ThreadActions.Provider value={rowActions}>
           <ThreadList />
@@ -644,6 +697,9 @@ export default function Agent({
     taskStop,
   } = chatState;
   const keys = panelKeys(chatState);
+  const placeholder = editing ? "Editing…" : chat.ended ? "This chat has ended. Ask to reopen it" : `Ask anything${symbol ? ` about ${symbol}` : ""}...`;
+  const editRefused = editing ? "Editing…" : phase.at === "live" ? (phase.edit ?? undefined) : undefined;
+  const words = useMemo(() => ({ placeholder, editRefused, sendRefused: refused }), [placeholder, editRefused, refused]);
   const signIn = phase.at === "failed" && phase.code === "login" ? signingIn(agents?.find((one) => one.id === phase.agent)) : null;
   // On the phone with the link down the composer keeps the words, sending nothing (`Chat.tsx`); its card says why.
   const waits = downLine(useLink(), "A message waits here until your device answers.");
@@ -693,10 +749,11 @@ export default function Agent({
     return () => watch.disconnect();
   }, [live]);
   // Placed in a pane, the float is cleared, so the pane's `✕` hides the conversation; a pin in the dock places nothing.
-  const landed = (line: string | null, pinned = false) => (line ? say(line) : !pinned && showAgent(""));
+  const landed = (line: string | null, pinned = false) => (line ? sayRefused(line) : !pinned && showAgent(""));
 
   const body = (
     <>
+      <Drawn />
       {!placed && !sheet && (
         <header className="cp-head" data-drag={floating || undefined}>
           <h2 className="cp-name">{phase.at === "pick" ? "AI Agent" : <Quiet agent={phase.agent} name={name(phase.agent)} />}</h2>
@@ -745,28 +802,14 @@ export default function Agent({
       <PlanApprovalUI />
       <SubagentsUI />
       <SteerUI />
+      <RequestUI />
       <TooltipProvider>
         <PlanAnswer.Provider value={planAnswer}>
         <TaskStop.Provider value={taskStop}>
         <div className="cp-body" ref={thread}>
           {phase.at === "live" ? (
             <>
-              <Thread
-                components={{
-                  placeholder: editing ? "Editing…" : chat.ended ? "This chat has ended. Ask to reopen it" : `Ask anything${symbol ? ` about ${symbol}` : ""}...`,
-                  editRefused: editing ? "Editing…" : (phase.edit ?? undefined),
-                  ComposerExtra: ComposerEnd,
-                  ComposerTop: ComposerChips,
-                  ComposerTrigger: ComposerTriggers,
-                  ComposerStart: AttachActs,
-                  ComposerAbove: ComposerOver,
-                  sendRefused: refused,
-                  UserTop: SentChips,
-                  ToolFallback: TajiTool,
-                  ToolGroup: TajiToolGroup,
-                  Welcome: () => <p className="cp-welcome-t">{symbol ? `Ask about ${symbol}` : "Ask anything"}</p>,
-                }}
-              />
+              <Thread components={PARTS} words={words} />
               <SelectionToolbarPrimitive.Root asChild className="cp-reply-bar" role="toolbar" aria-label="Selection actions">
                 <Float>
                   <SelectionToolbarPrimitive.Quote
@@ -785,6 +828,7 @@ export default function Agent({
               {phase.at === "pick" && <Pick agents={agents} error={agentsError} start={(id) => void start(id)} />}
               {phase.at === "starting" && (
                 <>
+                  <Waiting />
                   <p className="cp-welcome-t">
                     Starting {name(phase.agent)} <Dots />
                   </p>
@@ -858,7 +902,7 @@ function keptSize(): Size | null {
  * The main window's conversation, one element wherever it is drawn. Over the drawn `agent` pane's slot while the desk
  * view shows it (`useSlot`) it takes that body's rectangle, the pane its chrome. Else, `shown`, it floats on Taji glass
  * (a sibling drawn only then, as a popup's is in `Canvas`) at its kept top left (`taji.agent.at`, first centred on the
- * chart card with its foot `--frame-gap` over the window's composer), moved by its head and resized by its bottom-right corner,
+ * chart card with its foot `--frame-gap` over the window's composer, aside while an answer is open there), moved by its head and resized by its bottom-right corner,
  * both held to the window as read, never written back. Neither, it stays where it floats, hidden and inert. A press on
  * it over a pane is a press on that pane (`onPane`: its focus ring, and Ask and the keys act on it); a float focuses nothing.
  */
@@ -875,10 +919,11 @@ export function Card({ shown, onKeyDown, onPane, children }: { shown: boolean; o
   const view = measured ?? CARD;
   const [live, setLive] = useState<Size | null>(null);
   const size = live ?? fit(kept ?? CARD, LEAST, view);
-  // Where a float with no kept place opens: centred on the chart card, its foot a gap over the window's composer.
-  const [first, setFirst] = useState<{ centre: number; foot: number } | null>(null);
+  // Where a float with no kept place opens: on the chart card (`firstLeft`), its foot a gap over the window's composer.
+  const [first, setFirst] = useState<{ left: number; centre: number; gap: number; foot: number } | null>(null);
+  const edge = useAnswerEdge();
   const [moving, setMoving] = useState<Point | null>(null);
-  const at = moving ?? floatAt(keptPosition(), first ? { x: first.centre - size.w / 2, y: first.foot - size.h } : { x: 0, y: 0 }, size, view);
+  const at = moving ?? floatAt(keptPosition(), first ? { x: firstLeft(first, size.w, edge), y: first.foot - size.h } : { x: 0, y: 0 }, size, view);
 
   useLayoutEffect(() => {
     const chart = document.querySelector(".fr-center")!.getBoundingClientRect();
@@ -887,7 +932,7 @@ export function Card({ shown, onKeyDown, onPane, children }: { shown: boolean; o
     // The window's composer's top: its resting height (`--prompt-h`, not measured, as it is not drawn while the
     // conversation is) over the canvas's foot, and with Hiding on a gap more, as it lies over the canvas.
     const composer = parseFloat(style.getPropertyValue("--prompt-h")) + (hides(COMPOSER_HIDE) ? gap : 0);
-    setFirst({ centre: chart.left + chart.width / 2, foot: chart.bottom - composer - gap });
+    setFirst({ left: chart.left, centre: chart.left + chart.width / 2, gap, foot: chart.bottom - composer - gap });
     const sized = () => setView({ w: innerWidth, h: innerHeight });
     sized();
     addEventListener("resize", sized);
@@ -901,6 +946,14 @@ export function Card({ shown, onKeyDown, onPane, children }: { shown: boolean; o
     const moving = grow([glass.current, pane.current], document.querySelector(".prompt"), still);
     return () => moving.forEach((one) => one.complete());
   }, [floats, placed]);
+
+  // An answer opening or closing moves it aside and back.
+  const stood = useRef({ edge, x: at.x });
+  useLayoutEffect(() => {
+    const was = stood.current;
+    stood.current = { edge, x: at.x };
+    if (floats && was.edge !== edge && was.x !== at.x) slide([glass.current, pane.current], was.x - at.x, still);
+  }, [edge, at.x, floats, still]);
 
   const commit = (next: Size | null) => {
     setKept(next);
@@ -939,6 +992,7 @@ export function Card({ shown, onKeyDown, onPane, children }: { shown: boolean; o
         role="region"
         aria-label="AI Agent"
         inert={!slot && !shown}
+        tabIndex={-1}
         onKeyDown={onKeyDown}
         // Over its pane's slot a press is a press on that pane, ahead of the transcript's own handlers; a float or a popup focuses nothing.
         onPointerDownCapture={() => slot && !slot.popup && onPane?.(slot.paneId)}
@@ -946,7 +1000,7 @@ export function Card({ shown, onKeyDown, onPane, children }: { shown: boolean; o
         style={{ ...box, visibility: slot || shown ? undefined : "hidden" }}
       >
         <ComposerDrawn.Provider value={!!slot || shown}>{children}</ComposerDrawn.Provider>
-        {floats && <Corner eid="agent.size" name="Resize AI Agent" size={size} least={LEAST} room={room} onLive={setLive} onCommit={commit} />}
+        {floats && <Corner eid="agent.size" name="Resize AI Agent" size={() => size} least={LEAST} room={room} onLive={setLive} onCommit={commit} />}
       </div>
     </>
   );

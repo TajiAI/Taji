@@ -1,0 +1,19 @@
+/* The view pane: a column of the kit's view parts, which its pane's body scrolls. */
+.stv{display:flex;flex-direction:column;gap:var(--sp-12);min-width:0}
+.stv>*{flex:none}
+.vw-grid>*{min-width:0}
+/* a refused change, over what it left as it was */
+.stv-said{position:sticky;top:0;z-index:2;margin:0;padding:var(--sp-6) var(--sp-8);border-radius:var(--r-control);background:var(--surface-3);color:var(--ink);font-size:var(--fs-dense);line-height:var(--lh-dense)}
+.stv-said:empty{display:none}
+.stv-empty{margin:0;padding:var(--sp-24) var(--sp-16);text-align:center;color:var(--ink-2);font-size:var(--fs-body);line-height:var(--lh-body)}
+/* an answer's frame draws no pane tools, so the view carries Eject at its foot there */
+.stv-acts{min-width:0}
+:is(.stv-acts,.stv-foot)[inert] .act{opacity:.4}
+.stv-foot{display:none}
+:is(.ans-frame,.ans-sheet) .stv-foot{display:flex}
+@media (pointer:coarse){.stv .act{height:44px}.stv .seg{height:44px}}
+/* the view inline in a reply (`ui/src/agent/cards.tsx`): a window on it under its card's row, whose acts wrap in a narrow column */
+.cp-pane-viewed>.cp-pane-card{flex-wrap:wrap;margin-bottom:var(--sp-4)}
+.cp-pane-viewed .cp-pane-said{flex:0 1 auto;min-width:0}
+.cp-pane-view{max-height:360px;overflow:auto;margin-bottom:var(--sp-8);padding:var(--sp-12);border-radius:var(--r-well);background:var(--surface-1);border:1px solid var(--line)}
+@media (pointer:coarse){.cp-pane-viewed .cp-pane-card>button:not(.glass-ui-button){height:44px}}

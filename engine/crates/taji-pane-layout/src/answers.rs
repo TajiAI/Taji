@@ -41,6 +41,13 @@ pub struct Answer {
     #[serde(default)]
     pub focus_seq: u64,
     pub lease: Option<Lease>,
+    /// How many times a draft was revised in it, its code being no value here;
+    /// in memory alone, as a draft is.
+    #[serde(skip)]
+    pub redrawn: u32,
+    /// As [`KindPane::unread`].
+    #[serde(skip)]
+    pub unread: Option<String>,
 }
 
 /// The answer of `answers` focused last.
@@ -99,7 +106,7 @@ impl Desk {
 
 impl Desks {
     /// Open an answer on desk `desk` under a minted id, shown; with [`HELD`]
-    /// held, the least recently focused ends first.
+    /// held, the least recently focused ends first and is answered beside it.
     ///
     /// # Errors
     /// [`PaneLayoutError::NoActivePane`] for a desk not held.
@@ -111,13 +118,12 @@ impl Desks {
         chat: Option<String>,
         lease: Option<Lease>,
         now: i64,
-    ) -> Result<u32, PaneLayoutError> {
+    ) -> Result<(u32, Option<Answer>), PaneLayoutError> {
         let (desk, next) = self.desk_and_counter(desk)?;
-        if desk.answers.len() >= HELD
-            && let Some(at) = (0..desk.answers.len()).min_by_key(|&i| desk.answers[i].focused())
-        {
-            desk.answers.remove(at);
-        }
+        let ended = (desk.answers.len() >= HELD)
+            .then(|| (0..desk.answers.len()).min_by_key(|&i| desk.answers[i].focused()))
+            .flatten()
+            .map(|at| desk.answers.remove(at));
         let pane_id = mint(next);
         let focus_seq = next_focus(&desk.answers);
         desk.answers.push(Answer {
@@ -129,8 +135,10 @@ impl Desks {
             last_focus_utc: now,
             focus_seq,
             lease,
+            redrawn: 0,
+            unread: None,
         });
-        Ok(pane_id)
+        Ok((pane_id, ended))
     }
 
     /// Dock answer `pane` on desk `desk` as a [`KindPane`] under its own id,
@@ -151,9 +159,10 @@ impl Desks {
         let (desk, next) = self.desk_and_counter(desk)?;
         let at = (desk.answers.iter().position(|a| a.pane_id == pane))
             .ok_or(TreeError::UnknownPane(pane))?;
-        let (kind, props) = (
+        let (kind, props, unread) = (
             desk.answers[at].kind.clone(),
             desk.answers[at].props.clone(),
+            desk.answers[at].unread.clone(),
         );
         desk.add_pane(
             pane,
@@ -161,7 +170,14 @@ impl Desks {
             anchor,
             position,
             || mint(next),
-            |id| Box::new(KindPane { id, kind, props }),
+            |id| {
+                Box::new(KindPane {
+                    id,
+                    kind,
+                    props,
+                    unread,
+                })
+            },
         )?;
         Ok(desk.answers.remove(at))
     }
@@ -192,6 +208,7 @@ mod tests {
                 id,
                 kind: PaneKindRecord::Notes,
                 props: serde_json::Value::Null,
+                unread: None,
             })
         });
         grid.set_workspace_layout(Tree::single(id))
@@ -206,6 +223,7 @@ mod tests {
         desks
             .answer_add(desk, CARD(), json!({"study": "s1"}), None, None, now)
             .expect("the desk is held")
+            .0
     }
 
     fn desk(desks: &Desks, id: DeskId) -> &Desk {
@@ -220,6 +238,7 @@ mod tests {
                     id: r.pane_id,
                     kind: r.kind.clone(),
                     props: r.props.clone(),
+                    unread: None,
                 });
                 (r.pane_id, pane)
             })
@@ -316,6 +335,7 @@ mod tests {
         }
     }
 
+    /// One whose props cannot be read docks as unread, and why is never written.
     #[test]
     fn an_answer_ends_a_day_after_its_last_focus_unless_kept_as_a_pane() {
         let (mut desks, id) = desks();
@@ -332,11 +352,20 @@ mod tests {
         assert!(d.answers.is_empty());
 
         let answer = add(&mut desks, id, T0);
+        desks.get_mut(id).expect("held").answers[0].unread = Some("a newer part".into());
+        let said = |desks: &Desks| {
+            let record = serde_json::to_string(&capture(desk(desks, id)).1).expect("plain data");
+            (record.contains("s1"), record.contains("a newer part"))
+        };
+        assert_eq!(said(&desks), (true, false));
         let anchor = desk(&desks, id).layout.as_grid().expect("grid").pane_ids()[0];
         let kept = desks
             .answer_keep(id, answer, Some(anchor), Position::Right)
             .expect("docks");
         assert_eq!(kept.pane_id, answer);
+        assert_eq!(said(&desks), (true, false));
+        let unread = desk(&desks, id).unread();
+        assert_eq!(unread, [(answer, "a newer part".to_owned())].into());
         assert!(matches!(
             desks.answer_keep(id, answer, None, Position::Right),
             Err(PaneLayoutError::Tree(TreeError::UnknownPane(p))) if p == answer

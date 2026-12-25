@@ -1,5 +1,5 @@
 import { expect, jest, test } from "bun:test";
-import { autoStep, burst, detent, gateHint, holdsLanding, holdsOld, landOn, landing, lives, rungRatio, seriesOf, sessionSwitch, warmRungs } from "./autozoom";
+import { autoStep, burst, detent, gateHint, heldSwitch, holdsLanding, holdsOld, landOn, landing, lives, rungRatio, seriesOf, switchedTo, warmRungs } from "./autozoom";
 import { indexOf, timeAt } from "./frame";
 import type { Row } from "@taji/plugin";
 import { TimeScale } from "./timescale";
@@ -289,9 +289,8 @@ test("a change of session alone holds the rows drawn, no live frame of the new s
   time.size(W, regular.length);
   time.frame(200, 399);
   const [from, to] = [seriesOf("SPY", "5m", "regular"), seriesOf("SPY", "5m", "extended")];
-  expect(sessionSwitch(from, seriesOf("QQQ", "5m", "extended"), regular, regular, time)).toBeNull();
-  expect(sessionSwitch(from, seriesOf("SPY", "15m", "regular"), regular, regular, time)).toBeNull();
-  const held = sessionSwitch(from, to, regular, regular, time)!;
+  expect(heldSwitch(from, seriesOf("QQQ", "5m", "extended"), regular, regular, time)).toBeNull();
+  const held = heldSwitch(from, to, regular, regular, time)!;
   // Auto off does not end it; another symbol does.
   expect(lives(held, to, false)).toBe(true);
   expect(lives(held, seriesOf("QQQ", "5m", "extended"), false)).toBe(false);
@@ -304,9 +303,29 @@ test("a change of session alone holds the rows drawn, no live frame of the new s
   // It lands at the same bar width with the right edge on the same time.
   const edge = timeAt(regular, time.index(W));
   time.size(W, extended.length);
-  time.frame(...landing(held.was, extended, held.anchor, held.factor, W));
+  time.frame(...landing(held.was, extended, held.anchor, held.factor!, W));
   expect(time.spacing).toBeCloseTo(held.anchor.spacing, 6);
   expect(timeAt(extended, time.index(W))).toBeCloseTo(edge, 0);
+});
+
+test("an interval picked on one symbol holds the rows drawn until the new ones are whole, then takes the default frame; another symbol holds none", () => {
+  const fives = series(400, 300);
+  const time = new TimeScale();
+  time.size(1000, fives.length);
+  time.frame(200, 260);
+  const [five, hour, day] = [seriesOf("equity:SPY", "5m", "extended"), seriesOf("equity:SPY", "1h", "extended"), seriesOf("equity:SPY", "D", "")];
+  const held = heldSwitch(five, hour, fives, fives, time)!;
+  expect(holdsOld(held, hour, [], false, "1h")).toBe(true);
+  expect(holdsOld(held, hour, [], true, "1h")).toBe(false);
+  const before = time.window();
+  expect(landOn(time, held, series(100, 3600))).toBe(false);
+  expect(time.window()).toEqual(before);
+  expect(heldSwitch(five, seriesOf("equity:QQQ", "1h", "extended"), fives, fives, time)).toBeNull();
+  // Another interval before the first landed still holds the 5m's rows, the one held from picked back ends it, and so does another symbol.
+  expect(switchedTo(held, hour, day, fives, fives, time)).toMatchObject({ from: five, to: day });
+  expect(switchedTo(held, hour, five, fives, fives, time)).toBeNull();
+  expect(switchedTo(held, five, hour, fives, fives, time)).toBe(held);
+  expect(switchedTo(held, hour, seriesOf("equity:QQQ", "1h", "extended"), fives, fives, time)).toBeNull();
 });
 
 test("the detent is each band edge's last 15% in log spacing, deepest at the edge, nothing past it", () => {
@@ -349,7 +368,7 @@ test("a session switch keeps the newest bar's x and the bar's width whatever the
   const time = new TimeScale();
   time.size(1010, eth.length);
   const [spacing, lastX] = [time.spacing, time.x(90)];
-  const to = sessionSwitch(ids, back, rth, eth, time)!;
+  const to = heldSwitch(ids, back, rth, eth, time)!;
   time.size(1010, rth.length);
   landOn(time, to, rth);
   expect(time.spacing).toBeCloseTo(spacing, 9);
@@ -358,7 +377,7 @@ test("a session switch keeps the newest bar's x and the bar's width whatever the
   expect(time.window()[0]).toBeLessThan(-37.5);
   time.size(1010, rth.length);
   expect(time.x(27)).toBeCloseTo(lastX, 6);
-  const home = sessionSwitch(back, ids, eth, rth, time)!;
+  const home = heldSwitch(back, ids, eth, rth, time)!;
   time.size(1010, eth.length);
   landOn(time, home, eth);
   expect(time.spacing).toBeCloseTo(spacing, 9);
@@ -373,7 +392,7 @@ test("a plain switch onto a short history clamps at the default frame's room, th
   const time = new TimeScale();
   time.size(1010, eth.length);
   time.size(1010, rth.length);
-  landOn(time, sessionSwitch(seriesOf("ESZ26", "30m", "extended"), seriesOf("ESZ26", "30m", "regular"), rth, eth, time)!, rth);
+  landOn(time, heldSwitch(seriesOf("ESZ26", "30m", "extended"), seriesOf("ESZ26", "30m", "regular"), rth, eth, time)!, rth);
   expect(time.window()[0]).toBeLessThan(-37.5);
   time.size(1010, short.length);
   landOn(time, autoSwitch(eth, 40), short);
@@ -386,7 +405,7 @@ test("an AAPL session switch on a short history keeps its newest bar's x as a fu
   const time = new TimeScale();
   time.size(1010, ext.length);
   const lastX = time.x(39);
-  landOn(time, sessionSwitch(seriesOf("AAPL", "30m", "extended"), seriesOf("AAPL", "30m", "regular"), reg, ext, time)!, reg);
+  landOn(time, heldSwitch(seriesOf("AAPL", "30m", "extended"), seriesOf("AAPL", "30m", "regular"), reg, ext, time)!, reg);
   time.size(1010, reg.length);
   expect(time.x(24)).toBeCloseTo(lastX, 6);
 });
@@ -409,7 +428,7 @@ function switchedAt(from: Row[], to: Row[], t: number): number {
   time.frame(edge - 20, edge);
   expect(Math.abs(timeAt(from, time.index(time.w)) - t)).toBeLessThan(1);
   const [ids, next] = [seriesOf("AAPL", "30m", "a"), seriesOf("AAPL", "30m", "b")];
-  const sw = sessionSwitch(ids, next, to, from, time)!;
+  const sw = heldSwitch(ids, next, to, from, time)!;
   time.size(1010, to.length);
   landOn(time, sw, to);
   return timeAt(to, time.index(time.w));

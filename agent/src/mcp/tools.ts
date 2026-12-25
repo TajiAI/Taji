@@ -12,6 +12,7 @@ import {
   type Image,
   Interrupted,
   type Listed,
+  long,
   type Opened,
   NotListening,
   NotTaji,
@@ -27,7 +28,7 @@ import Ajv, { type ErrorObject, type ValidateFunction } from "ajv";
 
 /** The nodes an order verb's 202 names: a draft, an account, an order, a position. */
 const TRADE = /^trading\/([^/]+)\/(?:draft|account|orders\/[^/]+|positions\/[^/]+)$/;
-/** The one draft-placing route: its `rev` makes a retry idempotent. */
+/** The route an agent places by. */
 const DRAFT_PLACE = /^\/verb\/trading\/[^/]+\/draft\/place$/;
 /** The three order-opening doors: each takes a sender-minted UUIDv7 `intent_id` so retries place at most once. */
 const ORDER_DOOR = /^\/verb\/trading\/(?:orders\/[^/]+\/place|[^/]+\/draft\/place|[^/]+\/account\/market)$/;
@@ -79,7 +80,7 @@ function noting(wire: Wire, heard?: Set<string>): Wire {
     read: (path) => note(wire.read(path)),
     get: (route) => note(wire.get(route)),
     verb: (node, verb, body) => note(wire.verb(node, verb, body)),
-    post: (route, body) => note(wire.post(route, body)),
+    post: (route, body, signal) => note(wire.post(route, body, signal)),
   };
 }
 
@@ -184,6 +185,31 @@ export type TajiTools = {
  * request fails. `onGone` hears that Taji went away for good. A failed frame is
  * written to stderr, the stdio host's log.
  */
+/** How often a long call says it is still working. */
+export const PROGRESS_MS = 2_000;
+
+/** What a call of tool `name` with `args` is doing, as its progress says it; `undefined` for a call that answers at once. */
+export function phase(name: string, args: Record<string, unknown>): string | undefined {
+  if (name !== "call" && name !== "commit") return undefined;
+  const doing = typeof args.route === "string" ? long(`/${args.route.replace(/^\//, "")}`)?.doing : undefined;
+  const packages = (args.body as { packages?: Record<string, unknown> } | undefined)?.packages;
+  return doing === "Bundling" && packages && Object.keys(packages).length > 0 ? "Installing packages, then bundling" : doing;
+}
+
+/** MCP's `notifications/progress` for `token`: one now, then one each `everyMs` until the answer stops them. */
+export function progressing(
+  notify: (notification: { method: "notifications/progress"; params: Record<string, unknown> }) => Promise<void>,
+  token: string | number,
+  message: string,
+  everyMs = PROGRESS_MS,
+): () => void {
+  let progress = 0;
+  const tell = () => void notify({ method: "notifications/progress", params: { progressToken: token, progress: progress++, message } }).catch(() => undefined);
+  tell();
+  const timer = setInterval(tell, everyMs);
+  return () => clearInterval(timer);
+}
+
 export function tajiTools(opts: {
   port: number | (() => number);
   token: string;
@@ -243,7 +269,7 @@ export function tajiTools(opts: {
     read: (path) => authorized(() => taji.read(path)),
     get: (route) => authorized(() => taji.get(route)),
     verb: (node, verb, body) => authorized(() => taji.verb(node, verb, body)),
-    post: (route, body) => authorized(() => taji.post(route, body)),
+    post: (route, body, signal) => authorized(() => taji.post(route, body, signal)),
     changes: (...args) => taji.changes(...args),
   };
 
@@ -460,7 +486,7 @@ export function tajiTools(opts: {
     const verb = route.split("/").at(-1)!;
     const orders = `trading/${acct}/orders`;
     const order = intent ? `${orders}/${intent}` : node;
-    // A place's draft changes at once, and `account` always does: only the order's own frames answer, and a
+    // The draft a `rev` places changes at once, and `account` always does: only the order's own frames answer, and a
     // refusal framed on the draft or the verb's node.
     const changes = [order];
     const refusals = [order, node];
@@ -615,9 +641,11 @@ export function tajiTools(opts: {
     const heard = calling.getStore();
     const taji = heard ? noting(authed, heard) : authed;
     if (scope === "agent" && DRAFT_PLACE.test(route)) {
-      const rev = (body as { rev?: unknown } | undefined)?.rev;
-      if (typeof rev !== "string" || rev.trim().length === 0) {
-        throw new Error(`${route} requires the staged draft's \`rev\``);
+      const { rev, draft } = (body ?? {}) as { rev?: unknown; draft?: unknown };
+      if (!rev && !draft) {
+        throw new Error(
+          `${route}: send \`draft\`, every term of the order; or, to place what you staged in the user's ticket, its \`rev\``,
+        );
       }
     }
     let sentBody = body;

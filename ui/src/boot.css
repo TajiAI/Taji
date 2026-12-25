@@ -1,0 +1,12 @@
+/* The shell's outline `index.html` paints before the page's script has run, which React's first render replaces: the left
+   bar's and the top row's glass and the canvas card, at the frame's own sizes (`shell/frame.css`, `shell/side.css`). None
+   where the frame draws otherwise: a phone, and a window narrower than the main one can be (the Agent's, a mini-monitor). */
+.boot{height:100%;display:flex;gap:var(--frame-gap);box-sizing:border-box;padding:var(--frame-gap);background:var(--field)}
+.boot-side{flex:none;width:var(--frame-side)}
+.boot-frame{flex:1;min-width:0;display:flex;flex-direction:column;gap:var(--frame-gap)}
+.boot-top{flex:none;height:var(--frame-toolbar)}
+:is(.boot-side,.boot-top){border-radius:var(--r-chrome);background:var(--panel-lit),var(--panel-glass);box-shadow:var(--bar-edge)}
+.boot-card{flex:1;border-radius:var(--r-chrome);background:var(--surface-1)}
+@media (width < 900px){.boot-side{display:none}}
+@media (width < 580px),(pointer:coarse){.boot{display:none}}
+@media (forced-colors:active){:is(.boot-side,.boot-top,.boot-card){outline:1px solid CanvasText;outline-offset:-1px}}

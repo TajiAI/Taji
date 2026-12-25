@@ -1,11 +1,11 @@
 // The host's head on every pane, 28px: its title (a stock pane's served title, else the kind's word; none on a chart alone in its layout), a
 // stored table's badge and the kernel's sentence of the hosts each written plugin it folds reaches, or of the written plugin whose
-// product the pane shows (a lone chart's too), or one tab per pane of its stack, led by a mark on a written plugin's pane (on a fork, the
-// Taji pane it was forked from, and once that pane changed an act asking the agent what changed), a slot for the kind's own tools, `⋮` and `✕`; on the phone Expand
-// before `⋮`, into the phone's theatre.
+// product the pane shows (a lone chart's too), or one tab per pane of its stack, led by a mark on a written plugin's pane, whatever it reads,
+// saying Taji does not check what it draws (C1; on a fork, the Taji pane it was forked from, and once that pane changed an act asking the agent what changed), a slot for the kind's own tools, `⋮` and `✕`; on the phone Expand
+// before `⋮`, into the phone's theatre; in Taji's window Pop out there, into a mini-monitor.
 import { Menu } from "@base-ui/react/menu";
 import { Tabs } from "@base-ui/react/tabs";
-import { EllipsisVertical, Expand, GitCompareArrows, PenLine, ReceiptText, X } from "lucide-react";
+import { EllipsisVertical, Expand, GitCompareArrows, PenLine, PictureInPicture2, ReceiptText, X } from "lucide-react";
 import { useEffect, useState, type KeyboardEvent, type ReactNode } from "react";
 import { keyLabel, tipKeys, useKeymap } from "@taji/kit/shell/keymap";
 import { SHORTCUTS } from "@taji/kit/shell/shortcuts";
@@ -14,6 +14,7 @@ import { useCompact } from "@taji/kit/shell/compact";
 import { said as sentence } from "@taji/kit/trade/refusal";
 import { storedTableNode, type StoredTable } from "@taji/kit/state/study";
 import { ask, useNode, Versions } from "@taji/plugin";
+import { sayLine } from "@taji/plugin/window";
 import type { components } from "@taji/wire";
 import { askPrompt, paneMention, selectedObjects, selectionMention, useMention } from "../agent/composer";
 import { installedName, installedTip, upstreamOf, writtenBy, type PluginRow } from "./installed";
@@ -32,6 +33,41 @@ const MOVES: { dir: "left" | "right" | "up" | "down"; word: string; side: Side; 
   { dir: "up", word: "Move up", side: "above", key: "ArrowUp" },
   { dir: "down", word: "Move down", side: "below", key: "ArrowDown" },
 ];
+
+/** The mark on a written plugin's pane, on its head and its answer's: its id, that your agent wrote it, a fork's Taji pane, and that Taji
+ *  does not check the figures it draws (C1), keyed on its kind alone, never on what it reads. Nothing for any other pane. */
+export function WrittenMark({ kind }: { kind: string }) {
+  const writer = writtenBy(kind);
+  if (writer === null) return null;
+  const upstream = upstreamOf(writer);
+  const said = [
+    `${writer}, written by your agent${upstream ? `, forked from ${upstream.title}` : ""}.`,
+    upstream?.diverged && "Taji's has changed since.",
+    "Taji does not check the figures it draws.",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  return (
+    <span className="ph-written" data-eid="pane.written" role="img" aria-label={said} data-tip={said} data-tip-side="bottom" tabIndex={0}>
+      <PenLine size={16} strokeWidth={1.75} aria-hidden="true" />
+    </span>
+  );
+}
+
+/** Beside it on the same heads: that the plugin's panes may trade (`[ui] trades`), and what that lets them do. */
+export function TradesMark({ kind }: { kind: string }) {
+  const trades = useNode<PluginRow[], boolean>("plugins", (rows) => rows.some((row) => row.enabled && row.ui?.trades && row.ui.panes.some((one) => one.kind === kind))).data === true;
+  if (!trades) return null;
+  return (
+    <span className="ph-written" data-eid="pane.trades" role="img" aria-label="Trades" data-tip={TRADES} data-tip-side="bottom" tabIndex={0}>
+      <ReceiptText size={16} strokeWidth={1.75} aria-hidden="true" />
+    </span>
+  );
+}
+
+/** Taji's window pops a pane out (`window/src/preload.ts` `monitor`); a browser tab and a phone have none. */
+type Monitors = { open(ask: { desk: string; pane: number; title: string }): Promise<string | null>; setOnTop(pane: number, onTop: boolean): Promise<void> };
+export const monitors = () => (globalThis as { taji?: { monitor?: Monitors } }).taji?.monitor;
 
 /** A move's refusal as the kernel's sentence alone, as `gallery.said` says an add's. */
 export const told = (_: number, body: unknown) => sentence(body);
@@ -66,20 +102,20 @@ const reachesOf = (table: StoredTable) => [...new Set(table.columns.flatMap((col
 /** After the badge, on a pane's head and an answer's: the kernel's sentence naming the written plugin whose product the pane shows (`origin`),
  * which opens its versions (its key named on the focused pane, `here`); on a `taji.card` over a Desk custom's source, the trigger of that
  * custom's versions; else that of the hosts each written plugin a stored table folds reaches; nothing for any other pane. */
-export function Reach({ deskId, kind, props, origin, here, onSaid }: { deskId: string; kind: string; props: unknown; origin: Sourced | null | undefined; here: boolean; onSaid?: (line: string) => void }) {
+export function Reach({ deskId, kind, props, origin, here }: { deskId: string; kind: string; props: unknown; origin: Sourced | null | undefined; here: boolean }) {
   const folded = useNode<StoredTable, string>(storedTableNode(deskId, props), reachesOf).data;
   const reach = origin?.said ?? folded;
   const id = origin ? pluginOf({ origin }) : null;
   const custom = kind === "taji.card" ? bareIndicator(props) : null;
   if (custom)
     return (
-      <Versions base={`desk/${deskId}/indicators/${custom}`} tip={`Versions of ${custom}`} className="ph-reach" eid="pane.reach" keys={tipKeys("versions", { here })} onSaid={onSaid}>
+      <Versions base={`desk/${deskId}/indicators/${custom}`} tip={`Versions of ${custom}`} className="ph-reach" eid="pane.reach" keys={tipKeys("versions", { here })} onSaid={sayLine}>
         <span className="ph-reach-said">Written on this desk</span>
       </Versions>
     );
   if (!reach) return null;
   return id ? (
-    <Versions base={`plugins/${id}`} tip={reach} className="ph-reach" eid="pane.reach" keys={tipKeys("versions", { here })} onSaid={onSaid}>
+    <Versions base={`plugins/${id}`} tip={reach} className="ph-reach" eid="pane.reach" keys={tipKeys("versions", { here })} onSaid={sayLine}>
       <span className="ph-reach-said">{reach}</span>
     </Versions>
   ) : (
@@ -122,6 +158,7 @@ export default function PaneHead({
 }) {
   useKeymap();
   const phone = useCompact() === "compact";
+  const monitor = monitors();
   const [said, setSaid] = useState<string | null>(null);
   useEffect(() => {
     if (refusal) setSaid(refusal.line);
@@ -139,9 +176,6 @@ export default function PaneHead({
   const by = installedName(kind);
   const writer = writtenBy(kind);
   const upstream = writer === null ? null : upstreamOf(writer);
-  const forked = upstream ? `, forked from ${upstream.title}${upstream.diverged ? ". Taji's has changed since." : ""}` : "";
-  const written = writer === null ? undefined : `${writer}, written by your agent${forked}`;
-  const trades = useNode<PluginRow[], boolean>("plugins", (rows) => rows.some((row) => row.enabled && row.ui?.trades && row.ui.panes.some((one) => one.kind === kind))).data === true;
   const stack = popup ? null : stackOf(node.layout, paneId);
   const tabs = stack && stack.panes.length > 1 ? stack : null;
   const tree = node.layout.kind === "tree" ? node.layout.value : null;
@@ -168,16 +202,8 @@ export default function PaneHead({
 
   return (
     <div className="pane-head" data-eid="pane.head" data-drag="" onKeyDownCapture={onKey}>
-      {written && (
-        <span className="ph-written" data-eid="pane.written" role="img" aria-label={written} data-tip={written} data-tip-side="bottom" tabIndex={0}>
-          <PenLine size={16} strokeWidth={1.75} aria-hidden="true" />
-        </span>
-      )}
-      {trades && (
-        <span className="ph-written" data-eid="pane.trades" role="img" aria-label="Trades" data-tip={TRADES} data-tip-side="bottom" tabIndex={0}>
-          <ReceiptText size={16} strokeWidth={1.75} aria-hidden="true" />
-        </span>
-      )}
+      <WrittenMark kind={kind} />
+      <TradesMark kind={kind} />
       {upstream?.diverged && (
         <button
           type="button"
@@ -209,10 +235,10 @@ export default function PaneHead({
           </span>
           {item && <span className="ph-item" data-eid="pane.item">{item}</span>}
           <Badge badge={own?.badge} />
-          <Reach deskId={deskId} kind={kind} props={own?.props} origin={own?.origin} here={here} onSaid={setSaid} />
+          <Reach deskId={deskId} kind={kind} props={own?.props} origin={own?.origin} here={here} />
         </>
       ) : (
-        <Reach deskId={deskId} kind={kind} props={own?.props} origin={own?.origin} here={here} onSaid={setSaid} />
+        <Reach deskId={deskId} kind={kind} props={own?.props} origin={own?.origin} here={here} />
       )}
       {own?.from && <span className="ph-from" data-eid="pane.from" data-tip={`Built from ${own.from}`}>{own.from}</span>}
       <div className="ph-tools" data-eid="pane.tools">
@@ -224,6 +250,12 @@ export default function PaneHead({
       {phone && onMaximize && (
         <button type="button" className="ph-x" data-eid="pane.expand" aria-label={`Expand ${word}`} data-tip={`Expand ${word}`} onClick={onMaximize}>
           <Expand size={16} strokeWidth={1.75} aria-hidden="true" />
+        </button>
+      )}
+      {/* The Agent pane's own Pop out is its tool: `Frame` lays the conversation over it, which a mini-monitor has none of. */}
+      {!popup && monitor && kind !== "agent" && (
+        <button type="button" className="ph-x" data-eid="pane.popout" aria-label={`Pop out the ${word} pane`} data-tip="Pop out into a mini-monitor" onClick={() => say(monitor.open({ desk: deskId, pane: paneId, title: word }))}>
+          <PictureInPicture2 size={16} strokeWidth={1.75} aria-hidden="true" />
         </button>
       )}
       {!popup && (

@@ -787,7 +787,7 @@ pub struct Proposal {
     pub rationale: String,
     /// The fixed line shown under the draft, not paraphrased: the agent's, or `<who>'s pane staged this; sending is yours.`
     pub verbatim: String,
-    /// Each Desk custom the `agent` token had read when it last staged or edited this draft, oldest first, as `GET /read/approvals`' `origin` lists them, each badge as of that stage or edit; `[]` for none.
+    /// Each Desk custom the agent that staged this draft, and each agent that edited it since, had read by then, oldest first, as `GET /read/approvals`' `origin` lists them, each badge as of that stage or edit; `[]` for none.
     pub origin: Vec<crate::badge::Sourced>,
     /// The comparison the agent's stage named (`draft/stage`'s `compare`), kept through edits until one names `side`; `null` with none, and once the kernel no longer keeps it.
     pub instruments: Option<StagedCompare>,
@@ -950,7 +950,6 @@ pub fn payload(
         ));
     }
     let (clock, open) = (equity_session(now), taji_trading::next_open_words(now));
-    let venue = venue_name(&order.account);
     let header = header(&face, &staged.symbol);
     let Face {
         instrument,
@@ -1020,33 +1019,7 @@ pub fn payload(
             stats: stats(&order.kind, staged, size, qty, order.ref_price, per_point),
             gate: gate_rows(order, staged, waits),
             legs: legs(staged, drops.as_deref(), held.as_deref()),
-            notice: {
-                let session = if waits.is_some() {
-                    Some(format!(
-                        "{venue} can't attach take-profit/stop-loss to extended-hours orders. \
-                         This bracket goes live at the open, {open}."
-                    ))
-                } else {
-                    (whole && staged.queues_for_open(clock)).then(|| match staged.inferred.exec {
-                        Exec::Stp | Exec::StpLmt => format!(
-                            "{venue} holds this stop until the open, {open}; it can't trigger before then."
-                        ),
-                        // The person chose the regular session: the venue is not the reason.
-                        _ if staged.session == Some(EquitySession::Regular) => {
-                            format!("It queues for the open, {open}.")
-                        }
-                        _ => format!(
-                            "{venue} takes this order in the regular session only. \
-                             It queues for the open, {open}."
-                        ),
-                    })
-                };
-                let held = broken.map(|row| break_notice(row, instrument, &order.account));
-                match (session, held) {
-                    (Some(s), Some(h)) => Some(format!("{s} {h}")),
-                    (s, h) => s.or(h),
-                }
-            },
+            notice: notice(staged, &order.account, whole, broken, now),
             send,
             drops,
             discard: "Discard",
@@ -1064,6 +1037,59 @@ pub fn payload(
             .and_then(|limit| against(ticks.as_ref(), staged.inferred.side, limit, quote.as_ref())),
         quote,
     })))
+}
+
+/// The ticket's line on an order as it is sent, `whole` whether its row takes every pair: when the venue
+/// first works it, where that is not now, then a spread's exits Taji holds or its instrument's open break.
+fn notice(
+    staged: &Draft,
+    account: &str,
+    whole: bool,
+    broken: Option<&BreakRow>,
+    now: jiff::Timestamp,
+) -> Option<String> {
+    let (clock, open) = (equity_session(now), taji_trading::next_open_words(now));
+    let venue = venue_name(account);
+    let queues = whole && staged.queues_for_open(clock);
+    let session = if !staged.legs.is_empty() {
+        queues.then(|| {
+            format!(
+                "{venue} takes this order in the regular session only. It queues for the open, {open}."
+            )
+        })
+    } else if whole && staged.waits_for_open(clock) {
+        Some(format!(
+            "{venue} can't attach take-profit/stop-loss to extended-hours orders. \
+             This bracket goes live at the open, {open}."
+        ))
+    } else {
+        queues.then(|| match staged.inferred.exec {
+            Exec::Stp | Exec::StpLmt => format!(
+                "{venue} holds this stop until the open, {open}; it can't trigger before then."
+            ),
+            // The person chose the regular session: the venue is not the reason.
+            _ if staged.session == Some(EquitySession::Regular) => {
+                format!("It queues for the open, {open}.")
+            }
+            _ => format!(
+                "{venue} takes this order in the regular session only. \
+                 It queues for the open, {open}."
+            ),
+        })
+    };
+    let beside = if staged.legs.is_empty() {
+        broken.map(|row| break_notice(row, &staged.symbol.key(), account))
+    } else {
+        (!staged.exits.is_empty()).then(|| {
+            format!(
+                "Taji holds this spread's exits itself, at every venue, and only while Taji runs; {venue} rests the entry only."
+            )
+        })
+    };
+    match (session, beside) {
+        (Some(s), Some(b)) => Some(format!("{s} {b}")),
+        (s, b) => s.or(b),
+    }
 }
 
 /// `price` against `quote`'s side `side` trades at, in whole ticks of
@@ -1119,7 +1145,7 @@ fn venue_name(account: &str) -> &'static str {
 }
 
 /// What an open break on the drafted instrument means for the figures, and that the order is unaffected.
-fn break_notice(row: &BreakRow, symbol: &str, account: &str) -> String {
+pub(super) fn break_notice(row: &BreakRow, symbol: &str, account: &str) -> String {
     let venue = Brokerage::of_handle(account).map_or("the venue", Brokerage::name);
     let tail = format!(
         "Your order still goes to {venue}; the position and P&L shown here may be off until they agree."
@@ -1195,14 +1221,6 @@ fn spread_payload(
     track: Option<TrackFace>,
     ticks: Option<Ticks>,
 ) -> Ticket {
-    let clock = equity_session(now);
-    let session = staged.queues_for_open(clock).then(|| {
-        format!(
-            "{} takes this order in the regular session only. It queues for the open, {}.",
-            venue_name(&order.account),
-            taji_trading::next_open_words(now)
-        )
-    });
     let header = spread_header(&face);
     let Face {
         instrument,
@@ -1216,16 +1234,6 @@ fn spread_payload(
     let exits: &[intent::Tranche] = match &order.kind {
         OrderKind::Spread { exits, .. } => exits,
         OrderKind::Order { .. } => &[],
-    };
-    let held = (!exits.is_empty()).then(|| {
-        format!(
-            "Taji holds this spread's exits itself, at every venue, and only while Taji runs; {} rests the entry only.",
-            venue_name(&order.account)
-        )
-    });
-    let notice = match (session, held) {
-        (Some(s), Some(h)) => Some(format!("{s} {h}")),
-        (s, h) => s.or(h),
     };
     let word = exec_word.to_lowercase();
     let legs = order
@@ -1318,7 +1326,7 @@ fn spread_payload(
             can_send: sendable(verdict, &route),
             route,
             actor: actor_face(&staged.actor),
-            controls: controls(staged, clock),
+            controls: controls(staged, equity_session(now)),
             stats,
             gate,
             send: format!(
@@ -1326,7 +1334,7 @@ fn spread_payload(
                 at_2dp(price)
             ),
             legs,
-            notice,
+            notice: notice(staged, &order.account, true, None, now),
             drops: None,
             discard: "Discard",
         },
@@ -1376,17 +1384,21 @@ fn spread_header(face: &Face) -> String {
     )
 }
 
-/// A price after its word, ` 2.15`; nothing for an order that rests at none.
+/// A price after its word, ` 2.15`, to the digits it carries; nothing for an
+/// order that rests at none.
 fn at_2dp(price: Option<Decimal>) -> String {
-    price.map_or(String::new(), |p| format!(" {p:.2}"))
+    price.map_or(String::new(), |p| {
+        format!(" {p:.0$}", p.normalize().scale().max(2) as usize)
+    })
 }
 
-fn combos_of(q: Decimal) -> String {
-    format!(
-        "{} {}",
-        shares(q),
-        if q == Decimal::ONE { "combo" } else { "combos" }
-    )
+pub(super) fn combos_of(q: Decimal) -> String {
+    format!("{} combo{}", shares(q), plural(q))
+}
+
+/// What a noun counted `n` times ends with.
+pub(crate) fn plural(n: Decimal) -> &'static str {
+    if n == Decimal::ONE { "" } else { "s" }
 }
 
 /// `DAY`, `END OF WEEK`; a `Gtd` names its end, `GTD 2026-10-30`.
@@ -1505,14 +1517,14 @@ pub(crate) fn face(kind: &OrderKind) -> Option<Face> {
     })
 }
 
-/// What a quantity counts on `instrument`: a pair's in its base (`DOGE`).
-fn unit(item: &Subject) -> String {
+/// What `qty` counts on `instrument`: a pair's in its base (`DOGE`).
+fn unit(qty: Decimal, item: &Subject) -> String {
     match (item, item.class()) {
-        (_, Some(InstrumentClass::Equity)) => "shares".into(),
+        (_, Some(InstrumentClass::Equity)) => format!("share{}", plural(qty)),
         (
             _,
             Some(InstrumentClass::Future | InstrumentClass::FutureOption | InstrumentClass::Option),
-        ) => "contracts".into(),
+        ) => format!("contract{}", plural(qty)),
         (Subject::Instrument(Instrument::Crypto { pair }), _) => {
             pair.split('/').next().unwrap_or(pair).to_string()
         }
@@ -1534,17 +1546,17 @@ pub(crate) fn px(item: &Subject, price: Decimal) -> String {
 /// What one unit of distance costs, after a distance figure: " per share",
 /// " pts × $2 per contract", or " pts per contract" with no known point value.
 fn per_unit(item: &Subject, per_point: Option<Decimal>) -> String {
-    match (unit(item).as_str(), per_point) {
-        ("shares", _) => " per share".to_string(),
-        ("contracts", Some(pp)) => format!(" pts × ${} per contract", pp.normalize()),
-        ("contracts", None) => " pts per contract".to_string(),
+    match (unit(Decimal::ONE, item).as_str(), per_point) {
+        ("share", _) => " per share".to_string(),
+        ("contract", Some(pp)) => format!(" pts × ${} per contract", pp.normalize()),
+        ("contract", None) => " pts per contract".to_string(),
         _ => " per unit".to_string(),
     }
 }
 
 /// A quantity with its unit, grouped.
 pub(crate) fn sized(qty: Decimal, item: &Subject) -> String {
-    match unit(item).as_str() {
+    match unit(qty, item).as_str() {
         "" => shares(qty),
         unit => format!("{} {unit}", shares(qty)),
     }
@@ -2381,9 +2393,10 @@ pub(crate) mod tests {
 
     /// A pair's size reads in its base as the draft sends it (1.239 BTC is not
     /// 1.23); one sized in dollars says so, at its own decimals; and no row
-    /// sends its bracket.
+    /// sends its bracket. One of a thing is one share, one contract, and a
+    /// coin's name is never bent.
     #[test]
-    fn a_crypto_tickets_size_reads_in_its_base_as_it_is_sent() {
+    fn a_size_reads_in_its_own_unit_and_a_pairs_in_its_base_as_it_is_sent() {
         let mut draft = Draft::human(
             "crypto:BTC/USD".parse().unwrap(),
             d(50_000, 0),
@@ -2435,6 +2448,16 @@ pub(crate) mod tests {
             drops(&paired, &ProtectionCapability::default(), ACCOUNT, false).as_deref(),
             Some("alpaca_paper_0000 does not send a crypto bracket")
         );
+
+        for (qty, item, words) in [
+            (1, "equity:AAPL", "1 share"),
+            (10, "equity:AAPL", "10 shares"),
+            (1, "option:AAPL261218C00150000", "1 contract"),
+            (5, "option:AAPL261218C00150000", "5 contracts"),
+            (1, "crypto:DOGE/USD", "1 DOGE"),
+        ] {
+            assert_eq!(sized(d(qty, 0), &item.parse().unwrap()), words);
+        }
     }
 
     /// An equity reads on its rung's tick, a cent at $1 and over and a
@@ -3991,6 +4014,7 @@ pub(crate) mod tests {
             ) -> bool {
                 let quote = QuoteTick {
                     volume: None,
+                    day: None,
                     symbol: LEGS[leg].into(),
                     class: InstrumentClass::Option,
                     provider: taji_alpaca::provider(),
@@ -4582,7 +4606,7 @@ pub(crate) mod tests {
                 if place {
                     let _ = model.place(false).await;
                 } else {
-                    model.clear_draft();
+                    model.clear_draft(&Actor::Human).expect("cleared");
                 }
                 assert!(model.draft().is_none(), "{case}");
                 for (leg, quote) in [(0, (530, 550)), (1, (300, 310))] {

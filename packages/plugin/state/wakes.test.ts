@@ -12,6 +12,9 @@ await mockModule<typeof import("react")>("react", () => ({
   useEffect: (effect: () => void) => void effect(),
   useMemo: (make: () => unknown) => make(),
   useCallback: (fn: unknown) => fn,
+  // Outside a pane.
+  useContext: () => null,
+  useId: () => reader,
   useSyncExternalStore: (subscribe: (wake: () => void) => () => void, snapshot: () => unknown) => {
     const name = reader;
     stops.push(subscribe(() => (wakes[name] = (wakes[name] ?? 0) + 1)));

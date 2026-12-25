@@ -35,6 +35,8 @@ struct Drew {
 #[derive(Debug, Deserialize)]
 struct Shapes {
     rects: u64,
+    #[serde(default)]
+    marks: u64,
 }
 
 /// The `pane` step's line, none for a plugin with no `[[ui.panes]]`.
@@ -212,13 +214,16 @@ fn judged(d: &Drew) -> Option<String> {
             "fix what the pane throws or the Chart refuses, then run check again",
         ));
     }
-    d.shapes.as_ref().filter(|s| s.rects == 0).map(|_| {
-        fail(
-            "pane",
-            &format!("{word}'s Chart states \"rects\": 0"),
-            "serve rows its shapes function draws: fixtures/<product>.jsonl rows with a positive size column",
-        )
-    })
+    d.shapes
+        .as_ref()
+        .filter(|s| s.rects == 0 && s.marks == 0)
+        .map(|_| {
+            fail(
+                "pane",
+                &format!("{word}'s Chart states \"rects\": 0"),
+                "serve rows its shapes function draws: fixtures/<product>.jsonl rows with a positive size column",
+            )
+        })
 }
 
 #[cfg(test)]
@@ -389,7 +394,8 @@ reads = ["/get/screener"]
     }
 
     /// A plugin is a `[process]`, `[[ui.panes]]` or both: the pane step is none
-    /// of one with no pane, and a manifest with neither fails.
+    /// of one with no pane, a manifest with neither fails, and panes alone
+    /// compute nothing an expected answer could hold.
     #[test]
     fn plugin_check_needs_no_pane_beside_a_process_nor_a_process_beside_panes() {
         let m = Manifest::try_parse(
@@ -401,10 +407,34 @@ reads = ["/get/screener"]
         let dir = tempfile::tempdir().unwrap();
         let write = |text: &str| std::fs::write(dir.path().join("taji-plugin.toml"), text).unwrap();
         write(TOY);
-        assert!(super::super::manifest(dir.path()).is_ok());
+        assert!(super::super::manifest(dir.path(), taji_host::Kind::Dev).is_ok());
+
+        let case = dir.path().join("expected/bad");
+        std::fs::create_dir_all(&case).unwrap();
+        let answer = json!({
+            "product": "none",
+            "by": "hand",
+            "said": "not valid on pane",
+            "rows": [{"ts_utc": 1_769_731_200}]
+        });
+        std::fs::write(case.join("answer.json"), answer.to_string()).unwrap();
+        let with = With {
+            strict: true,
+            upto: super::super::Upto::Read,
+            kind: taji_host::Kind::Written { version: 0 },
+            ..With::default()
+        };
+        let said = super::super::report(dir.path(), &with).printed();
+        assert!(
+            said.iter().any(
+                |l| l == "FAIL expected: a pane computes nothing — put the case on its backend"
+            ),
+            "{said:?}"
+        );
+
         write("id = \"toy\"\nname = \"Toy\"\nversion = \"0.1.0\"\ntaji = \">=0.4, <0.5\"\n");
         assert_eq!(
-            super::super::manifest(dir.path()).unwrap_err(),
+            super::super::manifest(dir.path(), taji_host::Kind::Dev).unwrap_err(),
             "FAIL manifest: taji-plugin.toml has no [process] table and no [[ui.panes]] — add [process] run = [\"<its binary>\"], or [[ui.panes]] for a window-only plugin"
         );
     }

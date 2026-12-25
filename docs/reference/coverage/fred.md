@@ -14,4 +14,4 @@ Serves no instrument class; it reads `economic`.
 |---|---|
 | economic | sent / — / — |
 
-- offered off `https://fred.stlouisfed.org/docs/api/fred/` as of 2026-10-27 · the headline releases' dates and each series' observations at each ALFRED vintage, on Yahoo's calendar rows; never stored (FRED's terms) · releases nfp, cpi, ppi, jolts, eci, import_prices, claims, gdp, pce, trade, retail, housing_starts, new_home_sales, durable_goods, factory_orders, construction, industrial_production, fomc
+- offered off `https://fred.stlouisfed.org/docs/api/fred/` as of 2026-10-27 · the headline releases' dates and each series' observations at each ALFRED vintage, on the calendar source's rows; never stored (FRED's terms) · releases nfp, cpi, ppi, jolts, eci, import_prices, claims, gdp, pce, trade, retail, housing_starts, new_home_sales, durable_goods, factory_orders, construction, industrial_production, fomc

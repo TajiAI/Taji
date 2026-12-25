@@ -658,6 +658,14 @@ pub struct Skeleton {
     data_linked: Vec<ProviderId>,
 }
 
+impl Skeleton {
+    /// [`data_linked`] as of this skeleton.
+    #[must_use]
+    pub fn data_linked(&self) -> &[ProviderId] {
+        &self.data_linked
+    }
+}
+
 /// What `account`'s strategies in force set aside: the `capital_usd` of
 /// each `armed`, the rows whose orders the gate takes now.
 fn allocated(strategies: &[Strategy], account: &str) -> String {
@@ -1284,6 +1292,7 @@ mod tests {
             none["data"],
             json!({
                 "databento": null,
+                "fmp": null,
                 "fred": null,
                 "massive": null,
                 "unusual-whales": null

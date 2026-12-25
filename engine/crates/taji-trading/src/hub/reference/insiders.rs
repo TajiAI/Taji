@@ -27,12 +27,9 @@ fn new_york_day(at: i64) -> Option<NaiveDate> {
 /// The rows `body` holds as `provider`'s mapper reads them, first seen at
 /// `seen`.
 fn rows_of(body: &Value, provider: Option<ProviderId>, seen: i64) -> Vec<Row> {
-    super::picked(
-        provider,
-        DataProduct::InsiderTrades,
-        std::slice::from_ref(body),
-        seen,
-    )
+    let product = DataProduct::InsiderTrades;
+    let inputs = provider.map_or_else(Vec::new, |p| super::inputs(p, product, body));
+    super::picked(provider, product, &inputs, seen)
 }
 
 /// An open-market buy or sell: Table I's `P` or `S`.
@@ -101,15 +98,7 @@ fn return_since(rows: &mut [Row], closes: &HashMap<String, Decimal>) {
 /// `rows` kept by the ask's words: `kinds` and `roles` comma lists, a row
 /// kept by any; `min_value` on the value's magnitude; `insider` a CIK.
 fn kept(rows: Vec<Row>, words: &BTreeMap<String, String>) -> Vec<Row> {
-    let list = |word: &str| {
-        words.get(word).map(|v| {
-            v.split(',')
-                .map(str::trim)
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-        })
-    };
-    let (kinds, roles) = (list("kinds"), list("roles"));
+    let (kinds, roles) = (super::listed(words, "kinds"), super::listed(words, "roles"));
     let min_value = words
         .get("min_value")
         .and_then(|v| v.parse::<Decimal>().ok());
@@ -120,11 +109,11 @@ fn kept(rows: Vec<Row>, words: &BTreeMap<String, String>) -> Vec<Row> {
         .filter(|r| {
             kinds
                 .as_ref()
-                .is_none_or(|k| r.kind.as_ref().is_some_and(|w| k.contains(w)))
+                .is_none_or(|k| r.kind.as_deref().is_some_and(|w| k.contains(&w)))
         })
         .filter(|r| {
             roles.as_ref().is_none_or(|roles| {
-                roles.iter().any(|role| match role.as_str() {
+                roles.iter().any(|role| match *role {
                     "officer" => r.officer == Some(true),
                     "director" => r.director == Some(true),
                     "ten_percent" => r.ten_percent == Some(true),

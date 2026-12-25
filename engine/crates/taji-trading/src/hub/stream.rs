@@ -2023,6 +2023,7 @@ mod tests {
     fn aapl_quote(delayed: Option<bool>) -> QuoteTick {
         QuoteTick {
             volume: None,
+            day: None,
             symbol: "AAPL".into(),
             class: InstrumentClass::Equity,
             provider: taji_tradestation::provider(),

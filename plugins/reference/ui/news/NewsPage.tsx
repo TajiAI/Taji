@@ -1,15 +1,17 @@
 // The symbol news pane (opened from the dock, gallery, details' news card, or chart events): headlines for the named
 // symbol, or the pane's chart's symbol; a row opens the article.
 import { useState } from "react";
-import { classOf, itemOf, symbolsWord, textOf } from "@taji/kit/state/item";
-import { Unserved, useProduct, useRows, type DetailsRow, type PaneProps } from "@taji/plugin";
+import { classOf, itemOf, textOf } from "@taji/kit/state/item";
+import { Unserved, useDetails, useRows, type PaneProps, type RowsBody } from "@taji/plugin";
 import { openPane } from "@taji/plugin/window";
 import Card from "@taji/kit/ui/Card";
 import PageHead from "@taji/kit/ui/PageHead";
 import Article from "@taji/kit/ui/Article";
 import "./news.css";
+import { providersOf } from "@taji/kit/filings/rows";
 import { ago, latestNews, storiesOf, type Story } from "@taji/kit/news/rows";
 import { Logos } from "@taji/kit/ui/Logos";
+import Foot from "../Foot";
 import { subjectStore, usePaneSubject } from "../subject";
 
 const newsSubject = subjectStore<string>(() => openPane("news"));
@@ -19,14 +21,11 @@ export function showNews(symbol: string | null): void {
   newsSubject.show(symbol);
 }
 
-/** `symbol`'s news off `get/news`, empty while the read is pending or refused (`error`); the client's clock stamps the read. */
-export function useNews(symbol: string): { rows: Story[]; pending: boolean; error: Error | null; now: number } {
+/** `symbol`'s news off `get/news`, empty while the read is pending or refused (`error`), beside its `answer`; the client's clock stamps the read. */
+export function useNews(symbol: string): { rows: Story[]; pending: boolean; error: Error | null; now: number; answer: RowsBody | undefined } {
   const answer = useRows("news", symbol ? latestNews(symbol, 200) : null);
-  return { rows: storiesOf(answer.data), pending: answer.pending, error: answer.error, now: answer.at };
+  return { rows: storiesOf(answer.data), pending: answer.pending, error: answer.error, now: answer.at, answer: answer.data };
 }
-
-/** The page's `get/details` ask for its name: none on no symbol, which the route refuses. */
-export const detailsQuery = (symbol: string) => (symbol ? symbolsWord(itemOf("equity", symbol)) : null);
 
 export function NewsPane({ chart }: PaneProps) {
   const { picked, symbol: chartItem, pending } = usePaneSubject(newsSubject, chart);
@@ -43,8 +42,8 @@ export function NewsPane({ chart }: PaneProps) {
 }
 
 export default function NewsPage({ symbol }: { symbol: string }) {
-  const { rows, pending, error, now } = useNews(symbol);
-  const name = useProduct<DetailsRow | null>("details", detailsQuery(symbol)).data?.name ?? symbol;
+  const { rows, pending, error, now, answer } = useNews(symbol);
+  const name = useDetails(symbol && itemOf("equity", symbol)).data?.name ?? symbol;
   const [open, setOpen] = useState<number | null>(null);
   return (
     <div className="nw-page gpage" data-eid="news.page" role="region" aria-label={symbol ? `${symbol} news` : "News"}>
@@ -64,6 +63,7 @@ export default function NewsPage({ symbol }: { symbol: string }) {
           </Card>
         )}
       </div>
+      <Foot eid="news.source" product="news" item={symbol ? itemOf("equity", symbol) : undefined} by={providersOf(answer)} />
       <Article rows={rows} at={open} onAt={setOpen} />
     </div>
   );

@@ -13,13 +13,17 @@
 
 use crate::wire::Code;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use arrow::array::{Array, ArrayRef, ArrowPrimitiveType, AsArray, Float64Array, PrimitiveArray};
+use arrow::datatypes::{DataType, Float64Type, Int64Type, TimeUnit};
 use rust_decimal::Decimal;
 use sha2::{Digest, Sha256};
 
 use super::Reply;
 use super::answers;
 use super::data::bad_ask;
+use taji_trading::hub::listings;
 use taji_trading::hub::store::{self, Available, Custom, Kind, Origin, Provenance, Table};
 
 /// The largest file `register` reads. A desk's declared input is a table, not a
@@ -81,9 +85,15 @@ pub fn register_with(
             Err(reply) => return reply,
         },
     };
+    let span = table.as_ref().and_then(|table| {
+        let (first, last) = (table.rows.first()?, table.rows.last()?);
+        Some((first.0, last.0))
+    });
+    let (from_utc, to_utc) = span.unzip();
     // The same bytes under the same declaration as the newest version ARE
     // that version: the answer is it rather than a second copy. A changed
-    // file, rule, kind or column list is the next version under the name.
+    // file, rule, kind or column list is the next version under the name, and so
+    // is a file whose times read otherwise than an earlier release read them.
     // Held across find, write and commit: two registers of one name never
     // both pick the same next version.
     let lock = store::name_lock(cache, &ask.name);
@@ -96,7 +106,9 @@ pub fn register_with(
             custom.kind,
             &custom.available,
             &custom.columns,
-        ) == (&sha256, ask.kind, &ask.available, &values)
+            custom.from_utc,
+            custom.to_utc,
+        ) == (&sha256, ask.kind, &ask.available, &values, from_utc, to_utc)
     {
         return answered(held);
     }
@@ -139,11 +151,13 @@ pub fn register_with(
     provenance.rows = table.rows.len();
     if let Origin::Custom(custom) = &mut provenance.origin {
         custom.columns = values;
-        custom.from_utc = table.rows.first().map(|row| row.0);
-        custom.to_utc = table.rows.last().map(|row| row.0);
+        (custom.from_utc, custom.to_utc) = (from_utc, to_utc);
         // Rows past the last one held arrived now: `products::known_at` reads a
-        // late one from the minute it landed.
-        if let Some(prior) = prior {
+        // late one from the minute it landed. The arrivals of a version that read
+        // these same bytes to other times are at those times too: none is kept.
+        if let Some(prior) = prior
+            && (prior.sha256 != custom.sha256 || prior.to_utc == to_utc)
+        {
             custom.arrived = prior.arrived;
             if let (Some(after), Some(last)) = (prior.to_utc, custom.to_utc)
                 && last > after
@@ -326,64 +340,66 @@ fn table_of(
         .extension()
         .map(|word| word.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    let mut table = match extension.as_str() {
-        "csv" => csv(bytes)?,
-        "parquet" => parquet(path)?,
+    let (mut table, keep) = match extension.as_str() {
+        "csv" => {
+            let Table {
+                columns: names,
+                rows,
+            } = csv(bytes)?;
+            let (wanted, keep) = picked(&names, columns, available)?;
+            let rows = rows
+                .iter()
+                .map(|(ts, values)| (*ts, wanted.iter().map(|i| values[*i]).collect()))
+                .collect();
+            let columns = wanted.iter().map(|i| names[*i].clone()).collect();
+            (Table { columns, rows }, keep)
+        }
+        "parquet" => parquet(path, columns, available)?,
         other => {
             return Err(bad_ask(format!(
                 "{other:?}: a registration takes a .csv or a .parquet"
             )));
         }
     };
+    table.rows.sort_by_key(|row| row.0);
+    Ok((table, keep))
+}
+
+/// Which of the file's columns after the timestamp, `names`, the table holds,
+/// in the file's order, and the VALUE columns among them.
+fn picked(
+    names: &[String],
+    columns: Option<&[String]>,
+    available: Option<&Available>,
+) -> Result<(Vec<usize>, Vec<String>), Reply> {
+    let releases =
+        |name: &String| matches!(available, Some(Available::Column { column }) if column == name);
     // The availability column is not a value: it says when the row is
     // knowable, so it stays on the table and out of `columns`.
     let keep: Vec<String> = match columns {
         Some(named) => named.to_vec(),
-        None => table
-            .columns
-            .iter()
-            .filter(
-                |name| !matches!(available, Some(Available::Column { column }) if column == *name),
-            )
-            .cloned()
-            .collect(),
+        None => (names.iter().filter(|name| !releases(name)).cloned()).collect(),
     };
     for name in &keep {
-        if table.column(name).is_none() {
+        if !names.contains(name) {
             return Err(bad_ask(format!(
                 "no column {name:?}; the file carries {}",
-                table.columns.join(", ")
+                names.join(", ")
             )));
         }
     }
     if let Some(Available::Column { column: at }) = available
-        && table.column(at).is_none()
+        && !names.contains(at)
     {
         return Err(bad_ask(format!(
             "no column {at:?} to read availability off; the file carries {}",
-            table.columns.join(", ")
+            names.join(", ")
         )));
     }
-    // Every column the availability rule or a value needs, in the input's
-    // order, and nothing else.
-    let mut wanted: Vec<usize> = Vec::new();
-    for (i, name) in table.columns.iter().enumerate() {
-        let needed = keep.iter().any(|name_kept| name_kept == name)
-            || matches!(available, Some(Available::Column { column }) if column == name);
-        if needed {
-            wanted.push(i);
-        }
-    }
-    table = Table {
-        columns: wanted.iter().map(|i| table.columns[*i].clone()).collect(),
-        rows: table
-            .rows
-            .iter()
-            .map(|(ts, values)| (*ts, wanted.iter().map(|i| values[*i]).collect()))
-            .collect(),
-    };
-    table.rows.sort_by_key(|row| row.0);
-    Ok((table, keep))
+    let wanted = (0..names.len())
+        .filter(|&i| keep.contains(&names[i]) || releases(&names[i]))
+        .collect();
+    Ok((wanted, keep))
 }
 
 /// What a registered table must be to be served: rows, a timestamp each, and
@@ -487,65 +503,99 @@ fn instant(cell: &str) -> Option<i64> {
         .map(jiff::Timestamp::as_second)
 }
 
-/// A parquet's first column as the timestamp, the rest as f64 — the same shape
-/// the csv reader answers.
-fn parquet(path: &Path) -> Result<Table, Reply> {
-    use polars::prelude::*;
-
-    let frame = PlRefPath::try_from_path(path)
-        .and_then(|p| LazyFrame::scan_parquet(p, ScanArgsParquet::default()))
-        .and_then(polars::prelude::LazyFrame::collect)
-        .map_err(|e| bad_ask(format!("{}: {e}", path.display())))?;
-    let names: Vec<String> = frame
-        .get_column_names()
-        .iter()
-        .map(|name| name.to_string())
+/// A parquet's first column as the timestamp and those of the rest [`picked`]
+/// takes as f64: the table and its VALUE columns.
+fn parquet(
+    path: &Path,
+    columns: Option<&[String]>,
+    available: Option<&Available>,
+) -> Result<(Table, Vec<String>), Reply> {
+    let file = listings::parquet(path).map_err(|e| bad_ask(format!("{}: {e}", path.display())))?;
+    let names: Vec<String> = (file.schema().fields().iter())
+        .map(|field| field.name().clone())
         .collect();
-    let [stamp, values @ ..] = names.as_slice() else {
+    let Some((stamp, values)) = names.split_first().filter(|(_, rest)| !rest.is_empty()) else {
         return Err(bad_ask(
             "the parquet needs a timestamp column and at least one value column",
         ));
     };
-    let bad = |e: PolarsError| bad_ask(format!("{}: {e}", path.display()));
-    let column = |name: &str, dtype: &DataType| {
-        frame
-            .column(name)
-            .and_then(|column| column.cast(dtype))
-            .map_err(bad)
-    };
-    // A parquet timestamp is either an instant (microseconds) or
-    // already UTC seconds; casting the instant to `i64` gives
-    // its own unit, so the unit is read off the dtype rather than guessed.
-    let micros = matches!(
-        frame.column(stamp).map(|column| column.dtype().clone()),
-        Ok(DataType::Datetime(..))
-    );
-    let stamps = column(stamp, &DataType::Int64)?;
-    let stamps: Vec<i64> = stamps
-        .i64()
-        .map_err(bad)?
-        .into_no_null_iter()
-        .map(|raw| {
-            if micros {
-                raw.div_euclid(1_000_000)
-            } else {
-                raw
-            }
-        })
-        .collect();
-    let mut held: Vec<Vec<f64>> = Vec::new();
-    for name in values {
-        let cast = column(name, &DataType::Float64)?;
-        held.push(cast.f64().map_err(bad)?.into_no_null_iter().collect());
+    if let Some((_, twice)) =
+        (names.iter().enumerate()).find(|(i, name)| names[..*i].contains(name))
+    {
+        return Err(bad_ask(format!("two columns are named {twice:?}")));
     }
-    Ok(Table {
-        columns: values.to_vec(),
-        rows: stamps
-            .iter()
-            .enumerate()
-            .map(|(i, ts)| (*ts, held.iter().map(|column| column[i]).collect()))
+    let (wanted, keep) = picked(values, columns, available)?;
+    let stamps = instants(stamp, file.column(0))?;
+    let held = (wanted.iter())
+        .map(|&i| numbers(&values[i], file.column(i + 1)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let table = Table {
+        columns: wanted.iter().map(|&i| values[i].clone()).collect(),
+        rows: (stamps.values().iter().enumerate())
+            .map(|(i, ts)| (*ts, held.iter().map(|column| column.value(i)).collect()))
             .collect(),
-    })
+    };
+    Ok((table, keep))
+}
+
+/// A parquet column as the UTC second each of its instants falls in: a
+/// timestamp of any unit (UTC where it states no zone), a date's midnight UTC,
+/// or a number of seconds.
+fn instants(name: &str, column: &ArrayRef) -> Result<PrimitiveArray<Int64Type>, Reply> {
+    let cells = match column.data_type() {
+        DataType::Timestamp(unit, _) => {
+            let per = match unit {
+                TimeUnit::Second => 1,
+                TimeUnit::Millisecond => 1_000,
+                TimeUnit::Microsecond => 1_000_000,
+                TimeUnit::Nanosecond => 1_000_000_000,
+            };
+            cast::<Int64Type>(column)?.unary(|at| at.div_euclid(per))
+        }
+        DataType::Date32 => cast::<Int64Type>(column)?.unary(|day| day * 86_400),
+        kind if kind.is_integer() => cast(column)?,
+        kind if kind.is_numeric() => {
+            let seconds: Float64Array = cast::<Float64Type>(column)?.unary(f64::floor);
+            cast(&(Arc::new(seconds) as ArrayRef))?
+        }
+        kind => {
+            return Err(bad_ask(format!(
+                "column {name:?} is {kind}, not a timestamp: a timestamp, a date or UTC seconds"
+            )));
+        }
+    };
+    whole(name, cells, "timestamp")
+}
+
+/// A parquet column as f64, a boolean 0 or 1.
+fn numbers(name: &str, column: &ArrayRef) -> Result<Float64Array, Reply> {
+    let kind = column.data_type();
+    if !kind.is_numeric() && *kind != DataType::Boolean {
+        return Err(bad_ask(format!("column {name:?} is {kind}, not a number")));
+    }
+    whole(name, cast(column)?, "number")
+}
+
+fn cast<T: ArrowPrimitiveType>(column: &ArrayRef) -> Result<PrimitiveArray<T>, Reply> {
+    arrow::compute::cast(column, &T::DATA_TYPE)
+        .map(|cells| cells.as_primitive::<T>().clone())
+        .map_err(|e| bad_ask(e.to_string()))
+}
+
+/// `cells` where every one holds a `what`: a null is refused as the csv
+/// refuses an empty cell, naming its row.
+fn whole<T: ArrowPrimitiveType>(
+    name: &str,
+    cells: PrimitiveArray<T>,
+    what: &str,
+) -> Result<PrimitiveArray<T>, Reply> {
+    match (0..cells.len()).find(|&i| cells.is_null(i)) {
+        Some(i) => Err(bad_ask(format!(
+            "row {}: column {name:?} holds no {what}",
+            i + 1
+        ))),
+        None => Ok(cells),
+    }
 }
 
 #[cfg(test)]
@@ -626,7 +676,8 @@ mod tests {
     /// recognised by the bytes AND the declaration. Both the same answer the same id;
     /// changed bytes, the same bytes under another availability rule, and the same under
     /// other value columns are each the next version, listed beside the last with its own
-    /// rule. The file's sha256 is the bytes' own on every row.
+    /// rule. The file's sha256 is the bytes' own on every row. The same bytes a release
+    /// before read to other times are the next version too, with no arrival of those times.
     #[test]
     fn a_changed_file_rule_or_columns_is_a_new_version_beside_the_last() {
         let at = Registered::new();
@@ -721,6 +772,25 @@ mod tests {
             other["dataset_id"], value["dataset_id"],
             "the same bytes under other value columns are a new id"
         );
+
+        let mut misread = store::find_custom(at.cache.path(), "vix1d", None).expect("the newest");
+        misread.id = store::custom_id("misread", 1);
+        if let Origin::Custom(custom) = &mut misread.origin {
+            (custom.name, custom.version) = ("misread".into(), 1);
+            (custom.from_utc, custom.to_utc) = (Some(JAN_2 / 1000), Some(JAN_2 / 1000));
+            custom.arrived = vec![[0, NOW - 60]];
+        }
+        let table = Table {
+            columns: vec!["other".into()],
+            rows: vec![(JAN_2 / 1000, vec![1.0])],
+        };
+        store::write_table(at.cache.path(), &misread, &table).expect("the misread version");
+        let (status, right) = at.post(&at.body(json!({"name": "misread", "columns": ["other"]})));
+        assert_eq!((status, &right["version"]), (200, &json!(2)), "{right}");
+        assert_eq!(right["sha256"], misread.custom().expect("custom").sha256);
+        assert_eq!(right["to_utc"], other["to_utc"], "{right}");
+        let right = store::find_custom(at.cache.path(), "misread", None).expect("version 2");
+        assert!(right.custom().expect("custom").arrived.is_empty());
     }
 
     /// A file in the state dir, by its absolute path or through a symlink in the
@@ -892,9 +962,11 @@ mod tests {
     /// its line, a relative path never leaves the desk, rows need an availability
     /// rule that reads, a column of it that is not there is refused at registration,
     /// and a member the type does not name before the file is read. The last row's
-    /// file, asked for with nothing amiss, registers, and a `file` needs no rule.
+    /// file, asked for with nothing amiss, registers, and a `file` needs no rule. A
+    /// parquet registers each kind of timestamp at its second and each kind of number
+    /// as f64, off the one file named, in its order; what it cannot is refused as well.
     #[test]
-    fn a_registration_refuses_in_words_that_say_what_to_fix() {
+    fn a_registration_reads_each_cell_or_refuses_in_words_that_say_what_to_fix() {
         let at = Registered::new();
         let undated = "ts,value\n2024-01-02,13.2\n";
         let dated = "ts,value\n1704153600,13.2\n";
@@ -976,9 +1048,92 @@ mod tests {
                 (400, "bad_ask"),
                 None,
             ),
+            (
+                "a null timestamp",
+                "SELECT * FROM (VALUES (1704153600, 1.5), (NULL, 2.5)) AS t(ts, value)",
+                json!({"path": "in.parquet"}),
+                (400, "bad_ask"),
+                Some("row 2: column \"ts\" holds no timestamp"),
+            ),
+            (
+                "a null value",
+                "SELECT * FROM (VALUES (1704153600, 1.5), (1704240000, NULL)) AS t(ts, value)",
+                json!({"path": "in.parquet"}),
+                (400, "bad_ask"),
+                Some("row 2: column \"value\" holds no number"),
+            ),
+            (
+                "seconds past any instant",
+                "SELECT 18446744073709551615::UBIGINT AS ts, 1.5 AS value",
+                json!({"path": "in.parquet"}),
+                (400, "bad_ask"),
+                Some("row 1: column \"ts\" holds no timestamp"),
+            ),
+            (
+                "a timestamp of text",
+                "SELECT '2024-01-02T00:00:00Z' AS ts, 1.5 AS value",
+                json!({"path": "in.parquet"}),
+                (400, "bad_ask"),
+                Some("column \"ts\" is Utf8, not a timestamp: a timestamp, a date or UTC seconds"),
+            ),
+            (
+                "a value of text",
+                "SELECT 1704153600 AS ts, '13.2' AS value",
+                json!({"path": "in.parquet"}),
+                (400, "bad_ask"),
+                Some("column \"value\" is Utf8, not a number"),
+            ),
+            (
+                "an availability column of timestamps",
+                "SELECT 1704153600 AS ts, 1.5 AS value, DATE '2024-01-03' AS knowable",
+                json!({"path": "in.parquet", "available": {"column": "knowable"}}),
+                (400, "bad_ask"),
+                Some("column \"knowable\" is Date32, not a number"),
+            ),
+            (
+                "a column the parquet does not carry",
+                "SELECT 1704153600 AS ts, 1.5 AS value, 'x' AS note",
+                json!({"path": "in.parquet", "columns": ["close"]}),
+                (400, "bad_ask"),
+                Some("no column \"close\"; the file carries value, note"),
+            ),
+            (
+                "a parquet of timestamps alone",
+                "SELECT 1704153600 AS ts",
+                json!({"path": "in.parquet"}),
+                (400, "bad_ask"),
+                Some("at least one value column"),
+            ),
+            (
+                "a parquet of no rows",
+                "SELECT 1704153600 AS ts, 1.5 AS value WHERE false",
+                json!({"path": "in.parquet"}),
+                (400, "bad_ask"),
+                Some("has no rows"),
+            ),
+            (
+                "an empty file named a parquet",
+                "",
+                json!({"path": "in.parquet"}),
+                (400, "bad_ask"),
+                Some("too small to be a Parquet file"),
+            ),
+            (
+                "a csv named a parquet",
+                dated,
+                json!({"path": "in.parquet"}),
+                (400, "bad_ask"),
+                Some("No magic bytes found"),
+            ),
         ] {
-            at.wrote("vix1d.csv", file);
-            let (status, refused) = at.post(&at.body(extra));
+            let body = at.body(extra);
+            match body["path"].as_str().expect("a path") {
+                path if file.starts_with("SELECT") => {
+                    listings::write_parquet(file, &at.desk.join(path));
+                }
+                path => at.wrote(path, file),
+            }
+            let (status, refused) = at.post(&body);
             assert_eq!(
                 (status, refused["error"].as_str()),
                 (want.0, Some(want.1)),
@@ -992,9 +1147,157 @@ mod tests {
                     "{case}: {refused}"
                 );
             }
+            assert!(
+                !refused.to_string().contains("read_parquet"),
+                "{case}: {refused}"
+            );
         }
+        at.wrote("vix1d.csv", dated);
         let (status, held) = at.post(&at.body(json!({})));
         assert_eq!(status, 200, "{held}");
+
+        // Half a second before 1970 (its second, its day where that is the unit), then JAN_2.
+        let mut wrong = Vec::new();
+        for (unit, before, first) in [
+            ("TIMESTAMP_S", "1969-12-31 23:59:59", -1),
+            ("TIMESTAMP_MS", "1969-12-31 23:59:59.5", -1),
+            ("TIMESTAMP", "1969-12-31 23:59:59.5", -1),
+            ("TIMESTAMP_NS", "1969-12-31 23:59:59.5", -1),
+            ("TIMESTAMPTZ", "1969-12-31 23:59:59.5+00", -1),
+            ("TIMESTAMPTZ_NS", "1969-12-31 23:59:59.5+00", -1),
+            ("DATE", "1969-12-31", -86_400),
+            ("BIGINT", "-1", -1),
+            ("DOUBLE", "-0.5", -1),
+        ] {
+            let jan_2 = match unit {
+                "BIGINT" | "DOUBLE" => JAN_2.to_string(),
+                "DATE" => "2024-01-02".into(),
+                _ if unit.contains("TZ") => "2024-01-02 00:00:00+00".into(),
+                _ => "2024-01-02 00:00:00".into(),
+            };
+            listings::write_parquet(
+                &format!(
+                    "SELECT CAST(ts AS {unit}) AS ts, 1.5 AS value
+                     FROM (VALUES ('{before}'), ('{jan_2}')) AS t(ts)"
+                ),
+                &at.desk.join("units.parquet"),
+            );
+            let (status, read) = at.post(&at.body(json!({"path": "units.parquet"})));
+            if (status, &read["from_utc"], &read["to_utc"]) != (200, &json!(first), &json!(JAN_2)) {
+                wrong.push(format!(
+                    "{unit}: {status} {} to {}, not {first} to {JAN_2}",
+                    read["from_utc"], read["to_utc"]
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+
+        let two = "SELECT * FROM (VALUES (1704153600, 1.5), (1704153600, 2.5)) AS t(ts, value)";
+        let rows = |values: &[f64]| values.iter().map(|v| (JAN_2, vec![*v])).collect::<Vec<_>>();
+        let named = |names: &[&str]| names.iter().map(|n| (*n).to_string()).collect::<Vec<_>>();
+        let read = vec![
+            (
+                "each kind of number, in the file's order",
+                "in.parquet",
+                "SELECT 1704153600 AS ts, true AS z, 0.25::DECIMAL(18, 9) AS d, 7::UTINYINT AS i,
+                        0.5::FLOAT AS f, 'NaN'::DOUBLE AS a",
+                None,
+                named(&["z", "d", "i", "f", "a"]),
+                vec![(JAN_2, vec![1.0, 0.25, 7.0, 0.5, f64::NAN])],
+            ),
+            (
+                "a column no number, not asked for",
+                "in.parquet",
+                "SELECT 1704153600 AS ts, 'SPY' AS symbol, 1.5 AS value",
+                Some(named(&["value"])),
+                named(&["value"]),
+                rows(&[1.5]),
+            ),
+            (
+                "a quote in its name",
+                "it's.parquet",
+                two,
+                None,
+                named(&["value"]),
+                rows(&[1.5, 2.5]),
+            ),
+            (
+                "a bracket in its directory's name and its own",
+                "d[1]/a[b]c.parquet",
+                two,
+                None,
+                named(&["value"]),
+                rows(&[1.5, 2.5]),
+            ),
+            (
+                "a directory like a partition's",
+                "year=2024/in.parquet",
+                two,
+                None,
+                named(&["value"]),
+                rows(&[1.5, 2.5]),
+            ),
+        ];
+        // No name on Windows holds either.
+        let starred = cfg!(unix).then(|| {
+            (
+                "a star and a question mark in its name",
+                "a*b?.parquet",
+                two,
+                None,
+                named(&["value"]),
+                rows(&[1.5, 2.5]),
+            )
+        });
+        for dir in ["d[1]", "d1", "year=2024"] {
+            std::fs::create_dir(at.desk.join(dir)).expect("a directory of the desk");
+        }
+        // What each of those names matches as a pattern.
+        for decoy in ["d1/abc.parquet", "aXbX.parquet"] {
+            listings::write_parquet("SELECT 1 AS ts, 0.0 AS value", &at.desk.join(decoy));
+        }
+        let table = |path: &str, columns: Option<&[String]>| {
+            let path = at.desk.join(path);
+            let bytes = std::fs::read(&path).expect("the parquet");
+            table_of(&path, &bytes, columns, None)
+                .map_err(|refused| String::from_utf8_lossy(&refused.body).into_owned())
+        };
+        for (case, path, select, columns, held, want) in read.into_iter().chain(starred) {
+            listings::write_parquet(select, &at.desk.join(path));
+            let (got, keep) =
+                table(path, columns.as_deref()).unwrap_or_else(|e| panic!("{case}: {e}"));
+            assert_eq!((&got.columns, &keep), (&held, &held), "{case}");
+            // A NaN equals none: compared as printed.
+            assert_eq!(format!("{:?}", got.rows), format!("{want:?}"), "{case}");
+        }
+        // Rows of one instant past a row group, 122,880 rows, stand as the file has them.
+        listings::write_parquet(
+            "SELECT 1704153600 AS ts, i AS value FROM range(130000) AS t(i)",
+            &at.desk.join("in.parquet"),
+        );
+        let (long, _) = table("in.parquet", None).expect("a long parquet");
+        assert!((long.rows.iter().enumerate()).all(|(i, (_, v))| v[0] == i as f64));
+        // DuckDB writes no two such names, so the second is patched in: apart by case
+        // alone each is itself, and one name twice is refused.
+        for (other, want) in [
+            ("Close", Ok(named(&["close", "Close"]))),
+            ("close", Err("two columns are named \\\"close\\\"")),
+        ] {
+            let path = at.desk.join("in.parquet");
+            listings::write_parquet("SELECT 1704153600 AS ts, 1.5 AS close, 2.5 AS clos_", &path);
+            let mut bytes = std::fs::read(&path).expect("the parquet");
+            for i in 0..bytes.len() - 5 {
+                if &bytes[i..i + 5] == b"clos_" {
+                    bytes[i..i + 5].copy_from_slice(other.as_bytes());
+                }
+            }
+            std::fs::write(&path, bytes).expect("the renamed parquet");
+            match (table("in.parquet", None), want) {
+                (Ok((got, _)), Ok(want)) => assert_eq!(got.columns, want, "{other}"),
+                (Err(got), Err(want)) => assert!(got.contains(want), "{other}: {got}"),
+                (got, _) => panic!("{other}: {:?}", got.map(|(table, _)| table.columns)),
+            }
+        }
 
         at.wrote("notes.csv", "anything at all\n");
         let (status, filed) = at.post(&at.body(json!({

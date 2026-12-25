@@ -85,8 +85,9 @@ afterEach(async () => {
   sent.length = 0;
 });
 
-const day = (change: string | null, session: string, symbol = "equity:AAPL"): DayJson => ({
+const day = (change: string | null, session: string, symbol = "equity:AAPL"): DayJson & { provider: string } => ({
   symbol,
+  provider: "alpaca",
   last: "254.63",
   as_of: 1_790_000_000,
   prev_close: "250.3",
@@ -160,6 +161,21 @@ test("a seed answered after a fresher streamed row is dropped: the newer row sta
   expect([quoteOf("equity:MSFT")!.last, quoteOf("equity:MSFT")!.change]).toEqual(["260", "3"]);
 });
 
+test("a streamed book that states no price keeps the last one stated, whichever came first; the next price replaces it", async () => {
+  stops.push(...["AAPL", "MSFT"].map((ticker) => watchQuote(`equity:${ticker}`, true)));
+  await turn();
+  const [aapl, msft] = sent.filter((one) => one.type === "stream").map((one) => one.id!);
+  const booked = (ticker: string): DayJson => ({ ...day0(ticker), last: null, as_of: null, change: null, change_pct: null, session: "post" });
+  rows(`${aapl}.get`, day0("AAPL"));
+  rows(aapl!, booked("AAPL"));
+  rows(msft!, booked("MSFT"));
+  expect(quoteOf("equity:MSFT")).toMatchObject({ last: null });
+  rows(`${msft}.get`, day0("MSFT"));
+  for (const ticker of ["AAPL", "MSFT"]) expect(quoteOf(`equity:${ticker}`)).toMatchObject({ last: "254.63", as_of: 1_790_000_000, change: "4.33", session: "post" });
+  rows(aapl!, { ...day0("AAPL"), last: "255.00" });
+  expect(quoteOf("equity:AAPL")).toMatchObject({ last: "255", session: "regular" });
+});
+
 test("the watchlist's path seeds each symbol with a get, so a quiet or refused one still shows its last close", async () => {
   stops.push(watchQuotes(["equity:NVDA"]));
   await turn();
@@ -175,6 +191,22 @@ test("a stream refusal does not drop the seed's answer", async () => {
   live().frame({ type: "error", id: ask.id, status: 400, error: { error: "no_stream" } });
   live().frame({ type: "rows", id: get.id, cursor: null }, dayQuotesArrow([day("4.33", "closed", "TSLA")]));
   expect(quoteOf("equity:TSLA")!.change).toBe("4.33");
+});
+
+test("a symbol nobody lists: its stream opens live and frames nothing, so the seed's refusal is its day, through a later status, until a row comes", async () => {
+  stops.push(watchQuote("equity:ZLM", true));
+  await turn();
+  const ask = sent.find((one) => one.type === "stream" && one.symbols?.[0] === "equity:ZLM")!;
+  const get = sent.find((one) => one.type === "get")!;
+  live().frame({ type: "status", id: ask.id, symbol: "ZLM", provider: "yahoo", liveness: "live", delay_s: null });
+  expect(quoteOf("equity:ZLM")).toBeUndefined();
+  live().frame({ type: "error", id: get.id, status: 502, error: { error: "vendor", reason: "yahoo answered no quote for ZLM" } });
+  expect(quoteOf("equity:ZLM")).toMatchObject({ last: null, refused: "yahoo answered no quote for ZLM", refused_code: "vendor" });
+  live().frame({ type: "status", id: ask.id, symbol: "ZLM", provider: "yahoo", liveness: "stale", delay_s: null });
+  expect(quoteOf("equity:ZLM")!.refused).toBe("yahoo answered no quote for ZLM");
+  rows(ask.id, day("5", "regular", "ZLM"));
+  expect(quoteOf("equity:ZLM")).toMatchObject({ change: "5" });
+  expect(quoteOf("equity:ZLM")!.refused).toBeUndefined();
 });
 
 test("a stream not live says why beside the seed's day: a refusal and its tag, a failed status, a lapse; a row clears it", async () => {
@@ -215,6 +247,44 @@ test("a closed socket keeps each day's figures marked lapsed and clears the book
   rows(askOf("equity:AAPL").id, day0("AAPL"));
   await turn();
   expect(quoteOf("equity:AAPL")!.lapsed).toBeUndefined();
+});
+
+test("a price from before a lapse never stands beside a live book: a row of a book alone after it asks the quote again, whose answer shows", async () => {
+  const booked: DayJson = { ...day0("AAPL"), last: null, as_of: null, change: null, change_pct: null, bid: "261.0", ask: "261.1" };
+  const fresh: DayJson = { ...day0("AAPL"), last: "261.05", change: "10.75" };
+  const lapse = (id: string) => live().frame({ type: "status", id, symbol: "AAPL", provider: "alpaca", liveness: "disconnected", error: "the stream closed" });
+  stops.push(watchQuote("equity:AAPL"));
+  await turn();
+  const { id } = askOf("equity:AAPL");
+  const gets = () => sent.filter((one) => one.type === "get").length;
+  rows(id, day0("AAPL"));
+  lapse(id);
+  expect(quoteOf("equity:AAPL")).toMatchObject({ last: "254.63", lapsed: "the stream closed" });
+  rows(id, booked);
+  expect(quoteOf("equity:AAPL")).toMatchObject({ last: null });
+  expect(quoteOf("equity:AAPL")!.lapsed).toBeUndefined();
+  expect(gets()).toBe(1);
+  rows(id, booked);
+  expect(gets()).toBe(1);
+  rows(`${id}.get`, fresh);
+  expect(quoteOf("equity:AAPL")).toMatchObject({ last: "261.05", change: "10.75" });
+
+});
+
+test("a socket reopened: the reread's price, answered before the stream's first row, is of after the lapse and stands beside its book", async () => {
+  stops.push(watchQuote("equity:AAPL", true));
+  await turn();
+  rows(askOf("equity:AAPL").id, day0("AAPL"));
+  jest.useFakeTimers();
+  live().onclose?.({ code: 1006 });
+  sent.length = 0;
+  await reopen();
+  const { id } = askOf("equity:AAPL");
+  rows(`${id}.get`, { ...day0("AAPL"), last: "262.00" });
+  rows(id, { ...day0("AAPL"), last: null, as_of: null, change: null, change_pct: null });
+  expect(quoteOf("equity:AAPL")).toMatchObject({ last: "262" });
+  expect(quoteOf("equity:AAPL")!.lapsed).toBeUndefined();
+  expect(sent.filter((one) => one.type === "get")).toHaveLength(1);
 });
 
 test("a vendor's lapse keeps the last figures too, with its words, and no book", async () => {
@@ -414,4 +484,15 @@ test("a frame that moves only the book wakes the book's reader and leaves the da
   expect(row.out).toBe(day!);
   expect(list.out).toBe(days);
   expect([row.renders, list.renders, book.renders]).toEqual([renders[0]!, renders[1]!, renders[2]! + 1]);
+});
+
+test("the window's own socket closed: a book alone after it never shows the price from before as live", async () => {
+  stops.push(watchQuote("equity:AAPL"));
+  await turn();
+  rows(askOf("equity:AAPL").id, day0("AAPL"));
+  jest.useFakeTimers();
+  live().onclose?.({ code: 1006 });
+  await reopen();
+  rows(askOf("equity:AAPL").id, { ...day0("AAPL"), last: null, as_of: null, change: null, change_pct: null, bid: "261.0", ask: "261.1" });
+  expect(quoteOf("equity:AAPL")).toMatchObject({ last: null });
 });

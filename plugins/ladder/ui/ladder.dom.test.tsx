@@ -3,6 +3,7 @@
 // last off the market socket, which a lapsed print or a delayed quote never is.
 import { afterEach, expect, jest, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fakeTimers } from "@taji/kit/test/clock";
 import { answerSettings, registerDom, until } from "@taji/kit/test/dom";
 import { install } from "@taji/plugin/test";
 
@@ -20,9 +21,9 @@ globalThis.fetch = (async (url: string, init?: RequestInit) => {
   return new Response(JSON.stringify({ error: "not_found" }), { status: 404 });
 }) as unknown as typeof fetch;
 answerSettings();
-const { barsArrow, dayQuotesArrow, live, ROW_ARROWS, sent } = await import("@taji/plugin/test");
+const { barsArrow, bindShell, dayQuotesArrow, live, ROW_ARROWS, sent } = await import("@taji/plugin/test");
 const { previewTrading } = await import("@taji/plugin/window");
-const { DEFAULT_ZONE } = await import("@taji/plugin");
+const { DEFAULT_ZONE, PaneSource } = await import("@taji/plugin");
 const { TRADING } = await import("@taji/plugin/window");
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
@@ -90,15 +91,18 @@ async function mounted(orders: unknown[] = []) {
   };
 }
 
-test("the head marks a delayed quote with its D, named by the kernel's provider and delay; a live quote none", async () => {
+test("with no book the head names who serves the quote, live or late, and how late; a book, its own provider alone", async () => {
   await mounted();
-  const head = () => document.querySelector<HTMLElement>('[data-eid="ladder.head"] [data-eid="ladder.delayed"]');
-  await act(async () => quote("95.00"));
+  const head = () => document.querySelector<HTMLElement>('[data-eid="ladder.head"] [data-eid="ladder.source"]');
   expect(head()).toBeNull();
+  await act(async () => (refuseBook("one: streams no equity depth"), quote("95.00")));
+  expect(head()?.textContent).toBe("alpaca");
   await act(async () => delayed());
-  expect([head()?.textContent, head()?.getAttribute("aria-label")]).toEqual(["D", "Delayed data: massive is 15 min delayed"]);
+  expect([head()?.textContent, head()?.querySelector(".chip")?.getAttribute("data-tip")]).toEqual(["massiveD· Delayed 15m", "Delayed data: massive is 15 min delayed"]);
   await act(async () => live().frame({ type: "status", id: streamId("quotes"), symbol: "AAPL", provider: "massive", liveness: "live", delay_s: null }));
-  expect(head()).toBeNull();
+  expect(head()?.textContent).toBe("alpaca");
+  await act(async () => (live().frame({ type: "status", id: streamId("depth"), symbol: "AAPL", provider: "deep", liveness: "live", delay_s: null }), bookOf(streamId("depth"), "11")));
+  expect(head()?.textContent).toBe("deep");
 });
 
 test("past the close the head's live last reads beside its own move since that close, not the regular session's", async () => {
@@ -143,7 +147,7 @@ test("a delayed print is no live last: its rung and the head carry the prints' D
   await act(async () => (close(97), late(), print("100.00")));
   expect(lastRow()?.dataset.price).toBe("100.00");
   expect(lastRow()?.querySelector('[data-eid="ladder.last_delayed"]')?.getAttribute("aria-label")).toMatch(/is 10 min delayed$/);
-  expect(document.querySelector('[data-eid="ladder.head"] [data-eid="ladder.delayed"]')).not.toBeNull();
+  expect(document.querySelector('[data-eid="ladder.head"] [data-eid="ladder.source"]')?.textContent).toBe("yahooD· Delayed 10m");
   await act(async () => document.querySelector<HTMLButtonElement>('[data-eid="ladder.bid"]')!.click());
   expect(posted).toEqual([]);
   expect(document.querySelector(".dm-said")?.textContent).toBe("No live last price");
@@ -151,7 +155,13 @@ test("a delayed print is no live last: its rung and the head carry the prints' D
   await act(async () => (live().frame({ type: "status", id: streamId("trades"), symbol: "AAPL", provider: "yahoo", liveness: "live", delay_s: null }), print("101.00")));
   expect(lastRow()?.dataset.price).toBe("101.00");
   expect(lastRow()?.querySelector(".chip")).toBeNull();
-  expect(document.querySelector('[data-eid="ladder.head"] [data-eid="ladder.delayed"]')).toBeNull();
+  expect(document.querySelector('[data-eid="ladder.head"] [data-eid="ladder.source"]')).toBeNull();
+});
+
+test("the head names a late book's own provider beside the late quote's", async () => {
+  await mounted();
+  await act(async () => (quote("95.00"), delayed(), live().frame({ type: "status", id: streamId("depth"), symbol: "AAPL", provider: "deep", liveness: "delayed", delay_s: 900 })));
+  expect(document.querySelector('[data-eid="ladder.source"]')?.textContent).toBe("deep and massiveD· Delayed 15m");
 });
 
 test("a stale quote is not a live last: the ladder sits on the bar's close, dims the price, and a one-click bar sends nothing", async () => {
@@ -300,7 +310,7 @@ test("a live feed whose rows stop says how long the book has had no update, and 
   const untall = tall();
   await mounted();
   await act(async () => (print("100.00"), quote("100.00")));
-  jest.useFakeTimers();
+  fakeTimers();
   try {
     const pass = (s: number) => act(async () => void jest.advanceTimersByTime(s * 1000));
     const said = () => document.querySelector('[data-eid="ladder.quiet"]')?.textContent;
@@ -384,6 +394,101 @@ test("the header names the one venue a book's scope states, and none otherwise",
   expect(venue()).toBe("1 venue · XNAS");
   await act(async () => live().frame({ type: "rows", id: depth().id, history: false, scope: { levels: null, venues: ["XNAS", "ARCX"] } } as never, rows()));
   expect(venue()).toBeNull();
+  untall();
+});
+
+/** Ladders on AAPL, one a pane, each pane's pick a provider (null Auto); `told` what each pane heard refused. */
+async function panes(...picks: (string | null)[]) {
+  sent.length = 0;
+  const told: (Error | null)[] = [];
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  client.setQueryData(["read", `${CHART}/view`], AAPL);
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={client}>
+        {picks.map((provider, i) => (
+          <PaneSource key={i} value={{ deskId: "d", paneId: i, product: "depth", provider, tell: ({ refusal }) => void told.push(refusal) }}>
+            <Ladder deskId="d" chart={CHART} place={`d/pick-${i}`} />
+          </PaneSource>
+        ))}
+      </QueryClientProvider>,
+    ),
+  );
+  await until(() => ["depth", "trades", "quotes"].every((product) => sent.some((one) => one.type === "stream" && one.product === product)));
+  unmount = () => act(async () => root.unmount());
+  return told;
+}
+const asksOf = (product: string) => sent.filter((one) => one.type === "stream" && one.product === product);
+const bookOf = (id: string, size: string) => live().frame({ type: "rows", id, history: false }, ROW_ARROWS["get/depth"]({ rows: [{ symbol: "AAPL", side: "bid", level: 0, price: "95.00", size, step: "0.01" }] }));
+const drawn = () => document.querySelectorAll('[data-eid="ladder.row"]').length;
+
+test("two ladders on one item with two pins make two depth streams, and the quote and prints beside them name no provider", async () => {
+  await panes("one", "two");
+  expect(asksOf("depth").map((one) => one.provider)).toEqual(["one", "two"]);
+  expect([...asksOf("quotes"), ...asksOf("trades")].map((one) => "provider" in one)).toEqual([false, false]);
+});
+
+test("the head names who serves a live book, on Auto as on a pin", async () => {
+  await panes(null);
+  const mark = () => document.querySelector('[data-eid="ladder.source"]')?.textContent;
+  expect(mark()).toBeUndefined();
+  await act(async () => live().frame({ type: "status", id: streamId("depth"), symbol: "AAPL", provider: "deep", liveness: "live", delay_s: null }));
+  await until(() => mark() !== undefined);
+  expect(mark()).toBe("deep");
+});
+
+const refuseBook = (reason: string) => live().frame({ type: "error", id: streamId("depth"), status: 501, error: { error: "not_served", reason } });
+const refusal = () => document.querySelector('[data-eid="ladder.refused"]')?.textContent ?? null;
+const sized = () => document.querySelector('[data-eid="ladder.bid"] .dm-size')?.textContent ?? null;
+
+test("a pin the book's stream refuses says why and draws no row, not the last book's nor the quote's; the pane hears it, and a taken stream draws again", async () => {
+  const untall = tall();
+  const told = await panes("one");
+  await act(async () => (print("95.00"), quote("95.00"), bookOf(streamId("depth"), "11")));
+  await until(() => sized() === "11");
+  await act(async () => refuseBook("one: serves no equity depth"));
+  await until(() => refusal() !== null);
+  expect([drawn(), refusal()]).toEqual([0, "One: serves no equity depth"]);
+  expect(told.map((one) => one?.constructor.name)).toContain("Refused");
+  await act(async () => (live().frame({ type: "status", id: streamId("depth"), symbol: "AAPL", provider: "one", liveness: "live", delay_s: null }), bookOf(streamId("depth"), "12")));
+  await until(() => sized() === "12");
+  expect(refusal()).toBeNull();
+  // A zoom asks the pin afresh: refused, it never falls back on the book of the zoom before.
+  await act(async () => document.querySelector<HTMLElement>('[data-eid="ladder.zoom_out"]')!.click());
+  expect(sized()).toBe("12");
+  await act(async () => refuseBook("one: serves no equity depth"));
+  await until(() => refusal() !== null);
+  expect(drawn()).toBe(0);
+  untall();
+});
+
+test("on Auto a book nobody linked streams says so with the way to link one, over the quote's best bid and ask; a source that streams it clears the line", async () => {
+  const untall = tall();
+  const opened: string[] = [];
+  const unbind = bindShell({ openView: (view) => void opened.push(view) });
+  const told = await panes(null);
+  await act(async () => (print("95.00"), quote("95.00"), refuseBook("one: streams no equity depth; two: streams no equity depth")));
+  await until(() => drawn() > 0);
+  expect(refusal()).toBe("No linked source streams a book for AAPLLink a source");
+  // The pane's own bar is a refused pick's.
+  expect(told).toEqual([]);
+  await act(async () => document.querySelector<HTMLElement>('[data-eid="ladder.link"]')!.click());
+  expect(opened).toEqual(["connections"]);
+  await act(async () => (live().frame({ type: "status", id: streamId("depth"), symbol: "AAPL", provider: "one", liveness: "live", delay_s: null }), bookOf(streamId("depth"), "12")));
+  await until(() => sized() === "12");
+  expect(refusal()).toBeNull();
+  unbind();
+  untall();
+});
+
+test("on Auto any other refusal of the book is said in the kernel's words", async () => {
+  const untall = tall();
+  await panes(null);
+  await act(async () => (print("95.00"), quote("95.00"), live().frame({ type: "error", id: streamId("depth"), status: 502, error: { error: "vendor", reason: "one: the book stream closed" } })));
+  await until(() => drawn() > 0);
+  expect(refusal()).toBe("One: the book stream closed");
+  expect(document.querySelector('[data-eid="ladder.link"]')).toBeNull();
   untall();
 });
 

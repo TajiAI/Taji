@@ -5,13 +5,17 @@ pub mod agent;
 pub mod agent_dispatch;
 pub mod annotation_apply;
 pub mod badge;
+pub mod behind;
 pub mod boot;
+mod calc;
 pub mod catalog;
 pub mod customs;
 pub mod data;
 pub mod desks_dir;
+pub mod drawing;
 pub mod entitlements;
 pub mod exit_trace;
+pub mod expected;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
 pub mod frozen;
@@ -21,6 +25,8 @@ pub mod indicators;
 pub mod install;
 pub mod instance;
 pub mod kernel;
+#[cfg(test)]
+mod made;
 pub mod native;
 pub mod opener;
 pub mod path_bands;
@@ -36,6 +42,7 @@ pub mod reach;
 pub mod recipe;
 pub mod recorder;
 pub mod report;
+pub mod requests;
 pub mod resources;
 pub mod restore_plan;
 pub mod seasonals;
@@ -70,8 +77,7 @@ pub(crate) const CRATE_DIR: &str = concat!(env!("TAJI_CHECKOUT"), "/engine/crate
 
 /// `read` run to its end on this thread, which no runtime drives: a door's,
 /// a plugin's or a blocking task's. A hub read inside spawns onto the hub's
-/// own runtime. No polars lazy `collect` may run inside `read`: polars calls
-/// `block_in_place`, which panics on a current-thread runtime.
+/// own runtime.
 pub fn block_on<F: std::future::Future>(read: F) -> F::Output {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()

@@ -42,6 +42,7 @@ bindKeys({
   dockApp: none,
   escape: closeTopmost,
   keep: none,
+  editOrder: none,
 });
 
 function Column() {

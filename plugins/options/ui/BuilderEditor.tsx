@@ -3,22 +3,29 @@
 // greeks), What-if and Greek, the payoff chart, the legs table (Strike, Type, Expiration, S/L, Size, Price; a leg's
 // details, Hide position, Remove position), Add position and Adjust positions, then Create strategy and Cancel. Every
 // figure is `options/payoff`'s for the draft's legs; every edit posts `draft/edit` (the last leg removed, or Cancel,
-// `draft/clear`). A dialog the account or stage moved under closes unsent, saying so.
+// `draft/clear`). A dialog the account or stage moved under closes unsent, saying so. The chain is read by expiry: the
+// listing, then every strike of each leg's.
 import { useEffect, useRef, useState } from "react";
-import { Act, DelayedChip, INDICATIVE, Logo, read as readNow, Refused, refusalLine, textOf, trackTerms, Updown, useChain, useNode, useScrollRegion, type ChainBody, type DraftVerb } from "@taji/plugin";
+import { Act, INDICATIVE, Logo, read as readNow, Refused, refusalLine, SourceMark, TAJI, textOf, trackTerms, Updown, useChain, useChainEach, usePin, usePinnedNode, useScrollRegion, type DraftVerb, type Expiry } from "@taji/plugin";
 import { Camera, ChevronLeft, Dropdown, enter, Eye, EyeOff, Float, Info, Menu, NOT_YET, Pencil, Plus, Popover, Settings, Trash2, useScoped, X, type DraftNode, type SpreadLeg } from "@taji/plugin/kit";
 import BuilderChart, { greekFigure } from "./BuilderChart";
 import { AddPosition, Adjust, WhatIfDialog } from "./BuilderDialogs";
 import type { useDraftDoor } from "./door";
+import { keyOf, lateOf } from "./chain";
 import { Title } from "./Filters";
 import { BASE_WHAT_IFS, draftKey, GREEKS, greekName, netOf, notSent, occOf, optionItem, optionOf, payoffPath, signedNet, sized, sizesOf, whatIfName, type Asked, type Greek, type PayoffAnswer, type WhatIf } from "./legs";
-import { BUILDER_CHAIN, greek as greekText, money, pct, price, shortDate, strikeText } from "./model";
+import { everyStrike, greek as greekText, LISTING, money, pct, price, shortDate, strikeText, workedOut } from "./model";
 import { DetailRows, Dte } from "./parts";
+import { seriesText } from "./surface";
 
 type Dialog = ({ kind: "add" | "adjust" } & Asked) | { kind: "whatif"; was: WhatIf | null };
 const NAMES = { add: "Add position", adjust: "Adjust positions" } as const;
+/** A leg's figures the kernel works out where its provider states none. */
+const MODELLED = ["iv", "delta", "theo", "gamma", "vega", "theta", "rho"];
 /** No leg hidden. */
 const SHOWN: ReadonlySet<number> = new Set();
+/** A refused read in the kernel's words; `refusal` the body a chain read names. */
+const wordsOf = (error: Error, refusal?: unknown) => (error instanceof Refused ? refusalLine(error.status, refusal ?? error.body) : error.message);
 
 export default function BuilderEditor({
   underlying: item,
@@ -52,10 +59,20 @@ export default function BuilderEditor({
   const qty = Number(draft?.qty ?? 1) || 1;
   const net = legs.length ? signedNet(draft?.net) : null;
   const path = payoffPath(legs, hidden, draft?.qty ?? null, net, whatIfs, greek);
-  const read = useNode<PayoffAnswer>(path);
+  const pin = usePin("chains");
+  const read = usePinnedNode<PayoffAnswer>("chains", path);
   const answer = path ? (read.data ?? null) : null;
-  const body: ChainBody | null = useChain(item, BUILDER_CHAIN).data ?? null;
-  const rows = body?.rows ?? [];
+  const listed = useChain(item, LISTING);
+  const listing = listed.data;
+  /** An Expiration pick waiting on its expiry's strikes, and what it was picked over. */
+  const [moving, setMoving] = useState<({ leg: number; to: Pick<Expiry, "expiry" | "root"> } & Asked) | null>(null);
+  const held = legs.map((leg) => optionOf(leg)!);
+  const dates = [...held, ...(moving ? [moving.to] : [])].filter((one, i, all) => all.findIndex((other) => keyOf(other) === keyOf(one)) === i);
+  // With no leg the first listed expiry is read, for its spot: a listing may state none (Schwab, IBKR, Yahoo).
+  const asks = dates.length > 0 ? dates : (listing?.expiries ?? []).slice(0, 1);
+  const reads = useChainEach(item, asks.map(everyStrike));
+  const bodies = reads.map((one) => one.data);
+  const rows = bodies.flatMap((body) => body?.rows ?? []);
 
   // The account, stage or draft moved under a dialog that writes: it closes unsent, saying why; its Apply asks again.
   const now: Asked = { account: door.account, stage: door.stage, draft: draftKey(legs, qty, net) };
@@ -82,7 +99,7 @@ export default function BuilderEditor({
   const openAdjust = () => {
     const n = ++asking.current;
     setPriced(null);
-    const whole = payoffPath(legs, new Set(), draft?.qty ?? null, net, [], null);
+    const whole = pin(payoffPath(legs, new Set(), draft?.qty ?? null, net, [], null));
     if (whole)
       void readNow(whole).then(
         (answer) => n === asking.current && setPriced(answer as PayoffAnswer),
@@ -90,7 +107,7 @@ export default function BuilderEditor({
       );
     setDialog({ kind: "adjust", ...now });
   };
-  const spot = body?.spot ?? null;
+  const spot = [...bodies, listing].find((body) => body?.spot != null)?.spot ?? null;
   const noSpot = legs.length === 0 && spot === null ? `No spot for ${underlying}` : null;
 
   const write = async (act: DraftVerb, patch: Record<string, unknown>) => {
@@ -110,14 +127,26 @@ export default function BuilderEditor({
           ? setSaid(`Not sent: no spot for ${underlying}`)
           : write("stage", { symbol: item, spot: spot.toFixed(2), legs: next, qty: String(combos), ...trackTerms() })
         : write("edit", { rev: draft?.rev, legs: next, ...(combos === qty ? {} : { qty: String(combos) }) });
-  const off = door.why !== null || busy;
+  const off = door.why !== null || busy || moving !== null;
   const why = door.why ?? undefined;
 
-  const expiries = (body?.expiries ?? []).filter((e) => e.root === underlying);
-  const strikesOf = (leg: SpreadLeg, expiry = optionOf(leg)?.expiry) =>
-    [...new Set(rows.filter((r) => r.expiry === expiry && r.right === optionOf(leg)?.right.toLowerCase()).map((r) => Number(r.strike)))].sort((a, b) => a - b);
+  const expiries = listing?.expiries ?? [];
+  const strikesOf = (leg: SpreadLeg, on: Pick<Expiry, "expiry" | "root"> = optionOf(leg)!) =>
+    [...new Set(rows.filter((r) => keyOf(r) === keyOf(on) && r.right === optionOf(leg)?.right.toLowerCase()).map((r) => Number(r.strike)))].sort((a, b) => a - b);
   const rowOf = (leg: SpreadLeg) => rows.find((r) => r.contract === occOf(leg));
   const withOption = (leg: SpreadLeg, patch: Partial<NonNullable<ReturnType<typeof optionOf>>>): SpreadLeg => ({ ...leg, instrument: optionItem({ ...optionOf(leg)!, ...patch }) });
+  // A picked expiry's strikes landed: the leg moves to the one nearest its own, unless the draft moved meanwhile.
+  useEffect(() => {
+    const landed = moving && reads[asks.findIndex((one) => keyOf(one) === keyOf(moving.to))];
+    if (!moving || !landed || (!landed.data && !landed.error)) return;
+    setMoving(null);
+    const why = notSent(moving, latest.current, "Expiration");
+    if (why) return setSaid(why);
+    if (!landed.data) return setSaid(wordsOf(landed.error!, landed.refusal));
+    const strike = Number(optionOf(legs[moving.leg]!)!.strike);
+    const near = strikesOf(legs[moving.leg]!, moving.to).reduce<number | null>((best, k) => (best === null || Math.abs(k - strike) < Math.abs(best - strike) ? k : best), null);
+    void edit(legs.map((one, k) => (k === moving.leg ? withOption(one, { expiry: moving.to.expiry, root: moving.to.root, strike: String(near ?? strike) }) : one)));
+  });
   const sizes = sizesOf(legs, qty);
   const resize = (i: number, size: number) => {
     const next = sized(legs, sizes.map((n, k) => (k === i ? size : n)));
@@ -215,7 +244,7 @@ export default function BuilderEditor({
 
   const details = (leg: SpreadLeg) => {
     const row = rowOf(leg);
-    const dte = expiries.find((e) => e.expiry === optionOf(leg)?.expiry)?.dte;
+    const dte = expiries.find((e) => keyOf(e) === keyOf(optionOf(leg)!))?.dte;
     const n = (v: string | undefined, d = 2) => (v === undefined ? "—" : greekText(Number(v), d));
     const items: [string, string][] = [
       ["IV", row?.iv === undefined ? "—" : pct(Number(row.iv))],
@@ -285,15 +314,11 @@ export default function BuilderEditor({
             </button>
             <Dropdown
               label="Expiration"
-              value={option.expiry}
+              value={keyOf(moving?.leg === i ? moving.to : option)}
               disabled={off}
               tip={why}
-              options={(expiries.length ? expiries.map((e) => e.expiry) : [option.expiry]).map((e) => ({ value: e, label: shortDate(e) }))}
-              onValueChange={(expiry) => {
-                const listed = strikesOf(leg, expiry);
-                const near = listed.reduce((best, k) => (Math.abs(k - Number(option.strike)) < Math.abs(best - Number(option.strike)) ? k : best), listed[0] ?? Number(option.strike));
-                void edit(legs.map((one, k) => (k === i ? withOption(one, { expiry, strike: String(near) }) : one)));
-              }}
+              options={(expiries.length ? expiries : [option]).map((e) => ({ value: keyOf(e), label: seriesText(e, expiries, shortDate) }))}
+              onValueChange={(key) => (setSaid(null), setMoving({ leg: i, to: expiries.find((e) => keyOf(e) === key) ?? option, ...now }))}
             />
             <button type="button" className={`ob-sl ${leg.side === "Buy" ? "long" : "short"} on`} data-eid="options.builder.leg.side" disabled={off} data-tip={why} onClick={() => void edit(legs.map((one, k) => (k === i ? { ...one, side: one.side === "Buy" ? "Sell" : "Buy" } : one)))}>
               {leg.side === "Buy" ? "Long" : "Short"}
@@ -331,7 +356,12 @@ export default function BuilderEditor({
     </div>
   );
 
-  const refused = read.error;
+  const refused = read.error && wordsOf(read.error);
+  // The chain's first refusal, but not where the payoff's line says it too, nor a pin not linked, which the pane says.
+  const unread = [listed, ...reads].find((one) => one.error);
+  const unlinked = (unread?.refusal as { error?: unknown } | null | undefined)?.error === "not_linked";
+  const chainSaid = unread?.error && !unlinked ? wordsOf(unread.error, unread.refusal) : null;
+  const line = said ?? (moving ? `Loading ${seriesText(moving.to, expiries, shortDate)} strikes` : chainSaid === refused ? null : chainSaid);
   return (
     <div className="ob-editor" data-eid="options.builder.editor">
       <div className="ob-scroll">
@@ -346,7 +376,15 @@ export default function BuilderEditor({
           </button>
         </div>
         {description && <p className="ob-line ob-desc">{description}</p>}
-        {answer?.delayed && <DelayedChip eid="options.builder.delayed" delay={{ provider: answer.provider, delay_s: answer.delay_s }} />}
+        {legs.length > 0 && (
+          <SourceMark
+            eid="options.builder.source"
+            product="chains"
+            item={item}
+            by={[answer?.provider, ...bodies.map((body) => body?.provider), legs.some((leg) => workedOut(rowOf(leg), MODELLED)) ? TAJI : null]}
+            delay={answer?.delayed ? { provider: answer.provider, delay_s: answer.delay_s } : lateOf(bodies)}
+          />
+        )}
         {answer?.feed === "indicative" && (
           <p className="ox-note" data-eid="options.builder.indicative">
             {INDICATIVE}
@@ -372,7 +410,7 @@ export default function BuilderEditor({
               </button>
             </div>
             {refused ? (
-              <p className="ox-said">{refused instanceof Refused ? refusalLine(refused.status, refused.body) : refused.message}</p>
+              <p className="ox-said">{refused}</p>
             ) : answer ? (
               <BuilderChart answer={answer} whatIfs={whatIfs} greek={greek} height={260} eid="options.builder.chart" />
             ) : path === null ? (
@@ -390,9 +428,9 @@ export default function BuilderEditor({
             Adjust positions
           </Act>
         )}
-        {said && (
+        {line && (
           <p className="ox-said" data-eid="options.builder.said">
-            {said}
+            {line}
           </p>
         )}
       </div>
@@ -424,7 +462,9 @@ export default function BuilderEditor({
       )}
       {dialog?.kind === "add" && (
         <AddPosition
-          body={body}
+          item={item}
+          expiries={listing?.expiries ?? []}
+          spot={spot}
           legs={legs}
           qty={qty}
           why={door.why}

@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { registerDom } from "@taji/kit/test/dom";
 import { install } from "@taji/plugin/test";
+import { screenWords } from "@taji/kit/screener/rows";
 import { READ } from "./query";
 
 registerDom();
@@ -47,6 +48,15 @@ const mount = async (client: QueryClient, place: string) => {
     },
   };
 };
+
+test("the head names the provider that ran the screen", async () => {
+  install();
+  const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false, staleTime: Infinity } } });
+  client.setQueryData(["read", READ + screenWords([], { field: "chg", dir: "desc" })], { rows: [mover("AAA", "10")], provider: "ranker" });
+  const one = await mount(client, "d1/40");
+  expect(one.host.querySelector('[data-eid="screener.source"]')?.textContent).toBe("ranker");
+  await one.unmount();
+});
 
 test("two places keep separate state across remounts, a new place opens on the last pick, and ill-shaped settings fall back", async () => {
   install();

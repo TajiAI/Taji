@@ -2,7 +2,8 @@ import type { DayQuote } from "@taji/plugin";
 
 export function Row(p: { item: string; quote: DayQuote | undefined }) {
   const q = p.quote;
-  const tone = q?.change?.startsWith("-") ? "var(--down)" : "var(--up)";
+  const move = Number((q?.change ?? "").replace("\u2212", "-"));
+  const tone = move < 0 ? "var(--down)" : move > 0 ? "var(--up)" : "inherit";
   return (
     <tr>
       <th>{p.item.replace("equity:", "")}</th>

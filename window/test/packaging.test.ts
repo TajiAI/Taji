@@ -1,14 +1,13 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { FuseV1Options } from "@electron/fuses";
-import forge from "../forge.config";
+import { FuseV1Options, getCurrentFuseWire } from "@electron/fuses";
+import { fuses, options } from "../packager";
 
 const ROOT = join(import.meta.dirname, "../..");
-const fuses = (forge.plugins[0] as unknown as { fusesConfig: Record<string, unknown> }).fusesConfig;
-const info = forge.packagerConfig.extendInfo as Record<string, unknown>;
-const download = (forge.packagerConfig as unknown as { download?: { checksums?: Record<string, string> } }).download;
+const info: Record<string, unknown> = options.extendInfo;
+const { checksums } = options.download;
 
 test("every fuse Electron's wire holds is set, and a fuse added by a bump fails the build", () => {
   expect(fuses.strictlyRequireAllFuses).toBe(true);
@@ -16,6 +15,26 @@ test("every fuse Electron's wire holds is set, and a fuse added by a bump fails 
     expect(fuses[FuseV1Options[name as keyof typeof FuseV1Options]]).toBeBoolean();
   }
   expect(fuses[FuseV1Options.EnableCookieEncryption]).toBe(true);
+});
+
+test("packaging flips each fuse of the binary it copied", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "taji-fuses-"));
+  try {
+    mkdirSync(join(dir, "resources/app"), { recursive: true });
+    for (const [platform, binary] of [
+      ["linux", "electron"],
+      ["win32", "electron.exe"],
+    ] as const) {
+      // The wire as Electron's binary holds it: @electron/fuses' sentinel, version 1, nine fuses, each at the opposite of Taji's.
+      const wire = Array.from({ length: 9 }, (_, fuse) => (fuses[fuse as FuseV1Options] ? "0" : "1")).join("");
+      writeFileSync(join(dir, binary), `\0dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX\u0001\u0009${wire}\0`);
+      await options.afterCopy[0]({ buildPath: join(dir, "resources/app"), platform, arch: "x64", electronVersion: "0" });
+      const { version: _, ...flipped } = await getCurrentFuseWire(join(dir, binary));
+      expect(Object.values(flipped).map((state) => String.fromCharCode(state as number))).toEqual([...wire].map((was) => (was === "0" ? "1" : "0")));
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("the app's usage strings are Taji's own, never Electron's generic ones", () => {
@@ -30,9 +49,8 @@ test("Electron downloads verify against the lockfile-pinned electron/checksums.j
     devDependencies: { electron: string };
   };
   const ver = pkg.devDependencies.electron;
-  expect(download?.checksums).toBeDefined();
-  expect(download?.checksums?.[`electron-v${ver}-win32-x64.zip`]).toMatch(/^[0-9a-f]{64}$/);
-  expect(download?.checksums?.[`electron-v${ver}-darwin-arm64.zip`]).toMatch(/^[0-9a-f]{64}$/);
+  expect(checksums[`electron-v${ver}-win32-x64.zip`]).toMatch(/^[0-9a-f]{64}$/);
+  expect(checksums[`electron-v${ver}-darwin-arm64.zip`]).toMatch(/^[0-9a-f]{64}$/);
 });
 
 test("release build inputs are pinned across mise, stage.sh, package.sh, platforms.yml and app.md", () => {

@@ -1,10 +1,13 @@
 // The window keys on an answer over the desk: ⌘S keeps the shown answer only while its frame is open, and ⌘⇧K asks about
 // that answer, not the grid pane under it. A DOM over a fake kernel that answers every verb and no read.
 import { registerDom, until } from "@taji/kit/test/dom";
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import type { LayoutNode } from "@taji/kit/shell/layout";
 
 registerDom("http://localhost/app/");
+// The clock a button that just changed holds its press by, moved by hand.
+let clock = 0;
+spyOn(performance, "now").mockImplementation(() => clock);
 const { act, createElement } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { mac } = await import("@taji/kit/shell/keymap");
@@ -70,6 +73,7 @@ async function mount(layout: LayoutNode = LAYOUT) {
       ),
     ),
   );
+  clock += 500;
   return root;
 }
 

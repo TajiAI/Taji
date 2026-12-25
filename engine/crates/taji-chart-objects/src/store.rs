@@ -2,7 +2,7 @@
 //! model.
 //!
 //! [`AnnotationSet`] pairs an item ([`Subject`]) with its [`ChartObjectState`] (the
-//! objects map + spatial index + undo log) — one set per `(desk, symbol)`.
+//! objects map + undo log) — one set per `(desk, symbol)`.
 //! Mutations flow through [`ChartCommand::apply`](crate::command::ChartCommand)
 //! targeting `set.state` exactly like any other `ChartObjectState`; this module
 //! adds only the READ side.
@@ -23,7 +23,7 @@ use crate::id::ObjectId;
 use crate::source::ObjectOwner;
 
 /// Per-item annotation storage: a [`Subject`] + its [`ChartObjectState`]
-/// (objects + spatial index + undo log). One set per `(desk, symbol)`.
+/// (objects + undo log). One set per `(desk, symbol)`.
 ///
 /// The `state` is mutated through the normal [`ChartCommand`](crate::command::ChartCommand)
 /// `apply` path; this wrapper just binds it to the symbol it belongs to so the
@@ -32,13 +32,13 @@ use crate::source::ObjectOwner;
 pub struct AnnotationSet {
     /// The instrument this set's annotations are anchored to.
     pub symbol: Subject,
-    /// The object map + spatial index + undo log for this symbol's annotations.
+    /// The object map + undo log for this symbol's annotations.
     pub state: ChartObjectState,
 }
 
 #[allow(clippy::new_without_default)]
 impl AnnotationSet {
-    /// Construct an empty set for `symbol` (empty object map, spatial index, and
+    /// Construct an empty set for `symbol` (empty object map and
     /// undo log). `Default` is deliberately not derived — a set is meaningless
     /// without a symbol (mirrors [`ChartObjectState`]'s no-`Default` discipline).
     #[must_use]

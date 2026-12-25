@@ -1309,6 +1309,7 @@ mod tests {
     fn quote(provider: ProviderId, s: i64) -> (i64, String) {
         let tick = QuoteTick {
             volume: None,
+            day: None,
             symbol: "SPY".into(),
             class: InstrumentClass::Equity,
             provider,
@@ -1552,6 +1553,7 @@ mod tests {
         let quote = |s: i64| {
             let tick = QuoteTick {
                 volume: None,
+                day: None,
                 symbol: "SPY".into(),
                 class: InstrumentClass::Equity,
                 provider: alpaca,

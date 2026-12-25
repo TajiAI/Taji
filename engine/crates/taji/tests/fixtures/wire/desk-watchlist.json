@@ -49,6 +49,15 @@
       "change": "2.50",
       "change_pct": "1.0952902519167579408543264",
       "class": "equity",
+      "computed": [
+        "prev_close",
+        "change",
+        "change_pct",
+        "volume",
+        "session_close",
+        "ext_change",
+        "ext_change_pct"
+      ],
       "ext_change": "0.75",
       "ext_change_pct": "0.325027085590465872156013",
       "instrument": {
@@ -100,6 +109,7 @@
       "change": null,
       "change_pct": null,
       "class": "future",
+      "computed": [],
       "ext_change": null,
       "ext_change_pct": null,
       "instrument": {
@@ -139,6 +149,7 @@
       "change": null,
       "change_pct": null,
       "class": "crypto",
+      "computed": [],
       "ext_change": null,
       "ext_change_pct": null,
       "instrument": {
@@ -174,6 +185,7 @@
       "change": null,
       "change_pct": null,
       "class": "option",
+      "computed": [],
       "ext_change": null,
       "ext_change_pct": null,
       "instrument": {
@@ -232,6 +244,7 @@
       "change": null,
       "change_pct": null,
       "class": "index",
+      "computed": [],
       "ext_change": null,
       "ext_change_pct": null,
       "instrument": {

@@ -1,0 +1,30 @@
+http GET /stable/quote?symbol=BRK-B
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/batch-quote?symbols=AAPL%2CMSFT
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/historical-price-eod/full?symbol=AAPL&from=2026-12-14&to=2026-12-18
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/historical-price-eod/non-split-adjusted?symbol=AAPL&from=2026-12-14&to=2026-12-18
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/historical-price-eod/dividend-adjusted?symbol=AAPL&from=2026-12-14&to=2026-12-18
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/quote?symbol=AAPL
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+

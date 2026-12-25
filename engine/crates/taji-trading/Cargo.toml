@@ -33,7 +33,7 @@ arrow = { version = "60", default-features = false }
 # The store's pull log, `<root>/pulls.db`.
 rusqlite = { workspace = true, features = ["cache"] }
 # The store, `<root>/taji.duckdb`. `parquet` reads FinanceDatabase's files and
-# writes and loads `listings` (`hub::listings`); no `json` extension.
+# the user's, and writes and loads `listings` (`hub::listings`); no `json` extension.
 duckdb = { version = "=1.20001.0", default-features = false, features = ["bundled", "appender-arrow", "parquet"] }
 # A store row's dataset id (`hub::store::layout::dataset_id`), the same hash `ui/walk/seed.py` takes.
 xxhash-rust = { version = "0.8.19", features = ["xxh3"] }
@@ -102,6 +102,7 @@ taji-databento = { workspace = true }
 taji-kraken = { workspace = true }
 taji-yahoo = { workspace = true, features = ["test-support"] }
 taji-edgar = { workspace = true }
+taji-fmp = { workspace = true }
 # `fake`, and an OAuth source's `at` and `over`.
 taji-schwab = { workspace = true, features = ["test-support"] }
 taji-tradovate = { workspace = true, features = ["test-support"] }
@@ -126,7 +127,7 @@ taji-robinhood-reads = { workspace = true }
 # A gateway source's plugin for the kernel's tests: its rows, its fake gateway and the source's test values.
 taji-ibkr = { workspace = true, features = ["fake"] }
 # `hub::read`'s answer checked against the read contract's schema fixture.
-jsonschema = { version = "0.66", default-features = false }
+jsonschema = { version = "0.67", default-features = false }
 
 # The instants a gateway source's test ticks and snapshots carry.
 time = "0.3"

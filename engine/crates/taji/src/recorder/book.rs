@@ -14,7 +14,7 @@ use std::time::Duration;
 use arrow::array::{Array, AsArray, RecordBatch};
 use arrow::datatypes::Int64Type;
 use taji_brokerage::read::{TradeTick, Update, dec_mantissa};
-use taji_brokerage::{DataProduct, ProviderId};
+use taji_brokerage::{DataProduct, ProviderId, Subject};
 use taji_trading::hub::Feed;
 use taji_trading::hub::flow::codec::{Body, Delta, Print};
 use taji_trading::hub::flow::db::{Flow, Origin, Run, Segment};
@@ -31,11 +31,13 @@ const NS_PER_MS: i64 = 1_000_000;
 /// One minute's segments, under their run.
 pub type Sealed = (Run, Vec<Segment>);
 
-/// Where a recording's minutes are sealed: a dataset of `flow.db`.
+/// Where a recording's minutes are sealed: `item`'s dataset of `flow.db`, made with its first
+/// minute, as the loop that opens a recording never waits on the store's writer.
 #[derive(Clone, Debug)]
 pub struct Writer {
     pub flow: Arc<Flow>,
-    pub dataset: i64,
+    pub product: DataProduct,
+    pub item: Subject,
 }
 
 impl Writer {
@@ -44,8 +46,13 @@ impl Writer {
         if sealed.is_empty() {
             return;
         }
-        let (flow, dataset) = (self.flow.clone(), self.dataset);
+        let Writer {
+            flow,
+            product,
+            item,
+        } = self.clone();
         let done = tokio::task::spawn_blocking(move || {
+            let dataset = flow.dataset(product, &item)?;
             (sealed.iter()).try_for_each(|(run, segments)| flow.seal(dataset, run, segments))
         })
         .await
@@ -661,9 +668,11 @@ mod tests {
     }
 
     fn writer(product: DataProduct) -> Writer {
-        let flow = Arc::new(Flow::memory());
-        let dataset = flow.dataset(product, &spy()).unwrap();
-        Writer { flow, dataset }
+        Writer {
+            flow: Arc::new(Flow::memory()),
+            product,
+            item: spy(),
+        }
     }
 
     /// Stamped two minutes past the clock on a minute, so the task's own ticks close nothing.
@@ -692,14 +701,17 @@ mod tests {
             .await
             .expect("ended")
             .expect("ran");
-        let covered = writer.flow.covered(writer.dataset, 0, i64::MAX).unwrap();
+        let dataset = (writer.flow.find(writer.product, &writer.item))
+            .unwrap()
+            .expect("made by the first minute");
+        let covered = writer.flow.covered(dataset, 0, i64::MAX).unwrap();
         assert_eq!(covered.len(), 1);
         assert_eq!(
             (covered[0].from_ms, covered[0].to_ms),
             (base, base + MINUTE_MS + 900)
         );
         let keys = (writer.flow)
-            .segments(writer.dataset, 0, base, base + 1, None)
+            .segments(dataset, 0, base, base + 1, None)
             .unwrap();
         assert_eq!(keys.len(), 1);
     }

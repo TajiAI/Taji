@@ -1,4 +1,4 @@
-CPython 3.15.2, Doc/license.rst, the section below (https://github.com/python/cpython/blob/v3.15.2/Doc/license.rst),
+CPython 3.15.3, Doc/license.rst, the section below (https://github.com/python/cpython/blob/v3.15.3/Doc/license.rst),
 with the one `literalinclude` replaced by the text of the file it names, Modules/expat/COPYING.
 
 Licenses and Acknowledgements for Incorporated Software

@@ -1,7 +1,12 @@
 // `main.ts` run for a test, in a process of its own: Electron stood in for, as Bun runs none, and each scenario's facts
-// printed as one line of JSON.
+// printed as one line of JSON. `TIME` divides every wait but the probe's.
 import { mock } from "bun:test";
 import { EventEmitter } from "node:events";
+
+const by = Number(process.env.TIME ?? 1);
+const [later, timeout] = [globalThis.setTimeout, AbortSignal.timeout.bind(AbortSignal)];
+globalThis.setTimeout = ((fn: () => void, ms = 0, ...rest: unknown[]) => later(fn, ms / by, ...rest)) as typeof setTimeout;
+AbortSignal.timeout = (ms) => timeout(ms / by);
 
 type Rect = { x: number; y: number; width: number; height: number };
 const DISPLAYS: Rect[] = JSON.parse(process.env.DISPLAYS ?? '[{"x":0,"y":25,"width":1600,"height":1000}]');
@@ -48,6 +53,9 @@ class FakeWindow extends EventEmitter {
   }
 }
 
+const boxes: { message: string; detail?: string; buttons?: string[]; at: number }[] = [];
+/** What the user presses in each box: the button named, else its cancel. */
+let press = "";
 const quits: string[] = [];
 let userData = "";
 const app = Object.assign(new EventEmitter(), {
@@ -73,7 +81,13 @@ mock.module("electron", () => ({
   app,
   BrowserWindow: FakeWindow,
   clipboard: {},
-  dialog: {},
+  dialog: {
+    showMessageBox: async (box: { message: string; detail?: string; buttons?: string[]; cancelId?: number }) => {
+      boxes.push({ message: box.message, detail: box.detail, buttons: box.buttons, at: Date.now() });
+      const at = box.buttons?.indexOf(press) ?? -1;
+      return { response: at >= 0 ? at : (box.cancelId ?? 0) };
+    },
+  },
   ipcMain: { handle() {} },
   Menu: { setApplicationMenu() {}, buildFromTemplate: () => ({}) },
   nativeImage: { createFromPath: () => ({}) },
@@ -94,7 +108,7 @@ mock.module("electron", () => ({
 /** A wait never met is a hang, whatever the machine. */
 const HANG_MS = 60_000;
 const until = async (what: () => unknown) => {
-  for (const deadline = Date.now() + HANG_MS; !what(); await Bun.sleep(20)) if (Date.now() > deadline) throw new Error(`never: ${what}; ${JSON.stringify({ urls: windows.map((w) => w.urls.map((url) => decodeURIComponent(url).slice(0, 400))), quits })}`);
+  for (const deadline = Date.now() + HANG_MS; !what(); await Bun.sleep(20)) if (Date.now() > deadline) throw new Error(`never: ${what}; ${JSON.stringify({ urls: windows.map((w) => w.urls.map((url) => decodeURIComponent(url).slice(0, 400))), boxes, quits })}`);
 };
 /** The last page the newest window was sent to, its words where it is one the window wrote. */
 const shown = () => decodeURIComponent(windows.at(-1)?.urls.at(-1) ?? "");
@@ -118,6 +132,34 @@ const scenarios: Record<string, () => Promise<unknown>> = {
     await until(() => windows.length === 2);
     const again = windows[1]!;
     return { first: first.options, again: again.bounds, max: again.max, full: again.full };
+  },
+  /** The kernel's first start fails; the icon is pressed on the page that says so. */
+  async retry() {
+    await until(() => shown().includes("there is no Taji binary"));
+    process.env.TAJI_BIN = process.env.LATER_BIN;
+    const before = windows[0]!.urls.length;
+    app.emit("activate");
+    await until(opened);
+    const pressed = decodeURIComponent(windows[0]!.urls[before]!);
+    app.emit("activate");
+    await Bun.sleep(300);
+    return { windows: windows.length, pressed, after: windows[0]!.urls.filter((url) => url.includes("/app/")).length };
+  },
+  /** Cmd+Q on a kernel that never answers. */
+  async quit() {
+    await until(() => windows.length === 1);
+    press = "Quit Taji";
+    const asked = Date.now();
+    app.emit("before-quit", { preventDefault() {} });
+    await until(() => quits.length);
+    return { box: boxes[0], dialog: boxes[0]!.at - asked, gone: Date.now() - boxes[0]!.at };
+  },
+  /** A kernel that never answers, its Restart taken. */
+  async silent() {
+    press = "Restart Taji";
+    await until(() => boxes.length);
+    await until(opened);
+    return { boxes: boxes.map(({ message, buttons }) => ({ message, buttons })) };
   },
 };
 

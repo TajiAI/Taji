@@ -112,6 +112,7 @@
       "bid_price": "227.24",
       "bid_size": "300",
       "class": "equity",
+      "day": null,
       "delayed": false,
       "event": "quote",
       "halted": null,

@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { until } from "@taji/kit/test/until";
-import { asked, contentOf, diffLines, EMPTY, fold, follow, lastPick, messages, orderWords, output, panesNamed, postedOf, questionAt, retired, said, tokens, toolName, type CardOrder, type Phase, type Tool, type Transcript } from "./transcript";
+import wire from "../../../schema/wire.json";
+import { asked, contentOf, diffLines, drawingOf, EMPTY, fold, follow, lastPick, messages, orderWords, output, panesNamed, pend, postedOf, questionAt, replayed, retired, said, subagentLabels, taken, tokens, toolName, unpend, type Artifact, type CardOrder, type Subagent, type Output, type Phase, type Tool, type Transcript } from "./transcript";
+import { workOf } from "./work";
 
 const update = (update: object) => ({ sessionId: "s", update });
 const run = (frames: [string, unknown][], from: Transcript = asked(EMPTY, "What symbol?")) => frames.reduce((at, [event, data]) => fold(at, event, data), from);
@@ -14,7 +16,7 @@ test("chunks of one kind join; a tool row takes its updates by id", () => {
       update({
         sessionUpdate: "tool_call",
         toolCallId: "t1",
-        title: "mcp__taji__read",
+        title: "taji: read",
         status: "pending",
         _meta: { claudeCode: { toolName: "mcp__taji__read" } },
       }),
@@ -38,7 +40,7 @@ test("chunks of one kind join; a tool row takes its updates by id", () => {
 });
 
 test("an agent's two messages in a row stay two: Codex's commentary, then its answer", () => {
-  // codex-acp 2.5.0 stamps each chunk with its item's `messageId` ("…what it prints.Output:" run on).
+  // codex-acp stamps each chunk with its item's `messageId` (2.18.0, ContentChunks.ts:31-37) ("…what it prints.Output:" run on).
   const chunk = (messageId: string, text: string): [string, unknown] => ["update", update({ sessionUpdate: "agent_message_chunk", messageId, content: { type: "text", text } })];
   const at = run([chunk("m1", "I'll run it"), chunk("m1", "."), chunk("m2", "Output:"), chunk("m2", " ok")]);
   expect(at.items.slice(1)).toEqual([
@@ -77,7 +79,7 @@ const options = [
   { optionId: "reject", name: "Reject", kind: "reject_once" },
 ];
 const call = update({ sessionUpdate: "tool_call", toolCallId: "t2", title: "mcp__taji__call", status: "pending" });
-const card = { request: "1", toolCall: { toolCallId: "t2", title: "mcp.taji.call", rawInput: { price: 200 } }, options };
+const card = { request: "1", toolCall: { toolCallId: "t2", title: "taji: call", rawInput: { price: 200 } }, options };
 const tool = (at: Transcript) => at.items.find((item): item is Tool => item.kind === "tool")!;
 
 test("a card folds into its tool call and takes the kernel's answer", () => {
@@ -94,7 +96,7 @@ test("a card folds into its tool call and takes the kernel's answer", () => {
 
 test("a stop while an allowed order call has not finished says it may have reached the venue", () => {
   const order = update({ sessionUpdate: "tool_call", toolCallId: "t3", title: "mcp__taji__order", status: "in_progress" });
-  const asking = { ...card, request: "3", toolCall: { toolCallId: "t3", title: "mcp.taji.order" } };
+  const asking = { ...card, request: "3", toolCall: { toolCallId: "t3", title: "taji: order" } };
   const stopped = (...frames: [string, unknown][]) => run([["update", order], ["permission", asking], ...frames, ["done", { stopReason: "cancelled" }]]).items.at(-1);
   const MAY = /may have reached the venue/;
   expect((stopped(["answered", { request: "3", option: "allow" }]) as { text: string }).text).toMatch(MAY);
@@ -132,6 +134,7 @@ test("the transcript reads as assistant-ui's messages: a card its tool call's ap
           argsText: JSON.stringify({ price: 200 }, null, 2),
           result: {},
           isError: true,
+          artifact: { work: { now: "Working in Taji", done: "Worked in Taji" } },
           approval: {
             id: "1",
             options: [
@@ -220,6 +223,16 @@ test("a card the kernel no longer holds is retired with a sentence", () => {
   ]);
 });
 
+test("an order allowed after its session ended reads declined, and why", () => {
+  const card = { request: "5", toolCall: { title: "mcp__taji__order" }, options: [{ optionId: "no", kind: "reject_once", name: "Deny" }] };
+  const missed = "Regular hours ended before this was allowed; nothing was sent";
+  for (const [option, picked] of [["no", "no"], [null, "cancelled"]] as const)
+    expect(run([["permission", card], ["answered", { request: "5", option, missed }]]).items.slice(1)).toMatchObject([
+      { kind: "tool", ask: { picked } },
+      { kind: "note", text: missed, error: true },
+    ]);
+});
+
 test("an answer that comes back 404 after the card was allowed leaves it allowed", () => {
   const allowed = run([["permission", card], ["answered", { request: "1", option: "allow" }]]);
   expect(retired(allowed, "1", "This request is no longer waiting.")).toBe(allowed);
@@ -294,9 +307,8 @@ test("questions follow the form's required order, the rest in natural order, eac
 
 const planCard = (title: string, plan: string, options: object[]) => ({ request: "8", toolCall: { toolCallId: "p1", title, kind: "switch_mode", rawInput: { plan } }, acts: null, options });
 const exitPlan = [
-  { optionId: "exit-plan-clear-auto", name: "Yes, clear context (12% used) and use auto mode", kind: "allow_always" },
-  { optionId: "exit-plan-auto", name: "Yes, and use auto mode", kind: "allow_always" },
   { optionId: "exit-plan-default", name: "Yes, manually approve edits", kind: "allow_once" },
+  { optionId: "exit-plan-auto", name: "Yes, and use auto mode", kind: "allow_always" },
   { optionId: "reject", name: "No, keep planning", kind: "reject_once" },
 ];
 
@@ -309,7 +321,7 @@ test("a plan card is its own part, never a tool row: its question, the plan unle
   expect(parts()).toEqual([{ type: "data-plan-approval", data: { question: "Approve Plan", text: "## Plan\n1. Write plan.txt", request: "8", options: exitPlan, picked: null } }]);
   expect(messages(at, "claude").at(-1)?.status).toEqual({ type: "requires-action", reason: "interrupt" });
   const approved = fold(at, "answered", { request: "8", option: "exit-plan-default" });
-  expect((messages(approved, "claude").at(-1)!.content as unknown as { data: { picked: unknown } }[])[0]!.data.picked).toEqual(exitPlan[2]);
+  expect((messages(approved, "claude").at(-1)!.content as unknown as { data: { picked: unknown } }[])[0]!.data.picked).toEqual(exitPlan[0]);
   const codex = [
     { optionId: "implement_plan", name: "Yes, implement this plan", kind: "allow_once" },
     { optionId: "revise_plan", name: "No, and tell Codex what to do differently", kind: "reject_once" },
@@ -344,8 +356,101 @@ test("starts run one at a time and only the last pick lands, its result the only
   expect(await landed).toEqual([null, null, "third"]);
 });
 
-test("a connection opening starts the transcript over, since the kernel replays the chat from its first frame", () => {
-  expect(run([["open", {}]])).toEqual(EMPTY);
+const chunk = (text: string): [string, unknown] => ["update", update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } })];
+const row = (frame: object) => messages(run([["update", update({ toolCallId: "t9", ...frame })]]), "claude").at(-1)!.content.at(-1) as unknown as { artifact?: Artifact };
+const posts = (route: string, body: object = {}) => row({ sessionUpdate: "tool_call", title: "mcp__taji__call", status: "in_progress", rawInput: { route, body } }).artifact?.work;
+
+test("a Taji call says the work its route does, running then done, and never \"call\"", () => {
+  expect(posts("verb/plugins/gap-scanner/write", { files: {} })).toEqual({ now: "Building Gap scanner", done: "Built Gap scanner" });
+  expect(posts("verb/desk/d1/chart/1/set_symbol", { symbol: "AAPL" })?.now).toBe("Changing the symbol");
+  expect(row({ sessionUpdate: "tool_call", title: "mcp__taji__read", status: "in_progress", rawInput: { route: "get/bars?symbol=SPY" } }).artifact?.work).toEqual({ now: "Reading bars", done: "Read bars" });
+  // The route comes with a later update: until then the tool's own words.
+  expect(row({ sessionUpdate: "tool_call", title: "mcp__taji__call", status: "pending" }).artifact?.work?.now).toBe("Working in Taji");
+  expect(row({ sessionUpdate: "tool_call", title: "Bash", status: "pending" }).artifact).toBeUndefined();
+});
+
+test("an account's call is only asked for: its words never say an order was placed", () => {
+  expect(posts("verb/trading/paper/orders/place")).toEqual({ now: "Asking to place an order", done: "Asked to place an order" });
+  expect(posts("verb/trading/paper/orders/018f2a11-0000/cancel")?.done).toBe("Asked to cancel an order");
+});
+
+for (const [route, body, now, done] of [
+  ["verb/trading/paper/positions/SPY261016P00500000/exercise", { action: "exercise" }, "Asking to exercise an option", "Asked to exercise an option"],
+  ["verb/trading/paper/positions/SPY261016P00500000/exercise", { action: "do_not_exercise" }, "Asking not to exercise an option", "Asked not to exercise an option"],
+  ["verb/data/cache/set", { id: "h1", target_from: "2026-01-02", dry_run: true }, "Checking what keeping more data takes", "Checked what keeping more data takes"],
+  ["verb/desks/new", { name: "Gaps", dry: true }, "Checking a new desk", "Checked a new desk"],
+] as const)
+  test(`an act its body turns around says what it then is: ${route} ${JSON.stringify(body)}`, () => {
+    expect(posts(route, body)).toEqual({ now, done });
+  });
+
+test("every route Taji serves reads as work, none of them a call", () => {
+  const routes = Object.keys(wire.paths).map((path) => path.slice(1).replace("{pane}", "1").replace(/\{[^}]+\}/g, "018f2a11-0000"));
+  expect(routes.length).toBeGreaterThan(100);
+  for (const route of routes) {
+    const work = workOf("call", { route })!;
+    for (const words of [work.now, work.done]) {
+      expect([route, words]).toEqual([route, expect.stringMatching(/^[A-Z][a-z]+( \S+)+$/)]);
+      expect([route, words]).toEqual([route, expect.not.stringMatching(/\bcalls?\b|undefined/i)]);
+    }
+  }
+});
+
+test("a running command draws the end of its output so far, and its result once it ends", () => {
+  const shell: [string, unknown] = ["update", update({ sessionUpdate: "tool_call", toolCallId: "t9", title: "Shell", status: "in_progress", rawInput: { command: "make" } })];
+  const delta = (data: string): [string, unknown] => ["update", update({ sessionUpdate: "tool_call_update", toolCallId: "t9", _meta: { terminal_output_delta: { data } } })];
+  const part = (...frames: [string, unknown][]) => messages(run([shell, ...frames]), "codex").at(-1)!.content.at(-1) as unknown as { artifact?: Artifact; result?: Output };
+  expect(part(delta("compiling\n"), delta("linking\n"))).toMatchObject({ artifact: { running: { command: "make", console: "compiling\nlinking\n" } } });
+  expect(part(delta("x".repeat(9000)), delta("\nlast"))!.artifact!.running!.console).toMatch(/^x{4091}\nlast$/);
+  const ended = part(delta("linking\n"), ["update", update({ sessionUpdate: "tool_call_update", toolCallId: "t9", status: "completed" })]);
+  expect(ended.artifact).toBeUndefined();
+  expect(ended.result).toMatchObject({ console: "linking\n" });
+});
+
+test("a token leaves every message but its own as it was, the unchanged parts of its own too", () => {
+  const tool: [string, unknown] = ["update", update({ sessionUpdate: "tool_call", toolCallId: "t9", title: "mcp__taji__read", status: "completed", rawInput: { route: "get/bars" } })];
+  const was = run([chunk("SPY"), ["done", { stopReason: "end_turn" }], ["prompt", { text: "And the trend?" }], tool, chunk("Up")]);
+  const now = fold(was, ...chunk(" today"));
+  const [before, after] = [messages(was, "claude"), messages(now, "claude")];
+  expect(after.map((message, n) => message === before[n])).toEqual([true, true, true, false]);
+  expect(after[3]!.content[0]).toBe(before[3]!.content[0] as never);
+  expect(after[3]!.content.at(-1)).toEqual({ type: "text", text: "Up today" });
+  expect(messages(now, "claude").every((message, n) => message === after[n])).toBe(true);
+});
+
+const roles = (at: Transcript) => messages(at, "claude").map((message) => [message.role, (message.metadata?.custom as { pending?: true } | undefined)?.pending ?? false]);
+
+test("a sent question is the last message until its frame takes its place", () => {
+  const was = run([chunk("SPY."), ["done", { stopReason: "end_turn" }]]);
+  const sent = pend(was, 1, "And the trend?", [], []);
+  expect(roles(sent)).toEqual([["user", false], ["assistant", false], ["user", true]]);
+  expect(messages(sent, "claude")[1]).toBe(messages(was, "claude")[1]!);
+  const framed = fold(taken(sent, 1), "prompt", { text: "And the trend?" });
+  expect(framed.pending).toEqual([]);
+  expect(roles(framed)).toEqual([["user", false], ["assistant", false], ["user", false]]);
+  expect(messages(framed, "claude")[2]!.id).toBe(messages(sent, "claude")[2]!.id!);
+  // Two of the same words are two questions: each frame takes one.
+  expect(fold(pend(sent, 2, "And the trend?", [], []), "prompt", { text: "And the trend?" }).pending?.map((one) => one.id)).toEqual([2]);
+  expect(roles(unpend(sent, 1))).toEqual(roles(was));
+});
+
+test("a question sent into a running turn waits inside it, a queued one in the queue alone, an edited one over what it asks again", () => {
+  const busy = run([chunk("SPY")]);
+  expect(messages(pend(busy, 1, "also AAPL", [], []), "claude").at(-1)!.content.at(-1)).toEqual({ type: "data-steer", data: { text: "also AAPL", mentions: [], images: [], pending: true } } as never);
+  const queued = pend(busy, 1, "then QQQ", [], [], { next: true });
+  expect(messages(queued, "claude")).toEqual(messages(busy, "claude"));
+  expect(fold(queued, "queue", { queue: [{ id: "q1", text: "then QQQ" }] }).pending).toEqual([]);
+  const done = run([chunk("SPY"), ["done", { stopReason: "end_turn" }], ["prompt", { text: "Why?" }], chunk("Because"), ["done", { stopReason: "end_turn" }]]);
+  expect(messages(pend(done, 1, "Why now?", [], [], { from: 2 }), "claude").map((message) => message.content)).toEqual([[{ type: "text", text: "What symbol?" }], [{ type: "text", text: "SPY" }], [{ type: "text", text: "Why now?" }]]);
+});
+
+test("a replay takes the place of the whole transcript but a question it does not hold yet", () => {
+  const was = pend(run([chunk("SPY")]), 1, "And the trend?", [], []);
+  const whole = run([chunk("SPY, on 1D")]);
+  expect(replayed(was, whole)).toEqual({ ...whole, pending: was.pending! });
+  expect(replayed(was, fold(whole, "prompt", { text: "And the trend?" })).pending).toEqual([]);
+  // Answered 200, its frame went out: a replay without it is the kernel's word.
+  expect(replayed(taken(was, 1), whole).pending ?? []).toEqual([]);
 });
 
 test("token counts read as the panels show them", () => {
@@ -382,13 +487,13 @@ test("a refused agent verb says the kernel's reason, else its code, and never wo
 });
 
 // Frames as the pinned adapters send them to a client like Taji's (no AIR, no terminal, no `_meta.terminal_output`):
-// Claude `@agentclientprotocol/claude-agent-acp@0.99.0` dist/, Codex `codex-acp` v2.5.0 src/.
+// Claude `@agentclientprotocol/claude-agent-acp@0.119.2` dist/, Codex `codex-acp` v2.18.0 src/.
 const toolOf = (frames: [string, unknown][]) => tool(run(frames));
 const part = (at: Transcript) => messages(at, "claude").at(-1)!.content as unknown as Record<string, unknown>[];
 
 test("a Codex shell command's streamed output and exit code are its console", () => {
-  // CommandReporter.ts:202-209 the start; AcpToolCallRenderer.ts:119-121 and ClientCapabilities.ts:134-138 each chunk as
-  // `_meta.terminal_output_delta`; AcpToolCallRenderer.ts:142-147 and :155-157 the end's `terminal_exit`.
+  // CommandReporter.ts:143-154 the start; AcpToolCallRenderer.ts:96-101 and ClientCapabilities.ts:107-110 each chunk as
+  // `_meta.terminal_output_delta`; AcpToolCallRenderer.ts:43 the end's `terminal_exit`.
   const shell = toolOf([
     ["update", update({ sessionUpdate: "tool_call", toolCallId: "c1", kind: "execute", title: "ls -1", status: "in_progress", rawInput: { command: "/bin/zsh -lc 'ls -1'", cwd: "/w" }, content: [{ type: "terminal", terminalId: "c1" }], _meta: { terminal_info: { cwd: "/w", terminal_id: "c1" } } })],
     ["update", update({ sessionUpdate: "tool_call_update", toolCallId: "c1", _meta: { terminal_output_delta: { data: "a.txt\n", terminal_id: "c1" } } })],
@@ -398,20 +503,32 @@ test("a Codex shell command's streamed output and exit code are its console", ()
   expect(shell).toMatchObject({ title: "ls -1", toolKind: "execute", status: "completed", output: "a.txt\nb.txt\n", exit: 0 });
   // The `terminal` content names a terminal Taji never created: nothing of it is drawn.
   expect(output(shell)).toEqual({ console: "a.txt\nb.txt\n", exit: 0, command: "/bin/zsh -lc 'ls -1'" });
+  // AcpToolCallRenderer.ts:35-41: where the chunks missed part of it, the end carries the whole output as text.
+  const whole = toolOf([
+    ["update", update({ sessionUpdate: "tool_call", toolCallId: "c2", kind: "execute", title: "make", status: "in_progress", content: [{ type: "terminal", terminalId: "c2" }] })],
+    ["update", update({ sessionUpdate: "tool_call_update", toolCallId: "c2", _meta: { terminal_output_delta: { data: "two\n", terminal_id: "c2" } } })],
+    ["update", update({ sessionUpdate: "tool_call_update", toolCallId: "c2", status: "completed", content: [{ type: "content", content: { type: "text", text: "one\ntwo\n" } }], _meta: { terminal_exit: { exit_code: 0, signal: null, terminal_id: "c2" } } })],
+  ]);
+  expect(output(whole)).toEqual({ console: "one\ntwo\n", exit: 0 });
 });
 
 test("Claude's command output without the terminal capability is a console fence, under its command", () => {
-  // tool-calls/renderer.js:259-272.
-  const bash = toolOf([
-    ["update", update({ sessionUpdate: "tool_call", toolCallId: "b1", kind: "execute", title: "`ls`", status: "pending", _meta: { claudeCode: { toolName: "Bash" } } })],
-    ["update", update({ sessionUpdate: "tool_call_update", toolCallId: "b1", rawInput: { command: "ls", description: "List files" } })],
-    ["update", update({ sessionUpdate: "tool_call_update", toolCallId: "b1", status: "completed", content: [{ type: "content", content: { type: "text", text: "```console\na.txt\nb.txt\n```" } }] })],
-  ]);
-  expect(output(bash)).toEqual({ console: "a.txt\nb.txt", command: "ls" });
+  // tool-calls/renderer.js:295-307, its fence longer than any the output holds (tool-calls/content.js:164-172).
+  for (const [text, console] of [
+    ["```console\na.txt\nb.txt\n```", "a.txt\nb.txt"],
+    ["````console\n# Notes\n```\nls\n```\n````", "# Notes\n```\nls\n```"],
+  ]) {
+    const bash = toolOf([
+      ["update", update({ sessionUpdate: "tool_call", toolCallId: "b1", kind: "execute", title: "ls", status: "pending", _meta: { claudeCode: { toolName: "Bash" } } })],
+      ["update", update({ sessionUpdate: "tool_call_update", toolCallId: "b1", rawInput: { command: "ls", description: "List files" } })],
+      ["update", update({ sessionUpdate: "tool_call_update", toolCallId: "b1", status: "completed", content: [{ type: "content", content: { type: "text", text } }] })],
+    ]);
+    expect(output(bash)).toEqual({ console, command: "ls" });
+  }
 });
 
 test("a patch is a diff per hunk, a new file all added, drawn from its card on and its input's JSON not drawn", () => {
-  // FileChangeReporter.ts:139-142 an update's hunk, :103-109 an added file (`oldText: null`); codex-acp's card names no input.
+  // FileChangeReporter.ts:152-155 an update's hunk, :116-122 an added file (`oldText: null`); codex-acp's card names no input (:63-71).
   const named = run([
     [
       "update",
@@ -468,22 +585,22 @@ test("a tool's diffs are computed once, however many chunks re-fold the transcri
 });
 
 test("a Taji tool's text result is its text, Codex's in rawOutput and Claude's in its content", () => {
-  // Codex McpToolReporter.ts:9 and :46-48 (`rawOutput = {result, error}`, no content), AcpToolCallRenderer.ts:29.
+  // Codex McpToolReporter.ts:9 and :35 (`rawOutput = {result, error}`, no content), AcpToolCallRenderer.ts:24.
   const codex = toolOf([
-    ["update", update({ sessionUpdate: "tool_call", toolCallId: "m1", kind: "execute", title: "mcp.taji.read", status: "in_progress", rawInput: { server: "taji", tool: "read", arguments: { path: "desk" } }, _meta: { is_mcp_tool_call: true } })],
+    ["update", update({ sessionUpdate: "tool_call", toolCallId: "m1", kind: "execute", title: "taji: read", status: "in_progress", rawInput: { server: "taji", tool: "read", arguments: { path: "desk" } }, _meta: { is_mcp_tool_call: true } })],
     ["update", update({ sessionUpdate: "tool_call_update", toolCallId: "m1", status: "completed", rawOutput: { result: { content: [{ type: "text", text: '{"symbol":"SPY"}' }] }, error: null } })],
   ]);
   expect(codex.title).toBe("read");
   expect(output(codex)).toEqual({ text: '{"symbol":"SPY"}' });
-  // Claude tool-calls/content.js:46-76 the content, acp-agent.js:10707 the MCP blocks again as rawOutput.
+  // Claude tool-calls/content.js:60-92 the content, tool-calls/renderer.js:342-345 the MCP blocks again as rawOutput.
   const claude = toolOf([
-    ["update", update({ sessionUpdate: "tool_call", toolCallId: "m2", title: "mcp__taji__read", status: "pending", locations: [{ path: "/w" }], _meta: { claudeCode: { toolName: "mcp__taji__read" } } })],
+    ["update", update({ sessionUpdate: "tool_call", toolCallId: "m2", title: "taji: read", status: "pending", locations: [{ path: "/w" }], _meta: { claudeCode: { toolName: "mcp__taji__read" } } })],
     ["update", update({ sessionUpdate: "tool_call_update", toolCallId: "m2", status: "completed", content: [{ type: "content", content: { type: "text", text: "SPY" } }], rawOutput: [{ type: "text", text: "SPY" }] })],
   ]);
   expect(claude.locations).toEqual([{ path: "/w" }]);
   expect(output(claude)).toEqual({ text: "SPY" });
   const failed = run([
-    ["update", update({ sessionUpdate: "tool_call", toolCallId: "m3", title: "mcp.taji.read", status: "in_progress" })],
+    ["update", update({ sessionUpdate: "tool_call", toolCallId: "m3", title: "taji: read", status: "in_progress" })],
     ["update", update({ sessionUpdate: "tool_call_update", toolCallId: "m3", status: "failed", rawOutput: { result: null, error: { message: "No such node." } } })],
   ]);
   expect(part(failed)).toMatchObject([{ result: { text: "No such node." }, isError: true }]);
@@ -492,7 +609,7 @@ test("a Taji tool's text result is its text, Codex's in rawOutput and Claude's i
 });
 
 test("an image chunk is an image part", () => {
-  // acp-agent.js:10540-10548: base64 `data` and `mimeType`, or a `uri`.
+  // sdk-to-acp.js:209-218: base64 `data` and `mimeType`, or a `uri`.
   const at = run([
     ["update", update({ sessionUpdate: "agent_message_chunk", content: { type: "image", data: "iVBOR", mimeType: "image/png" } })],
     ["update", update({ sessionUpdate: "agent_message_chunk", content: { type: "image", data: "", mimeType: "", uri: "https://x/y.png" } })],
@@ -504,7 +621,7 @@ test("an image chunk is an image part", () => {
 });
 
 test("a notice is a note drawn as a notice, and does not end the turn", () => {
-  // session-notices.js:10-17 (sent once the client advertises `session.notices`, :7-9).
+  // session-notices.js:11-18 (sent once the client advertises `session.notices`, :7-10).
   const at = run([["update", update({ sessionUpdate: "notice", severity: "warning", title: "Auto mode unavailable", description: "This chat asks before each tool." })]]);
   expect(at.items.at(-1)).toEqual({ kind: "note", text: "Auto mode unavailable", severity: "warning", description: "This chat asks before each tool." });
   expect(part(at)).toEqual([{ type: "data-notice", data: { severity: "warning", title: "Auto mode unavailable", description: "This chat asks before each tool." } }]);
@@ -531,7 +648,7 @@ test("a refusal, a cut-off answer and a step limit end the turn incomplete, in t
 });
 
 test("a reopened chat's replayed tool calls fold as the live ones did", () => {
-  // CommandReporter.ts:153-167: history sends the start then the end, its whole output in one chunk.
+  // CommandReporter.ts:129-134: history sends the start then the end, its whole output in one chunk (AcpToolCallRenderer.ts:37-38).
   const frames: [string, unknown][] = [
     ["update", update({ sessionUpdate: "user_message_chunk", content: { type: "text", text: "List" } })],
     ["update", update({ sessionUpdate: "tool_call", toolCallId: "c1", kind: "execute", title: "ls", status: "completed", content: [{ type: "terminal", terminalId: "c1" }] })],
@@ -540,7 +657,7 @@ test("a reopened chat's replayed tool calls fold as the live ones did", () => {
   expect(part(run(frames, EMPTY))).toMatchObject([{ type: "tool-call", toolName: "ls", result: { console: "a.txt\n", exit: 2 } }]);
 });
 
-// Claude Code's TodoWrite as a `plan` update, sent whole each time (claude-agent-acp tools.js:22-28, acp-agent.js:2586).
+// Claude Code's to-do list as a `plan` update, sent whole each time (claude-agent-acp plans.js:26-28).
 const plan = (...statuses: string[]) => update({ sessionUpdate: "plan", entries: statuses.map((status, n) => ({ content: `Step ${n + 1}`, status, priority: "medium" })) });
 
 test("a plan folds to one item; a second in the turn replaces it in place, and an empty one removes it", () => {
@@ -569,7 +686,7 @@ test("a later turn's plan is its own; Codex's update_plan folds the same", () =>
     ["update", plan("completed")],
     ["done", { stopReason: "end_turn" }],
     ["prompt", { text: "Next?" }],
-    // codex-acp 2.5.0 sends `turn/plan/updated` as the same ACP `plan` update (dist/index.js:37857).
+    // codex-acp sends `turn/plan/updated` as the same ACP `plan` update (CodexPlanStream.ts:22).
     ["update", plan("pending", "pending")],
   ]);
   expect(at.items.map((item) => item.kind)).toEqual(["user", "plan", "user", "plan"]);
@@ -612,11 +729,11 @@ const between = (from: string, to: string, text: string, on: string) => ({
   update: { sessionUpdate: "session_message", messageId: "toolu_1", senderSessionId: from, recipientSessionId: to, content: [{ type: "text", text }] },
 });
 
-test("Claude's subagents fold into the turn's one list: task, state, times, and the result its message sent back", () => {
+test("Claude's subagents fold into the turn's one list: title, type, task, state, times, and the result its message sent back", () => {
   const at = run([
-    ["update", spawn("a1", 1000, { title: "claude", description: "Reply ALPHA", capabilities: { cancel: {} }, state: { state: "running" } })],
+    ["update", spawn("a1", 1000, { title: "Reply ALPHA", description: "general-purpose", capabilities: { cancel: {} }, state: { state: "running" } })],
     ["update", between("s", "a1", "Reply with the single word ALPHA.", "s")],
-    ["update", spawn("b1", 1200, { title: "claude", description: "Reply BETA", capabilities: { cancel: {} }, state: { state: "running" } })],
+    ["update", spawn("b1", 1200, { title: "Reply BETA", description: "Explore", capabilities: { cancel: {} }, state: { state: "running" } })],
     // The child's own options and its copy of the messages are its own.
     ["update", { sessionId: "a1", update: { sessionUpdate: "config_option_update", configOptions: [] } }],
     ["update", between("a1", "s", "ALPHA", "a1")],
@@ -629,12 +746,19 @@ test("Claude's subagents fold into the turn's one list: task, state, times, and 
     {
       kind: "subagents",
       agents: [
-        { id: "a1", title: "claude", task: "Reply ALPHA", state: "done", result: "ALPHA", started: 1000, ended: 4000, cancel: true },
-        { id: "b1", title: "claude", task: "Reply BETA", state: "running", result: "", started: 1200, cancel: true },
+        { id: "a1", title: "Reply ALPHA", role: "general-purpose", task: "Reply with the single word ALPHA.", state: "done", result: "ALPHA", started: 1000, ended: 4000, cancel: true },
+        { id: "b1", title: "Reply BETA", role: "Explore", state: "running", result: "", started: 1200, cancel: true },
       ],
     },
     { kind: "message", text: "ALPHA and" },
   ]);
+  const labels = (at.items[1] as { agents: Subagent[] }).agents.map(subagentLabels);
+  expect(labels).toEqual([{ label: "Reply ALPHA", meta: "general-purpose" }, { label: "Reply BETA", meta: "Explore" }]);
+  // `claude` is its catch-all type; Codex types a child only by the role it assigned, so without one what it was sent leads.
+  expect(subagentLabels({ title: "Reply ALPHA", role: "claude", task: "Reply." })).toEqual({ label: "Reply ALPHA", meta: undefined });
+  expect(subagentLabels({ title: "Alpha", task: "Reply ALPHA" })).toEqual({ label: "Reply ALPHA", meta: "Alpha" });
+  expect(subagentLabels({ role: "explorer", task: "Find the bug" })).toEqual({ label: "Find the bug", meta: "explorer" });
+  expect(subagentLabels({ title: "Alpha" })).toEqual({ label: "Alpha", meta: undefined });
   expect(messages(at, "claude").at(-1)?.content).toEqual([{ type: "data-subagents", data: { agents: (at.items[1] as { agents: unknown }).agents } }, { type: "text", text: "ALPHA and" }]);
 });
 
@@ -659,14 +783,14 @@ test("Codex's subagents: a name, partial updates, and the child's own words as i
 test("a subagent's card is the chat's card, and its call moves on once allowed; a later turn's subagents are its own list", () => {
   const child = "a1";
   const at = run([
-    ["update", spawn(child, 1, { title: "claude", state: { state: "running" } })],
+    ["update", spawn(child, 1, { title: "Reply ALPHA", description: "general-purpose", state: { state: "running" } })],
     ["update", { sessionId: child, update: { sessionUpdate: "tool_call", toolCallId: "c1", title: "Bash", status: "pending" } }],
     ["permission", { sessionId: child, request: "1", toolCall: { toolCallId: "c1", title: "ls", _meta: { claudeCode: { toolName: "Bash" } } }, options }],
     ["answered", { request: "1", option: "allow" }],
     ["update", { sessionId: child, update: { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed" } }],
     ["done", { stopReason: "end_turn" }],
     ["prompt", { text: "Again." }],
-    ["update", spawn("a2", 5, { title: "claude", state: { state: "running" } })],
+    ["update", spawn("a2", 5, { title: "Reply BETA", description: "general-purpose", state: { state: "running" } })],
   ]);
   expect(at.items.map((item) => item.kind)).toEqual(["user", "subagents", "tool", "user", "subagents"]);
   expect(tool(at)).toMatchObject({ id: "c1", title: "Bash", status: "completed", ask: { picked: "allow" } });
@@ -700,7 +824,7 @@ test("a card's agent always reads Always allow and carries what it grants; sever
 });
 
 test("a Taji tool reads as its own name from each agent", () => {
-  expect(["mcp__taji__read", "mcp.taji.read", "Run mcp_taji_read", "taji__read", "read"].map(toolName)).toEqual(Array(5).fill("read"));
+  expect(["mcp__taji__read", "taji: read", "Run mcp_taji_read", "taji__read", "read"].map(toolName)).toEqual(Array(5).fill("read"));
 });
 
 test("Grok's use_tool reads as the Taji tool it calls, from its first update and on its card", () => {
@@ -866,4 +990,76 @@ test("every order verb's card says what it sends: a reverse's two market orders,
   expect(orderWords({ ...ORDER, act: "cancel_all", legs: [], tif: null }).what).toBe("Cancel all");
   expect(orderWords({ ...ORDER, act: "arm", legs: [], tif: null, item: "equity:AAPL" }).what).toBe("Arm · the plan on equity:AAPL");
   expect(orderWords({ ...ORDER, act: "adopt", legs: [], tif: null, item: "AAPL" }).what).toBe("Adopt · the venue's position on AAPL");
+});
+
+test("the desk's drawing is the turn's first provisional view not answered yet, until its call fails or another question follows", () => {
+  const props = { title: "Gap days", root: { type: "stack", children: [] } };
+  const body = { kind: "taji.view", provisional: true, props };
+  const call = (toolCallId: string, more: object): [string, unknown] => ["update", { update: { sessionUpdate: "tool_call", toolCallId, title: "mcp__taji__call", status: "pending", ...more } }];
+  const written = (toolCallId: string, over: object = {}, route = "verb/desk/d1/layout/add_pane") => call(toolCallId, { rawInput: { route, body: { ...body, ...over } } });
+  const drawn = (frames: [string, unknown][], held: string | null = null, answered: string[] = []) =>
+    drawingOf(frames.reduce((at, [event, data]) => fold(at, event, data), asked(EMPTY, "Show me gap days")), "d1", held, (id) => answered.includes(id));
+  expect(drawn([written("t1"), written("t2")])).toEqual({ call: "t1", title: "Gap days", props });
+  expect(drawn([written("t1"), written("t2")], null, ["t1"])?.call).toBe("t2");
+  expect(drawn([written("t1", {}, "/verb/desk/d1/layout/add_pane")])?.call).toBe("t1");
+
+  const others: [string, unknown][] = [
+    written("t1", {}, "verb/desk/d2/layout/add_pane"),
+    written("t1", {}, "verb/desk/d1/layout/popup"),
+    written("t1", { kind: "taji.table" }),
+    written("t1", { provisional: undefined }),
+    written("t1", { props: undefined }),
+    // Codex sends its input whole, wrapped: its view opens as its answer alone.
+    call("t1", { rawInput: { server: "taji", tool: "call", arguments: { route: "verb/desk/d1/layout/add_pane", body } } }),
+  ];
+  for (const one of others) expect(drawn([one])).toBeNull();
+
+  const moved = (status: string, text: string): [string, unknown] => ["update", { update: { sessionUpdate: "tool_call_update", toolCallId: "t1", status, content: [{ type: "content", content: { type: "text", text } }] } }];
+  expect(drawn([written("t1"), moved("failed", "{}")], "t1")).toBeNull();
+  // Ended, it is still read: what you set in it goes on its answer.
+  expect(drawn([written("t1"), ["done", { stopReason: "end_turn" }]], "t1")?.call).toBe("t1");
+  expect(drawn([written("t1"), ["prompt", { text: "Another" }]], "t1")).toBeNull();
+  expect(drawn([written("t1"), moved("completed", '{"pane_ids":[10]}')], "t1")).toEqual({ call: "t1", title: "Gap days", props, panes: [10] });
+  expect(drawn([written("t1"), moved("completed", '{"pane_ids":[10]}')])).toBeNull();
+  expect(drawn([written("t1"), moved("completed", "Refused")], "t1")).toBeNull();
+});
+
+test("an ended answer closes with its question's request, stopped and failed ones too; a running or a reopened one has none", () => {
+  const words: [string, unknown] = ["update", update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Marked." } })];
+  const requests = (at: Transcript) =>
+    messages(at, "claude").map((message) => (message.content as { type: string; data?: unknown }[]).flatMap((part, n, all) => (part.type === "data-request" ? [[part.data, n === all.length - 1]] : [])));
+  const running = run([["prompt", { text: "Mark the levels", request: "r1" }], words], EMPTY);
+  expect(running.items[0]).toEqual({ kind: "user", text: "Mark the levels", request: "r1" });
+  expect(requests(running)).toEqual([[], []]);
+  // Drawn while it ran, then ended: the answer is made again with its request last.
+  const own = [[{ request: "r1" }, true]];
+  expect(requests(fold(running, "done", { stopReason: "end_turn" }))).toEqual([[], own]);
+  expect(requests(fold(running, "done", { stopReason: "cancelled" }))).toEqual([[], own]);
+  expect(requests(fold(running, "done", { stopReason: "refusal" }))).toEqual([[], own]);
+  expect(requests(fold(running, "error", { error: "The agent exited" }))).toEqual([[], own]);
+  // A question sent into the turn is part of it: the answer keeps the request the turn began under.
+  const steered = run([["prompt", { text: "And the high", steer: true, request: "r2" }], words, ["done", { stopReason: "end_turn" }]], running);
+  expect(requests(steered)).toEqual([[], own]);
+  // The next turn runs: the answer before keeps its own, the running one has none until it ends.
+  const next = run([["prompt", { text: "Now QQQ", request: "r3" }], words], steered);
+  expect(requests(next)).toEqual([[], own, [], []]);
+  expect(requests(fold(next, "done", { stopReason: "end_turn" }))).toEqual([[], own, [], [[{ request: "r3" }, true]]]);
+  // A reopened chat's history carries no request.
+  const reopened = run([["update", update({ sessionUpdate: "user_message_chunk", content: { type: "text", text: "Mark the levels" } })], words, ["done", { stopReason: "end_turn" }]], EMPTY);
+  expect(requests(reopened)).toEqual([[], []]);
+});
+
+test("a call cut off by the output limit leaves no half-drawn view, and the call sent again draws", () => {
+  const props = { title: "Gap days", root: { type: "stack", children: [{ type: "stat" }] } };
+  const input = (props: object) => ({ route: "verb/desk/d1/layout/add_pane", body: { kind: "taji.view", provisional: true, props } });
+  const moved = (rawInput: object): [string, unknown] => ["update", update({ sessionUpdate: "tool_call_update", toolCallId: "t1", rawInput })];
+  const call = (toolCallId: string, rawInput: object): [string, unknown] => ["update", update({ sessionUpdate: "tool_call", toolCallId, title: "mcp__taji__call", status: "pending", rawInput })];
+  const drawn = (frames: [string, unknown][]) => drawingOf(run(frames), "d1", null, () => false);
+  // The kernel's update as the props are written; the block's stop frames nothing, its JSON being broken.
+  const cut = [call("t1", {}), moved(input(props))];
+  expect(drawn(cut)).toEqual({ call: "t1", title: "Gap days", props });
+  // The adapter's update then carries this marker for the input it could not parse, with no `body`.
+  const marker = moved({ __unparsedToolInput: { raw: JSON.stringify(input(props)).slice(0, -9), len: 120 } });
+  expect(drawn([...cut, marker])).toBeNull();
+  expect(drawn([...cut, marker, call("t2", input(props))])?.call).toBe("t2");
 });

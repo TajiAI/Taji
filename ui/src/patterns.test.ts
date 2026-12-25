@@ -292,6 +292,14 @@ export function subscribes(file: string, src: string): Hit[] {
   );
 }
 
+/** React's bare `lazy(`: even over a finished import it suspends, so the first open is blank for 300 ms; a late body is
+ *  `late(() => import(…))` (`packages/plugin/late.ts`). */
+export function lazies(file: string, src: string): Hit[] {
+  const bare = code(src);
+  if (!/\bfrom "react"/.test(bare)) return [];
+  return [...bare.matchAll(/\blazy\s*(<|\()/g)].map((m) => ({ file, line: lineAt(bare, m.index!), rule: "lazy", text: bare.slice(m.index!).split("\n")[0]!.trim() }));
+}
+
 /** A `base.css` family button spelled as a class string (`"act act--danger"`), where `Act` (`packages/kit/ui/Act.tsx`) types its
  *  variant and `actClass` its class on a host that is not a button; or a retired alias of the family (`act-danger`,
  *  `act--sell`, `.primary`, `.secondary`) in a sheet. */
@@ -344,6 +352,8 @@ const EXCEPTIONS: { file: string; has: string; why: string }[] = [
   { file: "chart/ui/alerts/alerts.css", has: ".ap-acts{box-shadow", why: "the row acts' fade over the row's words" },
   { file: "art/art.ts", has: "duration: 0.15", why: "the lit count's canvas tween, in no panel's open or close" },
   { file: "options/ui/strategy.css", has: ".ob-price:disabled", why: "the builder's read-only price at full ink" },
+  { file: "late.ts", has: "lazy(() => (held ?", why: "`late` itself" },
+  { file: "options/ui/Options.tsx", has: "lazy<ComponentType<ModeProps>>(", why: "built anew by each Try again, which one module-level `late` cannot be" },
   { file: "shell/shell.css", has: ".tb-item.pv[data-disabled]", why: "a version that did not compile dims by its ink, so its reason reads at --ink-2" },
 ];
 
@@ -353,7 +363,7 @@ function scan(): Hit[] {
     if (foreign(file) || /\.test\.tsx?$/.test(file)) continue;
     const src = () => readFileSync(join(root, file), "utf8");
     if (file.endsWith(".tsx")) hits.push(...titles(file, src()), ...chevrons(file, src()));
-    if (/\.tsx?$/.test(file)) hits.push(...glyphs(file, src()), ...subscribes(file, src()), ...durations(file, src()));
+    if (/\.tsx?$/.test(file)) hits.push(...glyphs(file, src()), ...subscribes(file, src()), ...durations(file, src()), ...lazies(file, src()));
     if (/\.(tsx?|css)$/.test(file)) hits.push(...panels(file, src()), ...acts(file, src()));
     if (file.endsWith(".css") && !["tokens.css", "warm.css", "agent/kit.css"].includes(file)) hits.push(...sheet(file, src()));
   }
@@ -450,6 +460,10 @@ test("each check sees a planted violation", () => {
   expect(durations("x.ts", `animate(0, 1, { duration: .15 })`).length).toBe(1);
   expect(durations("x.ts", `animate(0, 1, { duration: 0.15 })`).length).toBe(1);
   expect(durations("x.tsx", `transition={{ duration: still ? 0 : durOf("--dur-2") }}\n{ duration: 0, ease: "easeOut" }\n// duration: 1.4\n{ type: "spring", bounce: 0, visualDuration: 0.3 }`).length).toBe(0);
+  const react = `import { lazy, Suspense } from "react";\n`;
+  expect(lazies("x.tsx", `${react}const Page = lazy(page);\nconst Mode = lazy<Props>(() => mode());`).length).toBe(2);
+  expect(lazies("x.tsx", `import * as React from "react";\nconst Page = React.lazy(page);`).length).toBe(1);
+  expect(lazies("x.tsx", `import { late } from "@taji/plugin";\nconst Page = late(page); // not lazy(\n<img loading="lazy" />`).length).toBe(0);
   expect(titles("x.tsx", `<button aria-label="Close" title="Close" />`).length).toBe(1);
   expect(titles("x.tsx", `<Menu.Item disabled title={WHY}>x</Menu.Item>`).length).toBe(1);
   expect(titles("x.tsx", `import { Button } from "../liquikit/button";\n<Button title="Go" />`).length).toBe(1);

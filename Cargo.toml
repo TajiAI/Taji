@@ -15,6 +15,7 @@ members = [
     "plugins/schwab",
     "plugins/fred",
     "plugins/unusual-whales",
+    "plugins/fmp",
     "plugins/databento",
     "plugins/robinhood-agentic",
     "plugins/robinhood-reads",
@@ -55,7 +56,7 @@ resolver = "3"
 # Lift in a dedicated commit after re-running `cargo clippy -D warnings`.
 [workspace.package]
 version = "0.5.5"
-rust-version = "1.100"
+rust-version = "1.101"
 
 # Lint policy: each crate inherits it via `[lints] workspace = true`. No
 # workspace-wide `#[allow]`; an opt-out goes at the call site with a justification
@@ -89,12 +90,11 @@ futures-util = "0.3"
 # `HistoryPlane`, the one dyn seam whose methods are async.
 async-trait = "0.1"
 rand = "0.10"
-polars = { version = "0.55", features = ["parquet", "lazy", "dtype-datetime", "timezones", "dtype-decimal", "dtype-struct"], default-features = false }
-# R*-tree index for chart-object hit-testing (`taji-chart-objects`).
-rstar = "0.14"
 # JSON Schema of the agent-facing chart-mutation commands, checked before
 # deserializing (`taji-chart-objects`) and served per order class (`taji`).
 schemars = "1.2.1"
+# RFC 6902, the `edits` of `layout/set_props` (`taji`).
+json-patch = { version = "6.0.0", features = ["schemars"] }
 log = "0.4"
 env_logger = "0.11"
 # `taji-chart`'s `DirtyReasons`.
@@ -111,7 +111,7 @@ wiremock = "0.6"
 # The webhook channel's picture.
 base64 = "0.23.1"
 # The wasm lane (taji-script): compiled in-process with Cranelift, nothing else.
-wasmtime = { version = "51", default-features = false, features = ["runtime", "cranelift", "std"] }
+wasmtime = { version = "52", default-features = false, features = ["runtime", "cranelift", "std"] }
 
 # Crates by path. Those under `substrate/` belong to a separate workspace but
 # build with this one.
@@ -123,6 +123,7 @@ taji-databento = { path = "plugins/databento" }
 taji-massive = { path = "plugins/massive" }
 taji-fred = { path = "plugins/fred" }
 taji-unusual-whales = { path = "plugins/unusual-whales" }
+taji-fmp = { path = "plugins/fmp" }
 cboe-daily = { path = "plugins/cboe-daily" }
 ssga = { path = "plugins/ssga" }
 taji-coinbase = { path = "plugins/coinbase" }
@@ -148,7 +149,7 @@ taji-gemini = { path = "plugins/gemini" }
 
 toml = "1.1"
 
-# Backtraces keep their lines; full debuginfo slowed every link, and made polars' rlibs past 1 GB (10 GB on Windows, more than lld-link reads).
+# Backtraces keep their lines; full debuginfo slowed every link.
 [profile.dev]
 debug = "line-tables-only"
 # DuckDB's C++ unoptimized is tens of times slower: every store read pays it.

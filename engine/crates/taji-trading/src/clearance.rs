@@ -212,7 +212,8 @@ mod tests {
     }
 
     /// A close waits for each order on its symbol cleared before it, a new one until it is booked,
-    /// and while it is out bars a new order on its side and whatever stands in for one.
+    /// and while it is out bars a new order on its side and whatever stands in for one,
+    /// on its account alone.
     #[test]
     fn a_close_waits_for_what_was_cleared_before_it_and_bars_its_side_until_it_ends() {
         let out = Clearances::default();

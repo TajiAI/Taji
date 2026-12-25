@@ -4,7 +4,7 @@
 // draws it in a box of its own, and Install arms once every box is scrolled to its end. A plugin's readiness (`readiness`)
 // says what it needs on each class it reads: one line on an installed row, a block on its consent page, each with Link
 // to the first provider named that has a form, which the sheet then draws. A plugin shipped with Taji is listed with its
-// switch where the Plugins dialog draws it a card (`featured`). One that runs from boot: Turn on answers 409 `consent`,
+// switch where the Plugins sheet gives it one (`featured`). One that runs from boot: Turn on answers 409 `consent`,
 // whose lines the same consent page draws, posting `plugins/enable {id, digest}`; once consented, on or off, Turn off
 // posts `plugins/disable`, which forgets the consent. Any other's switch posts `plugins/disable` or `plugins/enable`; a
 // compiled-in one's is read by the next launch, its row saying so ("Off after relaunch") until then.

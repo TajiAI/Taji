@@ -92,7 +92,7 @@ And `GET /describe/plugins` counted the registry:
 
 ```json file="examples/overview/plugins.json"
 {
-  "line": "31 plugins, 31 enabled, 1 verbs"
+  "line": "29 plugins, 29 enabled, 1 verbs"
 }
 ```
 
@@ -118,7 +118,7 @@ A process plugin is code you did not write running on your trading machine, so t
 - Serve a core product other than `index_daily` (history), `bars` (history and live), `quotes` and `depth` (now and live), `chains` (history), `trades` (live) and `earnings` (history, `equity`).
 - Declare a plan, a cost, limits or a rank. A new source lands last; you reorder sources with `POST /verb/link/prefer`.
 - Take a first-party provider's id, or a source id other than its plugin's id or `<id>-<word>`.
-- Run on a kernel outside its manifest's `taji` range, or unconfined on a release kernel: only a debug build under `TAJI_UNSANDBOXED=1` skips the sandbox. Before a process starts, the kernel runs its own binary under a plugin's sandbox as a canary, with a proxy for a plugin granted the network and with no network for one that is not, and starts none of that kind if the sandbox lets the canary through.
+- Run on a kernel outside its manifest's `taji` range (one your agent wrote is asked at its write alone), or unconfined on a release kernel: only a debug build under `TAJI_UNSANDBOXED=1` skips the sandbox. Before a process starts, the kernel runs its own binary under a plugin's sandbox as a canary, with a proxy for a plugin granted the network and with no network for one that is not, and starts none of that kind if the sandbox lets the canary through.
 
 ## Which kinds can you build outside a Taji checkout?
 
@@ -183,13 +183,13 @@ The SDKs' name for a strategy is `automation`. Its check is `check_proposal` and
 - Order flow's icebergs, largest-order and resting-time layers ask for a by-order book, which the hub routes to a provider that builds one: Bitstamp's crypto, keyless. A future's (Databento's) is built but not routed until its live read is measured, so on live futures the three layers draw nothing. `taji plugin dev` plays the fixture's order events as a by-order book, so the plugin's own fixture serves them.
 - A provider's `statistics` stored by an older build count as held, so a stat a newer build of that provider adds shows only past the held span.
 - Daily put/call volume from an Alpaca Basic key does not land: one read lists every live contract and reads their bars, more calls than Basic's 200 a minute, and a background read the gate refuses is not asked again that day. IV, IV rank and IV percentile come from Robinhood, IBKR or Cboe.
-- The packaged app carries each bundled plugin's `indicators/` and `ui/` whole, tests and sources beside the packed `index.js`; the Plugins sheet's Built in cards show each plugin's mark, description and what it adds, not its version.
+- The packaged app carries each bundled plugin's `indicators/` and `ui/` whole, tests and sources beside the packed `index.js`; the Plugins sheet shows each plugin's mark, its line and, on its page, what it adds and its version.
 
 ## What plugins ship with Taji?
 
 To change or debug a vendor plugin, read its `plugins/<id>/ARCHITECTURE.md`: how the vendor works and how Taji is built on it, as [TradeStation's](../../plugins/tradestation/ARCHITECTURE.md).
 
-**Brokerages and data**: [Alpaca](../../plugins/alpaca/README.md), [Bitstamp](../../plugins/bitstamp/README.md), [Cboe](../../plugins/cboe-daily/README.md), [Coinbase](../../plugins/coinbase/README.md), [Databento](../../plugins/databento/README.md), [SEC EDGAR](../../plugins/edgar/README.md), [FRED](../../plugins/fred/README.md), [Interactive Brokers](../../plugins/ibkr/README.md), [Kraken](../../plugins/kraken/README.md), [Massive](../../plugins/massive/README.md), [Robinhood](../../plugins/robinhood-agentic/README.md), [Schwab](../../plugins/schwab/README.md), [SSGA](../../plugins/ssga/README.md), [TradeStation](../../plugins/tradestation/README.md), [Tradovate](../../plugins/tradovate/README.md), [Unusual Whales](../../plugins/unusual-whales/README.md), [Yahoo Finance](../../plugins/yahoo/README.md).
+**Brokerages and data**: [Alpaca](../../plugins/alpaca/README.md), [Bitstamp](../../plugins/bitstamp/README.md), [Cboe](../../plugins/cboe-daily/README.md), [Coinbase](../../plugins/coinbase/README.md), [Databento](../../plugins/databento/README.md), [SEC EDGAR](../../plugins/edgar/README.md), [Financial Modeling Prep](../../plugins/fmp/README.md), [FRED](../../plugins/fred/README.md), [Interactive Brokers](../../plugins/ibkr/README.md), [Kraken](../../plugins/kraken/README.md), [Massive](../../plugins/massive/README.md), [Robinhood](../../plugins/robinhood-agentic/README.md), [Schwab](../../plugins/schwab/README.md), [SSGA](../../plugins/ssga/README.md), [TradeStation](../../plugins/tradestation/README.md), [Tradovate](../../plugins/tradovate/README.md), [Unusual Whales](../../plugins/unusual-whales/README.md), [Yahoo Finance](../../plugins/yahoo/README.md).
 
 **Channels** (each carries every alert and every fill, exit, rejection, approval and relink, to every linked channel, Webhook included): [Discord](../../plugins/discord/README.md), [iMessage](../../plugins/imessage/README.md), [Slack](../../plugins/slack/README.md), [Webhook](../../plugins/webhook/README.md).
 

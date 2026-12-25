@@ -1,7 +1,7 @@
 {
   "date": "2026-12-04",
-  "commit": "837dffbdf1a3c257af22188ec0a22c558b00d8c6",
-  "ran": "Linux 6.12.121+deb13-amd64 x86_64",
+  "commit": "1cf3b7aaa398d9608593df38ff2ecbc07a21d26f",
+  "ran": "Darwin 27.2.0 arm64",
   "sources": {
     "../first-indicator/pulse.rs": "9cb5a459e368e4b45623d8987375b4939e1a7c7ea417e81a41065e04fe3fd9a7",
     "calls.json": "7130ef0ac2330266e501c109cb96a0edb89b8a8f20474bb1978979e331dc0e36",

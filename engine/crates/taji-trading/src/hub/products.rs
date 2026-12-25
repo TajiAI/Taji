@@ -525,17 +525,26 @@ pub const UNIONS: &[DataProduct] = &[
 /// The products whose rows `listings` names at now ([`super::listings::name`]).
 pub const NAMED: &[DataProduct] = &[DataProduct::CorporateActions, DataProduct::Earnings];
 
-/// The order `product`'s field `group` fills from (the build's
-/// [`Ties::groups`](taji_brokerage::data_request::Ties::groups), read by
-/// [`super::join`]); empty where it joins none.
+/// The order `product`'s field `group` fills from, read by [`super::join`]:
+/// each of `listed`, the user's order, that the group names or that reads
+/// `product`, then the build's
+/// ([`Ties::groups`](taji_brokerage::data_request::Ties::groups)); empty where
+/// it joins none.
 #[must_use]
-pub fn group_rank(product: DataProduct, group: &str) -> Vec<ProviderId> {
-    (super::ties::build().groups.iter())
-        .find(|(p, g, _)| (*p, *g) == (product, group))
-        .map_or(&[][..], |(.., order)| order)
-        .iter()
+pub fn group_rank(product: DataProduct, group: &str, listed: &[ProviderId]) -> Vec<ProviderId> {
+    let Some((.., named)) =
+        (super::ties::build().groups.iter()).find(|(p, g, _)| (*p, *g) == (product, group))
+    else {
+        return Vec::new();
+    };
+    let named: Vec<ProviderId> = (named.iter())
         .filter_map(|id| ProviderId::from_wire(id))
-        .collect()
+        .collect();
+    let states =
+        |p: &ProviderId| named.contains(p) || reads(*p).iter().any(|(_, of, _)| *of == product);
+    let mut order: Vec<ProviderId> = listed.iter().copied().filter(states).collect();
+    order.extend(named.iter().filter(|p| !listed.contains(p)));
+    order
 }
 
 /// Why a now-only `provider` refuses `product` at `at`.
@@ -687,6 +696,8 @@ fn reuse_secs(provider: ProviderId, product: DataProduct) -> Option<i64> {
         | DataProduct::OwnershipStakes
         | DataProduct::InsiderTrades
         | DataProduct::PoliticalTrades
+        | DataProduct::Ratings
+        | DataProduct::Transcripts
         | DataProduct::CorporateActions => Some(300),
         _ => None,
     }
@@ -968,6 +979,37 @@ pub fn fundamental_kind(g: &Get) -> Result<(), ReadError> {
     })
 }
 
+/// Whether an `estimates` get's `period` and a `transcripts` get's `call` are
+/// words those take, and a `transcripts` get names one symbol; any other
+/// product passes.
+///
+/// # Errors
+/// `BadAsk` naming what is taken.
+pub fn period_and_call(g: &Get) -> Result<(), ReadError> {
+    let bad = |reason: String| Err(ReadError::BadAsk { reason });
+    let quarter = |(year, quarter): (&str, &str)| {
+        year.len() == 4
+            && year.bytes().all(|b| b.is_ascii_digit())
+            && matches!(quarter, "1" | "2" | "3" | "4")
+    };
+    match g.product {
+        DataProduct::Estimates => match g.words.get("period").map(String::as_str) {
+            None | Some("annual" | "quarterly") => Ok(()),
+            Some(raw) => bad(format!("period {raw}: annual or quarterly")),
+        },
+        DataProduct::Transcripts if g.symbols.len() > 1 => {
+            bad("get/transcripts reads one symbol".into())
+        }
+        DataProduct::Transcripts => match g.words.get("call") {
+            Some(raw) if !raw.split_once('Q').is_some_and(quarter) => bad(format!(
+                "call {raw}: a fiscal year, Q and its quarter 1 to 4, as 2025Q3"
+            )),
+            _ => Ok(()),
+        },
+        _ => Ok(()),
+    }
+}
+
 /// The words the kernel adds to a provider's ask itself, `[from, to, symbology]`:
 /// a client never sends them, and a provider declares one to say it serves it.
 pub const KERNEL_WORDS: [&str; 3] = ["from", "to", "symbology"];
@@ -1001,6 +1043,7 @@ pub fn lift(g: &mut Get) -> Result<(), ReadError> {
         }
     }
     fundamental_kind(g)?;
+    period_and_call(g)?;
     let listed = matches!(
         g.product,
         DataProduct::Bars | DataProduct::Quotes | DataProduct::Trades
@@ -1331,10 +1374,11 @@ fn restated(
 /// answers what is held, with the refusal under `error`. `fetch` answers its
 /// rows and, where the vendor holds none before a start past the piece's
 /// (a session source's 8 quarters), that reach: nothing before it is claimed, so a
-/// store-only read there stays a miss.
+/// store-only read there stays a miss, and an ask wholly before it is refused.
 ///
 /// # Errors
-/// The vendor's refusal where nothing is held, the store's words, or
+/// The vendor's refusal where nothing is held, [`TradingError::NoSource`] for an
+/// ask before the reach with no row held, the store's words, or
 /// [`TradingError::FetchFirst`] where a metered vendor restated the overlap.
 pub(crate) async fn serve_range<
     F: Future<Output = Result<(Vec<Value>, Option<i64>), TradingError>>,
@@ -1537,7 +1581,16 @@ pub(crate) async fn serve_range<
     union.extend(fetched);
     union.sort();
     union.dedup();
-    Ok(range_body(ask, &union, provider.wire(), now))
+    let body = range_body(ask, &union, provider.wire(), now);
+    if let Some(reach) = reach.filter(|reach| to <= *reach && body["count"] == 0) {
+        return Err(TradingError::NoSource(format!(
+            "{} holds no {} before {}",
+            provider.wire(),
+            ask.product.wire(),
+            super::source::utc_day(reach),
+        )));
+    }
+    Ok(body)
 }
 
 /// Each row stamped `ts_utc` as the store's text, ascending.
@@ -2160,8 +2213,8 @@ pub(super) fn page<'a, T>(rows: &'a [&'a (i64, T)], limit: usize) -> (&'a [&'a (
 /// read's instant, not what it asks about; a news span's `to` is its read's
 /// instant too, the wire's now, so a reopened page reads one key; a future's
 /// statistics span's too, its now-only answer the same whatever its `to`), and
-/// a news, stakes or political trades ask's `limit`, which sizes what the vendor was asked. The
-/// symbol is the key's own.
+/// a news, stakes, insider or political trades or ratings ask's `limit`, which
+/// sizes what the vendor was asked. The symbol is the key's own.
 pub(super) fn asked(ask: &Unit) -> String {
     let mut words: BTreeMap<&str, String> = ask
         .words
@@ -2178,7 +2231,11 @@ pub(super) fn asked(ask: &Unit) -> String {
     }
     if matches!(
         ask.product,
-        DataProduct::News | DataProduct::OwnershipStakes | DataProduct::PoliticalTrades
+        DataProduct::InsiderTrades
+            | DataProduct::News
+            | DataProduct::OwnershipStakes
+            | DataProduct::PoliticalTrades
+            | DataProduct::Ratings
     ) && let Some(limit) = ask.limit
     {
         words.insert("limit", limit.to_string());
@@ -3064,15 +3121,34 @@ async fn served<F: Future<Output = Result<Value, TradingError>>>(
             if !now_only(provider, Some(ask.class), ask.product) && !searches_filings(ask) =>
         {
             let (fetched, _) = fetch(from, to).await?;
+            // A plugin's own row landing during a read at now is its answer.
+            let end = if ask.product.own().is_some() && unit_at(ask, now).is_none() {
+                to.max(taji_brokerage::read::open_end(
+                    taji_types::clock::now().as_second(),
+                ))
+            } else {
+                to
+            };
+            let answered = Unit {
+                to: Some(end),
+                ..ask.clone()
+            };
             // Stored nowhere, so in the source's order: a plugin product's is its declared instant's.
-            return Ok(range_body(ask, &by_second(fetched), provider.wire(), now));
+            return Ok(range_body(
+                &answered,
+                &by_second(fetched),
+                provider.wire(),
+                now,
+            ));
         }
         (Kept::Through, _) => landed(provider, now, || read(ask.clone())).await?.1,
         (Kept::Now, _) => serve_now(ask, provider, store, now, move || read(ask.clone())).await?,
     };
     // A now answer is stored whole, its history keyed without `limit`, so the
     // ask's cut is here: a top-N, never a page, so never `clamped`.
-    if let (Some(limit), Some(rows)) = (ask.limit, body["rows"].as_array_mut()) {
+    if !super::reference::WORDED.contains(&ask.product)
+        && let (Some(limit), Some(rows)) = (ask.limit, body["rows"].as_array_mut())
+    {
         rows.truncate(limit);
     }
     Ok(body)
@@ -4230,9 +4306,11 @@ mod tests {
         );
     }
 
-    /// A `fundamentals` get names a kind word; every other product passes.
+    /// A `fundamentals` get names a kind word, every other product passing;
+    /// `period` and `call` are held to their words, and `transcripts` to one
+    /// symbol, on the read a seat makes as on the wire's.
     #[test]
-    fn a_fundamentals_get_names_a_kind() {
+    fn a_kind_a_period_and_a_call_are_held_to_their_words() {
         let get = |product, words: &[(&str, &str)]| Get {
             words: words
                 .iter()
@@ -4250,6 +4328,38 @@ mod tests {
         assert!(fundamental_kind(&get(DataProduct::Earnings, &[])).is_ok());
         let mut g = get(DataProduct::Fundamentals, &[]);
         assert!(matches!(lift(&mut g), Err(ReadError::BadAsk { .. })));
+
+        let refusal = |mut g: Get| match lift(&mut g) {
+            Err(ReadError::BadAsk { reason }) => Some(reason),
+            Ok(()) => None,
+            Err(other) => panic!("{other:?}"),
+        };
+        for words in [&[][..], &[("period", "annual")], &[("period", "quarterly")]] {
+            assert_eq!(refusal(get(DataProduct::Estimates, words)), None);
+        }
+        assert_eq!(
+            refusal(get(DataProduct::Estimates, &[("period", "ttm")])).as_deref(),
+            Some("period ttm: annual or quarterly")
+        );
+        for words in [&[][..], &[("call", "2025Q3")]] {
+            assert_eq!(refusal(get(DataProduct::Transcripts, words)), None);
+        }
+        for call in [
+            "2025", "2025Q5", "2025Q0", "25Q3", "2025q3", "Q32025", "2025Q33",
+        ] {
+            assert_eq!(
+                refusal(get(DataProduct::Transcripts, &[("call", call)])),
+                Some(format!(
+                    "call {call}: a fiscal year, Q and its quarter 1 to 4, as 2025Q3"
+                ))
+            );
+        }
+        let mut two = get(DataProduct::Transcripts, &[]);
+        two.symbols.push("equity:SYNB".parse().unwrap());
+        assert_eq!(
+            refusal(two).as_deref(),
+            Some("get/transcripts reads one symbol")
+        );
     }
 
     /// A tick span the vendor clamped is answered `clamped` and ends on a whole
@@ -4304,8 +4414,9 @@ mod tests {
     }
 
     /// A limit cuts a point answer to its top N, which says no cursor follows,
-    /// and never a metered tick span: bought whole in one read, it answers every
-    /// row bought, for paging it would buy it again.
+    /// but one the ask's words have yet to keep, and never a metered tick span:
+    /// bought whole in one read, it answers every row bought, for paging it
+    /// would buy it again.
     #[test]
     fn a_limit_cuts_a_point_answer_and_never_a_bought_tick_span() {
         let (_tmp, store) = store();
@@ -4318,6 +4429,18 @@ mod tests {
             serve_read(&screen, taji_alpaca::provider(), &store, SATURDAY, &read).expect("rows");
         assert_eq!(body["rows"].as_array().map(Vec::len), Some(2), "{body}");
         assert!(body.get("clamped").is_none_or(|c| c.is_null()), "{body}");
+        for product in [DataProduct::InsiderTrades, DataProduct::PoliticalTrades] {
+            let kept = Unit {
+                product,
+                ..screen.clone()
+            };
+            let body = serve_read(&kept, taji_fmp::provider(), &store, SATURDAY, &read);
+            assert_eq!(
+                body.expect("rows")["rows"].as_array().map(Vec::len),
+                Some(3),
+                "{product:?} is cut once the ask's words have kept its rows"
+            );
+        }
 
         let from = SATURDAY - 7 * DAY;
         let ask = Unit {
@@ -4856,6 +4979,35 @@ mod tests {
                 "{case}: the ask is held where it starts inside the reach"
             );
         }
+    }
+
+    /// A span wholly before the reach is no answer, for an empty one would say
+    /// the vendor lists none there; with rows held in it, they answer.
+    #[test]
+    fn a_span_wholly_before_the_reach_is_no_source_unless_rows_are_held() {
+        let (_tmp, store) = store();
+        let old = ask(DataProduct::Earnings, Some(quarter(6)), Some(quarter(4)));
+        let rows = [(quarter(3), "1"), (quarter(2), "1"), (quarter(1), "1")];
+        let refused = serve_quarters(&old, &store, &rows).expect_err("no answer");
+        assert!(
+            matches!(&refused, TradingError::NoSource(why) if why.contains("before")),
+            "{refused:?}"
+        );
+
+        let wide = ask(
+            DataProduct::Earnings,
+            Some(quarter(5)),
+            Some(quarter(2) + DAY),
+        );
+        serve_quarters(&wide, &store, &rows).expect("held from the third back");
+        let moved = [(quarter(2), "1"), (quarter(1), "1")];
+        let held = ask(
+            DataProduct::Earnings,
+            Some(quarter(5)),
+            Some(quarter(3) + DAY),
+        );
+        let body = serve_quarters(&held, &store, &moved).expect("the held quarter");
+        assert_eq!(stamps(&body), [quarter(3)], "{body}");
     }
 
     /// A covered ask asks no vendor. One past the held span asks for the new day
@@ -5929,54 +6081,107 @@ mod tests {
         );
     }
 
-    /// A news, stakes or political trades answer is filed under its `limit`:
-    /// another is a second vendor ask (a default read after a `limit=10` one
-    /// reads on), the same one reused.
+    /// Two asks that differ in `limit`, `call` or `period`, or in naming one,
+    /// never share a stored answer (a default read after a `limit=10` one reads
+    /// on); the same ask is reused, a list of calls for 300 s and an estimate
+    /// past them.
     #[test]
-    fn an_answer_is_filed_under_its_limit() {
+    fn an_answer_is_filed_under_its_limit_call_or_period() {
         let (ibkr, edgar) = (taji_ibkr::provider(), taji_edgar::provider());
-        for (product, (provider, source), from, first, second) in [
+        let limited = |product, from, limits: [Option<usize>; 2]| {
+            let of = |limit| Unit {
+                limit,
+                ..ask(product, from, Some(SATURDAY))
+            };
+            limits.map(of).to_vec()
+        };
+        let worded = |product, word: &str, [one, two]: [&str; 2]| {
+            let of = |value: Option<&str>| {
+                let mut unit = ask(product, None, Some(SATURDAY));
+                unit.words
+                    .extend(value.map(|value| (word.to_string(), value.to_string())));
+                unit
+            };
+            [None, Some(one), Some(two)].map(of).to_vec()
+        };
+        // Each ask again after `again` seconds, and the first after 300.
+        for (product, provider, asks, again, late) in [
             (
                 DataProduct::News,
                 (ibkr, "ibkr"),
-                Some(SATURDAY - DAY),
-                Some(2),
-                Some(5),
+                limited(DataProduct::News, Some(SATURDAY - DAY), [Some(2), Some(5)]),
+                0,
+                None,
             ),
             (
                 DataProduct::OwnershipStakes,
                 (edgar, "edgar"),
-                None,
-                Some(10),
+                limited(DataProduct::OwnershipStakes, None, [Some(10), None]),
+                0,
                 None,
             ),
             (
                 DataProduct::PoliticalTrades,
                 (edgar, "edgar"),
+                limited(DataProduct::PoliticalTrades, None, [Some(10), None]),
+                0,
                 None,
-                Some(10),
+            ),
+            (
+                DataProduct::InsiderTrades,
+                (edgar, "edgar"),
+                limited(DataProduct::InsiderTrades, None, [Some(10), None]),
+                0,
                 None,
+            ),
+            (
+                DataProduct::Ratings,
+                (edgar, "edgar"),
+                limited(DataProduct::Ratings, None, [Some(10), None]),
+                0,
+                None,
+            ),
+            (
+                DataProduct::Transcripts,
+                (edgar, "edgar"),
+                worded(DataProduct::Transcripts, "call", ["2025Q3", "2025Q2"]),
+                299,
+                Some("edgar"),
+            ),
+            (
+                DataProduct::Estimates,
+                (edgar, "edgar"),
+                worded(DataProduct::Estimates, "period", ["annual", "quarterly"]),
+                299,
+                Some("cache"),
             ),
         ] {
             let (_tmp, store) = store();
             let asked = std::cell::RefCell::new(Vec::new());
-            let read = |limit: Option<usize>| {
-                let limited = Unit {
-                    limit,
-                    ..ask(product, from, Some(SATURDAY))
+            let read = |k: usize, now: i64| {
+                let unit = Unit {
+                    to: Some(now),
+                    ..asks[k].clone()
                 };
                 let fetch = || {
-                    asked.borrow_mut().push(limit);
+                    asked.borrow_mut().push(k);
                     Ok(json!({ "rows": [] }))
                 };
-                serve_now(&limited, provider, &store, SATURDAY, &fetch).expect("the answer")
-                    ["source"]
+                serve_now(&unit, provider.0, &store, now, &fetch).expect("the answer")["source"]
                     .clone()
             };
-            assert_eq!(read(first), source, "{product:?}");
-            assert_eq!(read(second), source, "{product:?}");
-            assert_eq!(read(first), "cache", "{product:?}");
-            assert_eq!(*asked.borrow(), [first, second], "{product:?}");
+            let each: Vec<usize> = (0..asks.len()).collect();
+            for &k in &each {
+                assert_eq!(read(k, SATURDAY), provider.1, "{product:?} {:?}", asks[k]);
+            }
+            for &k in &each {
+                let source = read(k, SATURDAY + again);
+                assert_eq!(source, "cache", "{product:?} {:?}", asks[k]);
+            }
+            assert_eq!(*asked.borrow(), each, "{product:?}");
+            if let Some(source) = late {
+                assert_eq!(read(0, SATURDAY + 300), source, "{product:?}");
+            }
         }
     }
 
@@ -6874,6 +7079,38 @@ mod tests {
         }))
         .expect("served");
         assert_eq!(body["rows"], rows, "{body}");
+    }
+
+    /// A row a plugin's product lands during a read at now is that read's, at or past its `to`;
+    /// a past span ends at its own.
+    #[test]
+    fn a_plugins_span_at_now_keeps_a_row_landing_during_the_read() {
+        use arrow::datatypes::{DataType, Field, Schema};
+        let (_tmp, store) = store();
+        let product = DataProduct::register(
+            "landing-toy.levels",
+            "",
+            &[],
+            std::sync::Arc::new(Schema::new(vec![Field::new(
+                "ts_utc",
+                DataType::Int64,
+                false,
+            )])),
+        )
+        .expect("registered");
+        let provider = ProviderId::register("landing-toy").expect("an id");
+        let now = taji_types::clock::now().as_second();
+        let (held, landed, ahead) = (now - 7_200, now - 1, now + 3_600);
+        let kept = |to: i64| {
+            let asked = ask(product, Some(now - DAY), Some(to));
+            let body = run(super::served(&asked, provider, &store, now, |_| {
+                let rows = [held, landed, ahead].map(|ts| json!({ "ts_utc": ts }));
+                std::future::ready(Ok(json!({ "rows": rows })))
+            }));
+            stamps(&body.expect("served"))
+        };
+        assert_eq!(kept(now - 3_600), [held]);
+        assert_eq!(kept(now - 5), [held, landed]);
     }
 
     /// A release lag is its provider's: a `statistics` source posting a day

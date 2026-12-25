@@ -4,8 +4,9 @@
 //! `free_cash_flow`), a `ttm` row summing four consecutive discrete quarters
 //! for every source, `growth_pct` on every statement row, the `net_margin`
 //! line, the `target_upside` line, the `ratios` lines off the statements and
-//! daily closes; and an `earnings` row's `eps_surprise` and
-//! `eps_surprise_pct`. Each reads only the rows it is given:
+//! daily closes; and an `earnings` row's surprises. Each fills only what the
+//! rows do not state, and a `fundamentals` row made here names [`TAJI`] its
+//! provider. Each reads only the rows it is given:
 //! [`super::reference::answer`] hands it the rows already cut at the read's
 //! instant, so a derived figure never uses a row the cut removed, and each
 //! derived row is knowable at the latest of its inputs.
@@ -18,12 +19,13 @@ use chrono::{Days, Months, NaiveDate};
 use rust_decimal::Decimal;
 use taji_brokerage::read::dec_at;
 use taji_brokerage::reference::fundamentals::Row;
-use taji_brokerage::reference::{Currency, FundamentalKind, Line, Period, Unit};
+use taji_brokerage::reference::{Currency, FundamentalKind, Line, Period, TAJI, Unit};
 
 /// Each `earnings` row's `eps_surprise`, actual less estimate, and
-/// `eps_surprise_pct`, that over the estimate's magnitude in percent: both
-/// null where either is null or the estimate is zero. `revenue_surprise` and
-/// `revenue_surprise_pct` the same, only where one provider gave both.
+/// `eps_surprise_pct`, that over the estimate's magnitude in percent, where
+/// the row states none: both left null where either is null or the estimate
+/// is zero. `revenue_surprise` and `revenue_surprise_pct` the same, only
+/// where one provider gave both.
 pub fn surprise(rows: &mut [taji_brokerage::reference::earnings::Row]) {
     let off = |actual: Option<Decimal>, estimate: Option<Decimal>| {
         let (actual, estimate) = (actual?, estimate.filter(|e| !e.is_zero())?);
@@ -31,14 +33,18 @@ pub fn surprise(rows: &mut [taji_brokerage::reference::earnings::Row]) {
         Some((change, percent(change, estimate)))
     };
     for row in rows {
-        (row.eps_surprise, row.eps_surprise_pct) =
-            off(row.eps_actual, row.eps_estimate).map_or((None, None), |(c, p)| (Some(c), p));
+        if let Some((change, pct)) = off(row.eps_actual, row.eps_estimate) {
+            row.eps_surprise = row.eps_surprise.or(Some(change));
+            row.eps_surprise_pct = row.eps_surprise_pct.or(pct);
+        }
         let paired = row.revenue_actual_provider.is_some()
             && row.revenue_actual_provider == row.revenue_estimate_provider;
-        (row.revenue_surprise, row.revenue_surprise_pct) =
-            off(row.revenue_actual, row.revenue_estimate)
-                .filter(|_| paired)
-                .map_or((None, None), |(c, p)| (Some(c), p));
+        if let Some((change, pct)) =
+            off(row.revenue_actual, row.revenue_estimate).filter(|_| paired)
+        {
+            row.revenue_surprise = row.revenue_surprise.or(Some(change));
+            row.revenue_surprise_pct = row.revenue_surprise_pct.or(pct);
+        }
     }
 }
 
@@ -119,7 +125,7 @@ pub fn growth(rows: &mut [Row]) {
 }
 
 /// One statement period of one symbol: its lines, each the newest-known
-/// row's value, `knowable_utc` and provider, its money in one `currency`.
+/// row's value and `knowable_utc`, its money in one `currency`.
 struct Stmt<'a> {
     symbol: &'a str,
     kind: FundamentalKind,
@@ -128,12 +134,12 @@ struct Stmt<'a> {
     year: Option<i64>,
     quarter: Option<i64>,
     currency: Option<Currency>,
-    lines: Vec<(Line, Decimal, i64, Option<&'a str>)>,
+    lines: Vec<(Line, Decimal, i64)>,
 }
 
 impl Stmt<'_> {
     fn get(&self, line: Line) -> Option<(Decimal, i64)> {
-        let (_, v, at, _) = self.lines.iter().find(|(l, ..)| *l == line)?;
+        let (_, v, at) = self.lines.iter().find(|(l, ..)| *l == line)?;
         Some((*v, *at))
     }
 
@@ -149,6 +155,7 @@ impl Stmt<'_> {
             line: Some(line),
             value: Some(value),
             unit: Some(self.currency.map_or(line.unit(), |c| line.unit_in(c))),
+            provider: Some(TAJI.to_string()),
             ..Row::default()
         }
     }
@@ -159,13 +166,14 @@ impl Stmt<'_> {
             return;
         };
         out.push(self.row(line, value, at));
-        self.lines.push((line, value, at, None));
+        self.lines.push((line, value, at));
     }
 }
 
 /// The statement periods of `rows`: rows of one symbol, kind, period, end,
-/// fiscal year and quarter, the newest-known row per line; a money row in
-/// another currency than the period's first is left out.
+/// fiscal year and quarter (a `ttm` period's label aside: a stated row's may
+/// not be the summed quarters'), the newest-known row per line; a money row
+/// in another currency than the period's first is left out.
 fn statements(rows: &[Row]) -> Vec<Stmt<'_>> {
     type Key<'a> = (
         &'a str,
@@ -186,13 +194,14 @@ fn statements(rows: &[Row]) -> Vec<Stmt<'_>> {
         if !statement(Some(kind)) {
             continue;
         }
+        let labelled = period != Period::Ttm;
         let key: Key = (
             &row.symbol,
             kind.word(),
             period.word(),
             row.period_end_date,
-            row.fiscal_year,
-            row.fiscal_quarter,
+            row.fiscal_year.filter(|_| labelled),
+            row.fiscal_quarter.filter(|_| labelled),
         );
         let i = *at.entry(key).or_insert(out.len());
         if i == out.len() {
@@ -216,12 +225,10 @@ fn statements(rows: &[Row]) -> Vec<Stmt<'_>> {
         }
         match stmt.lines.iter_mut().find(|(l, ..)| *l == line) {
             Some(held) if held.2 < row.knowable_utc => {
-                *held = (line, value, row.knowable_utc, row.provider.as_deref());
+                *held = (line, value, row.knowable_utc);
             }
             Some(_) => {}
-            None => stmt
-                .lines
-                .push((line, value, row.knowable_utc, row.provider.as_deref())),
+            None => stmt.lines.push((line, value, row.knowable_utc)),
         }
     }
     out
@@ -277,9 +284,9 @@ pub fn fallbacks(rows: &[Row]) -> Vec<Row> {
 
 /// One `ttm` row per income or cash-flow line: the sum of its four newest
 /// discrete quarters, made only when their fiscal quarters are consecutive
-/// and the rows hold no `ttm` row of that line. It is knowable when the last
-/// of the four is, carries the newest quarter's end, year and quarter, and
-/// names the four's provider where they share one (else none).
+/// and the rows hold no `ttm` row of that line; never of `net_margin`, which
+/// does not sum. It is knowable when the last of the four is and carries the
+/// newest quarter's end, year and quarter.
 #[must_use]
 pub fn ttm(rows: &[Row]) -> Vec<Row> {
     type Key<'a> = (&'a str, &'a str, &'a str);
@@ -288,7 +295,6 @@ pub fn ttm(rows: &[Row]) -> Vec<Row> {
         stmt: &'a Stmt<'a>,
         value: Decimal,
         at: i64,
-        provider: Option<&'a str>,
     }
     let held: Vec<Key> = rows
         .iter()
@@ -309,7 +315,10 @@ pub fn ttm(rows: &[Row]) -> Vec<Row> {
         {
             continue;
         }
-        for &(line, value, at, provider) in &stmt.lines {
+        for &(line, value, at) in &stmt.lines {
+            if line == Line::NetMargin {
+                continue;
+            }
             by.entry((stmt.symbol, stmt.kind.word(), line.word()))
                 .or_insert_with(|| (line, Vec::new()))
                 .1
@@ -318,7 +327,6 @@ pub fn ttm(rows: &[Row]) -> Vec<Row> {
                     stmt,
                     value,
                     at,
-                    provider,
                 });
         }
     }
@@ -334,10 +342,8 @@ pub fn ttm(rows: &[Row]) -> Vec<Row> {
             continue;
         }
         let newest = four[0].stmt;
-        let one = four.iter().all(|q| q.provider == four[0].provider);
         out.push(Row {
             period: Some(Period::Ttm),
-            provider: four[0].provider.filter(|_| one).map(str::to_string),
             ..newest.row(
                 line,
                 four.iter().map(|q| q.value).sum(),
@@ -348,14 +354,14 @@ pub fn ttm(rows: &[Row]) -> Vec<Row> {
     out
 }
 
-/// One `net_margin` line per income period holding `revenue` and a net
-/// income (the consolidated line, else the common shareholders'): net income
+/// One `net_margin` line per income period stating none and holding `revenue`
+/// and a net income (the consolidated line, else the common shareholders'): net income
 /// over revenue, in percent, knowable when the later of the two is.
 #[must_use]
 pub fn net_margin(rows: &[Row]) -> Vec<Row> {
     statements(rows)
         .into_iter()
-        .filter(|s| s.kind == FundamentalKind::Income)
+        .filter(|s| s.kind == FundamentalKind::Income && s.get(Line::NetMargin).is_none())
         .filter_map(|s| {
             let ((sales, revenue_at), (income, net_at)) = (
                 s.get(Line::Revenue)?,
@@ -415,6 +421,7 @@ pub fn target_upside(rows: &[Row], lasts: &HashMap<String, Decimal>) -> Vec<Row>
                 value: Some(percent(target.value? - last, last)?),
                 unit: Some(Line::TargetUpside.unit()),
                 growth_pct: None,
+                provider: Some(TAJI.to_string()),
                 ..target.clone()
             })
         })
@@ -514,7 +521,9 @@ pub fn ratios(rows: &[Row], closes: &HashMap<String, Closes>) -> Vec<Row> {
         let revenue = line(income, Line::Revenue);
         let common = line(income, Line::NetIncomeCommon).or(line(income, Line::NetIncome));
         let consolidated = line(income, Line::NetIncome).or(line(income, Line::NetIncomeCommon));
-        let equity = line(sheet, Line::TotalEquity);
+        // Over negative equity a ratio's sign says the opposite: none.
+        let positive = |x: Option<(Decimal, i64)>| x.filter(|(v, _)| *v > Decimal::ZERO);
+        let equity = positive(line(sheet, Line::TotalEquity));
         let hundred = Decimal::ONE_HUNDRED;
         let ratio =
             |a: Option<(Decimal, i64)>, b: Option<(Decimal, i64)>, scale| over(a?, b?, scale);
@@ -583,7 +592,6 @@ pub fn ratios(rows: &[Row], closes: &HashMap<String, Closes>) -> Vec<Row> {
                 .max()
                 .unwrap_or(counted),
         );
-        let positive = |x: Option<(Decimal, i64)>| x.filter(|(v, _)| *v > Decimal::ZERO);
         let ev = match (
             priced(sheet, line(sheet, Line::TotalDebt)),
             priced(sheet, line(sheet, Line::CashAndEquivalents)),
@@ -622,6 +630,7 @@ pub fn ratios(rows: &[Row], closes: &HashMap<String, Closes>) -> Vec<Row> {
                 line: Some(line),
                 value: Some(value),
                 unit: Some(line.unit()),
+                provider: Some(TAJI.to_string()),
                 ..Row::default()
             });
         }
@@ -630,7 +639,8 @@ pub fn ratios(rows: &[Row], closes: &HashMap<String, Closes>) -> Vec<Row> {
 }
 
 /// `rows` with the fallbacks, `ttm` rows and `net_margin` lines added,
-/// `growth_pct` filled, then the `target_upside` and [`ratios`] lines.
+/// `growth_pct` filled, then the `target_upside` and [`ratios`] lines, a
+/// ratio the rows state for the symbol at any period left out.
 #[must_use]
 pub fn fundamentals(
     mut rows: Vec<Row>,
@@ -644,7 +654,12 @@ pub fn fundamentals(
     growth(&mut rows);
     let upside = target_upside(&rows, lasts);
     rows.extend(upside);
-    let ratios = ratios(&rows, closes);
+    let mut ratios = ratios(&rows, closes);
+    ratios.retain(|made| {
+        !(rows.iter()).any(|r| {
+            (r.kind, r.line, &r.symbol) == (made.kind, made.line, &made.symbol) && r.value.is_some()
+        })
+    });
     rows.extend(ratios);
     rows
 }
@@ -878,6 +893,23 @@ mod tests {
                 ),
             ]
         );
+
+        // A stated margin is no second one, and four quarters' margins are no year's.
+        let q = |quarter, line, value| {
+            stated(stmt(
+                FundamentalKind::Income,
+                Period::Quarterly,
+                (2025, quarter),
+                line,
+                value,
+                1,
+            ))
+        };
+        let mut rows: Vec<Row> = (1..=4).map(|n| q(n, Line::NetMargin, "20")).collect();
+        rows.push(q(4, Line::Revenue, "100"));
+        rows.push(q(4, Line::NetIncome, "25"));
+        assert!(ttm(&rows).is_empty());
+        assert!(net_margin(&rows).is_empty());
     }
 
     /// A statement line of `kind` in fiscal quarter `quarter` of `year`.
@@ -1275,7 +1307,8 @@ mod tests {
     /// kept: `pe` and `price_to_free_cash_flow` over a loss or a cash burn; all
     /// of them with no close or no share count; and, off statements in yen
     /// against US-dollar closes, every multiple and the enterprise value, the
-    /// market cap standing in dollars. A derived money line is in yen.
+    /// market cap standing in dollars. A derived money line is in yen. Equity
+    /// below zero has no ratio over it.
     #[test]
     fn a_valuation_lacking_a_positive_a_priced_or_a_dollar_input_is_left_out_alone() {
         use Line::{EnterpriseValue, MarketCap, Pb, Pfcf, Ps};
@@ -1345,10 +1378,181 @@ mod tests {
             let got: Vec<_> = rows.iter().map(|r| (r.line, r.period, r.unit)).collect();
             assert_eq!(got, want, "{case}");
         }
+
+        // Debt 400 over equity -20 is -20: it would rank least indebted.
+        let owing = ratios(&with(&[Line::TotalEquity], d("-20")), &unsplit());
+        let has = |line| owing.iter().any(|r| r.line == Some(line));
+        for over in [Line::DebtToEquity, Line::ReturnOnEquity, Pb] {
+            assert!(!has(over), "{over:?}");
+        }
+        assert!(has(Line::CurrentRatio) && has(Line::Pe));
+
         assert_eq!(MarketCap.unit(), Unit::USD);
         let net: Vec<Row> = fallbacks(&yen);
         assert!(net.iter().all(|r| r.unit == Some(jpy)), "{net:?}");
         assert!(!net.is_empty());
+    }
+
+    fn stated(row: Row) -> Row {
+        Row {
+            provider: Some("vendor".into()),
+            ..row
+        }
+    }
+
+    /// `line`'s rows of `period`, or of every one, as `(symbol, value, provider)`.
+    fn whose(rows: &[Row], line: Line, period: Option<Period>) -> Vec<(&str, Decimal, &str)> {
+        rows.iter()
+            .filter(|r| r.line == Some(line) && (period.is_none() || r.period == period))
+            .map(|r| {
+                let provider = r.provider.as_deref().unwrap();
+                (r.symbol.as_str(), r.value.unwrap(), provider)
+            })
+            .collect()
+    }
+
+    /// What the vendor states stands under its name: a ratio, at whatever
+    /// period, leaves Taji's of that symbol out. Every row added is Taji's by
+    /// name: the fallbacks, the `ttm` sums, the margins and the ratios. A
+    /// stated `ttm` and a summed one are one period, whatever fiscal quarter
+    /// the vendor labels it, so a margin reads both.
+    #[test]
+    fn a_stated_figure_stands_and_one_taji_works_out_names_taji() {
+        use FundamentalKind::{Analyst, Income, Ratios};
+        let target = Row {
+            kind: Some(Analyst),
+            ..row(Line::TargetPrice, Period::Snapshot, None, "250", 2)
+        };
+        let ratio = |symbol: &str, line, value| Row {
+            symbol: symbol.into(),
+            kind: Some(Ratios),
+            ..row(line, Period::Snapshot, on(2025, 10, 24), value, 70)
+        };
+        let mut rated = valued();
+        rated.extend([
+            ratio("AAPL", Line::Pe, "99"),
+            ratio("AAPL", Line::ReturnOnEquity, "41"),
+            ratio("MSFT", Line::Pb, "7"),
+        ]);
+        let mut quarters = Vec::new();
+        for quarter in 1..=4 {
+            for (line, value) in [(Line::Revenue, "100"), (Line::OperatingIncome, "30")] {
+                let fiscal = (2025, quarter);
+                quarters.push(stmt(Income, Period::Quarterly, fiscal, line, value, 10));
+            }
+        }
+        quarters.push(Row {
+            fiscal_quarter: None,
+            ..stmt(Income, Period::Ttm, (2025, 4), Line::Revenue, "480", 11)
+        });
+        let (year, snapshot, any) = (Some(Period::Ttm), Some(Period::Snapshot), None);
+        let at_200 = HashMap::from([("AAPL".to_string(), d("200"))]);
+        for (case, rows, lasts, closes, want) in [
+            (
+                "no ratio stated",
+                valued(),
+                HashMap::new(),
+                unsplit(),
+                vec![
+                    (Line::ReturnOnEquity, year, vec![("AAPL", "38", TAJI)]),
+                    (Line::Pe, snapshot, vec![("AAPL", "105.2632", TAJI)]),
+                ],
+            ),
+            (
+                "a target alone",
+                vec![target],
+                at_200,
+                HashMap::new(),
+                vec![
+                    (Line::TargetPrice, snapshot, vec![("AAPL", "250", "vendor")]),
+                    (Line::TargetUpside, snapshot, vec![("AAPL", "25", TAJI)]),
+                ],
+            ),
+            (
+                "ratios stated",
+                rated,
+                HashMap::new(),
+                unsplit(),
+                vec![
+                    (Line::Pe, any, vec![("AAPL", "99", "vendor")]),
+                    (Line::ReturnOnEquity, any, vec![("AAPL", "41", "vendor")]),
+                    (
+                        Line::Pb,
+                        any,
+                        vec![("MSFT", "7", "vendor"), ("AAPL", "40", TAJI)],
+                    ),
+                ],
+            ),
+            (
+                "a ttm stated beside four quarters",
+                quarters,
+                HashMap::new(),
+                HashMap::new(),
+                vec![
+                    (Line::Revenue, year, vec![("AAPL", "480", "vendor")]),
+                    (Line::OperatingIncome, year, vec![("AAPL", "120", TAJI)]),
+                    (Line::OperatingMargin, year, vec![("AAPL", "25", TAJI)]),
+                ],
+            ),
+        ] {
+            let rows: Vec<Row> = rows.into_iter().map(stated).collect();
+            let given = rows.len();
+            let all = fundamentals(rows, &lasts, &closes);
+            for (line, period, want) in want {
+                let want: Vec<_> = (want.into_iter()).map(|(s, v, by)| (s, d(v), by)).collect();
+                assert_eq!(whose(&all, line, period), want, "{case}: {line:?}");
+            }
+            let by = |rows: &[Row], who| rows.iter().all(|r| r.provider.as_deref() == Some(who));
+            let (kept, made) = all.split_at(given);
+            assert!(by(kept, "vendor") && by(made, TAJI), "{case}: {all:?}");
+        }
+    }
+
+    /// A stated surprise stands, each figure alone; Taji fills the rest, a
+    /// revenue surprise only off one provider's pair.
+    #[test]
+    fn a_stated_surprise_stands_and_taji_fills_the_rest() {
+        use taji_brokerage::reference::earnings;
+        let pair = |estimate: &str, actual: &str| earnings::Row {
+            eps_estimate: Some(d("2")),
+            eps_actual: Some(d("2.5")),
+            revenue_estimate: Some(d("100")),
+            revenue_actual: Some(d("110")),
+            revenue_estimate_provider: Some(estimate.into()),
+            revenue_actual_provider: Some(actual.into()),
+            ..earnings::Row::default()
+        };
+        let mut rows = [
+            earnings::Row {
+                eps_surprise_pct: Some(d("24.9")),
+                revenue_surprise: Some(d("11")),
+                revenue_surprise_pct: Some(d("11.1")),
+                ..pair("vendor", "vendor")
+            },
+            pair("vendor", "vendor"),
+            pair("vendor", "other"),
+        ];
+        surprise(&mut rows);
+        let got: Vec<_> = rows
+            .iter()
+            .map(|r| {
+                [
+                    r.eps_surprise,
+                    r.eps_surprise_pct,
+                    r.revenue_surprise,
+                    r.revenue_surprise_pct,
+                ]
+            })
+            .collect();
+        let some = |s| Some(d(s));
+        assert_eq!(
+            got,
+            [
+                [some("0.5"), some("24.9"), some("11"), some("11.1")],
+                [some("0.5"), some("25"), some("10"), some("10")],
+                [some("0.5"), some("25"), None, None],
+            ]
+        );
     }
 
     #[test]

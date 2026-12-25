@@ -20,7 +20,7 @@ use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
 use crate::InstrumentClass;
 use crate::calendar::{SessionCalendar, close_lag};
 use crate::chain::{ChainRow, Probability};
-use crate::facts::{Facts, Settlement, Style, is_european_root};
+use crate::facts::{Facts, Settlement, Style, is_index_option_root};
 use crate::intent::{Instrument, OptionRight};
 
 /// The US Treasury's Daily Par Yield Curve 3-month rate, a US government
@@ -63,7 +63,7 @@ pub fn inputs(row: &ChainRow, spot: f64, t_years: f64) -> Option<Inputs> {
     let (model, equity) = match row.instrument() {
         Instrument::FutureOption { .. } => (Model::Black76, false),
         Instrument::Option { root, .. } if is_vix(&root) => return None,
-        Instrument::Option { root, .. } => (Model::BlackScholes, !is_european_root(&root)),
+        Instrument::Option { root, .. } => (Model::BlackScholes, !is_index_option_root(&root)),
         _ => return None,
     };
     Some(Inputs {
@@ -324,7 +324,7 @@ fn outlives(row: &ChainRow, shut: Option<Shut>) -> bool {
     let Some(shut) = shut else { return false };
     let settlement =
         || (row.facts.settlement).or_else(|| Facts::table(&row.instrument()).settlement);
-    is_european_root(&row.root)
+    is_index_option_root(&row.root)
         && !is_vix(&row.root)
         && row.ts.is_none_or(|ts| ts > shut.at)
         && (row.expiry > shut.next || settlement() != Some(Settlement::Am))

@@ -4,9 +4,8 @@
 import { Search, TriangleAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@taji/kit/liquikit/button";
-import { detailsQuery } from "../news/NewsPage";
 import { classOf, itemOf, symbolsWord, textOf } from "@taji/kit/state/item";
-import { Unserved, useProduct, useRows, type DetailsRow, type PaneProps, type RowsBody } from "@taji/plugin";
+import { Unserved, useDetails, useRows, type PaneProps, type RowsBody } from "@taji/plugin";
 import Table, { type Columns } from "@taji/kit/table/Table";
 import Flip from "@taji/kit/ui/Flip";
 import Card from "@taji/kit/ui/Card";
@@ -181,7 +180,7 @@ function useSettled(typed: string): string {
 }
 
 function SymbolFilings({ symbol }: { symbol: string }) {
-  const name = useProduct<DetailsRow | null>("details", detailsQuery(symbol)).data?.name ?? symbol;
+  const name = useDetails(symbol && itemOf("equity", symbol)).data?.name ?? symbol;
   const [view, setView] = useState<"events" | "table">("events");
   const [event, setEvent] = useState<(typeof EVENTS)[number][0]>("");
   const [document, setDocument] = useState<(typeof DOCUMENTS)[number][0]>("");
@@ -218,6 +217,7 @@ function SymbolFilings({ symbol }: { symbol: string }) {
           </Button>
         </>
       }
+      of={{ product: "filings", data: (text ? hits : list).data }}
       after={open && <Viewer filing={open} onClose={() => setOpen(null)} />}
     >
       {text ? (
@@ -262,7 +262,7 @@ function AllFilings() {
   const [open, setOpen] = useState<Filing | null>(null);
   const hits = useRows("filings", text ? `class=equity${textWord(text)}&limit=100` : null);
   return (
-    <Page eid="filings.all.page" label="SEC filings" name="SEC filings" word="Every company" after={open && <Viewer filing={open} onClose={() => setOpen(null)} />}>
+    <Page eid="filings.all.page" label="SEC filings" name="SEC filings" word="Every company" of={{ product: "filings", data: hits.data }} after={open && <Viewer filing={open} onClose={() => setOpen(null)} />}>
       <p className="fl-purpose">Search the text of every company's filings.</p>
       <SearchBox text={typed} onText={setText} placeholder="Search all filings" />
       {text && <Hits answer={hits} columns={ALL_COLUMNS} onOpen={setOpen} />}

@@ -90,6 +90,15 @@ const ROUTES: Row[] = [
     doc: "`{symbol}`",
     refusals: [],
   },
+  {
+    method: "POST",
+    route: "/verb/plugins/<id>/check",
+    scopes: ["local", "agent"],
+    effect: "write",
+    summary: "`{files}`",
+    doc: "`{files}`",
+    refusals: [],
+  },
   { method: "GET", route: "/get/<product>", scopes: ["local", "agent"], effect: "read", summary: "200 the product", doc: "200 the product", refusals: [] },
 ];
 
@@ -119,7 +128,7 @@ let spentRevs: Set<string> | null = null;
 let rawPlaceSeq = 0;
 /** The kernel's refusal of the agent's raw place. */
 const RAW_REFUSED =
-  "`trading/orders/{class}/place` answers local or page, not agent: stage through `verb/trading/<acct>/draft/stage` and place through `verb/trading/<acct>/draft/place` with its `rev`";
+  "`trading/orders/{class}/place` answers local or page, not agent: place through `verb/trading/<acct>/draft/place` with the order's terms as `draft`";
 
 /** A tool's text answer. */
 const text = (answer: { content: unknown }) => String((answer.content as { text?: string }[])[0]?.text);
@@ -665,6 +674,11 @@ beforeAll(async () => {
       if (request.method === "POST" && pathname === `/verb/desk/${DESK}/watches/add`) {
         return Response.json({ node: `desk/${DESK}/watches` });
       }
+      // A check that takes a while, as a cold one does.
+      if (request.method === "POST" && pathname === "/verb/plugins/mine/check") {
+        await Bun.sleep(150);
+        return Response.json({ ok: true, report: { lines: [], diagnostics: [] } });
+      }
       // The device's own credentials: one half, one verb, recorded. A link
       // ceremony answers its verdict once it has landed, framing on the way.
       const links = /^\/verb\/link\/(vault|venue|data|account|accounts\/\w+)\/(\w+)$/.exec(pathname);
@@ -847,6 +861,18 @@ test("the tools are the nine, a plugin's routes beside them in describe, in at m
   expect(JSON.parse(text(described))[0]).toMatchObject({ plugin: "hello", tool: "commit" });
   const bytes = Buffer.byteLength(JSON.stringify(listed));
   expect(bytes).toBeLessThanOrEqual(10_000);
+});
+
+test("a long call asked with a progressToken says it is checking until it answers; one asked without says nothing", async () => {
+  const told: { progress: number; message?: string }[] = [];
+  const check = { name: "call", arguments: { route: "verb/plugins/mine/check", body: { files: [] } } };
+  const answer = await client.callTool(check, { onprogress: (p) => void told.push(p) });
+  expect(answer.isError).toBeUndefined();
+  expect(told.length).toBeGreaterThanOrEqual(1);
+  expect(told[0]).toMatchObject({ progress: 0, message: "Checking" });
+  const before = told.length;
+  await client.callTool(check);
+  expect(told.length).toBe(before);
 });
 
 test("every tool carries both hints", async () => {
@@ -1255,6 +1281,9 @@ const BROKERAGE_VALUES = [
   "schwab",
   "databento",
   "massive",
+  "fmp",
+  "fred",
+  "unusual_whales",
   "none",
 ];
 const BROKERAGE_NAMES = [
@@ -1270,6 +1299,9 @@ const BROKERAGE_NAMES = [
   "Schwab · live — your own Trader API app; sign in with a browser, again every 7 days · real money",
   "Databento API key: a paid bars provider, priced per request against the data budget",
   "Massive API key: 1m bars on the asset classes your Massive plan serves; live streams where the plan is real-time",
+  "Financial Modeling Prep API key: company financials, earnings dates and daily prices on any plan; minute and live prices, news and the economic calendar on a paid one",
+  "FRED API key: free; the economic calendar's headline US figures",
+  "Unusual Whales API token: option flow and option chains, on a paid API plan",
   "Nothing yet — show me around",
 ];
 const PICKER = {
@@ -1423,7 +1455,7 @@ test("link_choose with no picker lists the options as text and asks nothing", as
     expect(answer).toContain(ALPACA_LINE);
     expect(answer).toContain("`ui_open` with form `tradestation-sim`");
     expect(answer).toMatch(/`ui_open` with form `tradestation-live`, only after the user's yes/);
-    expect(answer).toContain("`ui_open` with form `databento`");
+    for (const form of ["databento", "massive", "fmp", "fred", "unusual-whales"]) expect(answer).toContain(`\`ui_open\` with form \`${form}\``);
     expect(answer).toContain("`ui_open` with form `tradovate-demo`");
     expect(answer).toMatch(/`ui_open` with form `tradovate-live`, only after the user's yes/);
     expect(answer).toContain('`commit {route: "verb/link/venue/link", body: {venue: "ibkr", env: "paper"}}`');
@@ -1671,6 +1703,21 @@ test("the bridge's instructions name the active desk and send setup to link_choo
   }
 });
 
+test("the tools ask to be loaded from the start in a chat inside Taji, and nowhere else", async () => {
+  for (const loaded of [true, false]) {
+    const [near, far] = InMemoryTransport.createLinkedPair();
+    serveTaji({ port: Number(fake.port), token, loaded, picker: true }, far);
+    const agent = new Client({ name: "agent", version: "0" }, MODERN);
+    await agent.connect(near);
+    try {
+      const { tools } = await agent.listTools();
+      expect(tools.map((tool) => tool._meta?.["anthropic/alwaysLoad"])).toEqual(tools.map(() => (loaded ? true : undefined)));
+    } finally {
+      await agent.close();
+    }
+  }
+});
+
 test("a request the host cancels is not sent: notifications/cancelled reaches the tool", async () => {
   const [near, far] = InMemoryTransport.createLinkedPair();
   serveTaji({ port: Number(fake.port), token }, far);
@@ -1842,6 +1889,12 @@ async function booting(on: { port?: () => number; boot?: () => Promise<void> } =
 describe("a write whose answer was lost is never sent again", () => {
   const WRITES = [
     { tool: "order", route: `verb/trading/${ACCOUNT}/draft/place`, body: { rev: "r1" } },
+    {
+      tool: "order",
+      by: "-by-terms",
+      route: `verb/trading/${ACCOUNT}/draft/place`,
+      body: { draft: { symbol: "equity:AAPL", side: "buy", qty: 1, order_type: "limit", price: 41, spot: 41.2 } },
+    },
     { tool: "commit", route: `verb/desk/${DESK}/hello/wave` },
     { tool: "call", route: `verb/desk/${DESK}/watches/add`, body: { symbol: "AAPL" } },
   ];
@@ -1904,8 +1957,8 @@ describe("a write whose answer was lost is never sent again", () => {
     return { port: (server.address() as { port: number }).port, read, bodies, stop: () => server.close() };
   }
 
-  for (const { tool, route, body } of WRITES) {
-    test(`${tool}: a kernel that read the POST and dropped the connection hears it once, boots nothing, and the outcome is unknown`, async () => {
+  for (const { tool, by = "", route, body } of WRITES) {
+    test(`${tool}${by}: a kernel that read the POST and dropped the connection hears it once, boots nothing, and the outcome is unknown`, async () => {
       const kernel = await dropping();
       let boots = 0;
       const [near, far] = InMemoryTransport.createLinkedPair();
@@ -1932,7 +1985,7 @@ describe("a write whose answer was lost is never sent again", () => {
       }
     });
 
-    test(`${tool}: a POST refused at connect boots Taji, is sent once after the boot, and answers its outcome`, async () => {
+    test(`${tool}${by}: a POST refused at connect boots Taji, is sent once after the boot, and answers its outcome`, async () => {
       const dead = deadPort();
       let live = true;
       let boots = 0;
@@ -1963,11 +2016,11 @@ describe("a write whose answer was lost is never sent again", () => {
       }
     });
 
-    test(`${tool}: a 401 is sent again on the re-read token, since the refusal ran no handler`, async () => {
+    test(`${tool}${by}: a 401 is sent again on the re-read token, since the refusal ran no handler`, async () => {
       const { agent } = await booting();
       try {
         // Taji relaunched: a new token on disk, the bridge's own refused.
-        token = `run-${tool}`;
+        token = `run-${tool}${by}`;
         writeFileSync(join(STATE, "agent-token"), token);
         const before = sentTo(route).length;
         const answer = await agent.callTool({ name: tool, arguments: { route, ...(body ? { body } : {}) } });
@@ -1980,8 +2033,8 @@ describe("a write whose answer was lost is never sent again", () => {
   }
 
   // `order` and `commit` answer 202 and read their outcome back: Taji going away after the 202 refuses that read.
-  for (const { tool, route, body } of WRITES.filter((one) => one.tool !== "call")) {
-    test(`${tool}: Taji gone after its 202 boots nothing and is not sent again, and the outcome is unknown`, async () => {
+  for (const { tool, by = "", route, body } of WRITES.filter((one) => one.tool !== "call")) {
+    test(`${tool}${by}: Taji gone after its 202 boots nothing and is not sent again, and the outcome is unknown`, async () => {
       const dead = deadPort();
       const before = sentTo(route).length;
       let boots = 0;
@@ -2149,7 +2202,7 @@ test("a place's 202 hands over the kernel's answer, its intent id and the order'
   });
 });
 
-test("the agent's raw place reaches the kernel, whose 403 names the draft's stage and place", async () => {
+test("the agent's raw place reaches the kernel, whose 403 names draft/place and its terms", async () => {
   const before = posts.length;
   const raw = await client.callTool({
     name: "order",
@@ -2163,16 +2216,17 @@ test("the agent's raw place reaches the kernel, whose 403 names the draft's stag
   expect(posts.slice(before).map((one) => one.path)).toEqual(["/verb/trading/orders/equity/place"]);
 });
 
-test("draft/place requires a rev before posting, and a retry with the same rev is refused stale_draft", async () => {
+test("draft/place asks for a draft or a rev before posting, and a retry with the same rev is refused stale_draft", async () => {
   const before = posts.length;
-  for (const args of [
-    { route: "verb/trading/taji_sim/draft/place" },
-    { route: "verb/trading/taji_sim/draft/place", body: {} },
-    { route: "verb/trading/taji_sim/draft/place", body: { rev: "  " } },
-  ]) {
-    const refused = await client.callTool({ name: "order", arguments: args });
-    expect(refused.isError).toBe(true);
-    expect(text(refused)).toContain("rev");
+  for (const body of [undefined, {}, { rev: "" }, { held: true }]) {
+    const refused = await client.callTool({
+      name: "order",
+      arguments: { route: "verb/trading/taji_sim/draft/place", ...(body ? { body } : {}) },
+    });
+    expect(refused.isError, JSON.stringify(body)).toBe(true);
+    expect(text(refused), JSON.stringify(body)).toContain(
+      "send `draft`, every term of the order; or, to place what you staged in the user's ticket, its `rev`",
+    );
   }
   expect(posts.slice(before)).toEqual([]);
 
@@ -2815,7 +2869,7 @@ test("a form the menu runs that is refused, or an account number mistyped, leave
     ["> ", "1\r"],
     ["API key ", `${BAD_KEY}\r`],
     ["API secret ", `${SECRET}\r`],
-    ["> ", "13\r"],
+    ["> ", "16\r"],
     ["Account ", "9\r"],
     ["> ", "0\r"],
   ]);

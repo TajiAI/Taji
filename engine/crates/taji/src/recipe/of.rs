@@ -18,17 +18,19 @@ use taji_pane_layout::{
 use taji_pane_layout::{Desk, PaneKindRecord};
 
 use super::{Binding, Custom, DeskRecipe, Layout, Node, Pane, Recipe};
-use crate::desks_dir::{self, STUDIES, TABLES};
+use crate::desks_dir::{self, STUDIES};
 use crate::playbooks::{self, Step};
 use crate::stock_panes::{self, CardProps, TableProps, TableSource};
-use crate::study::runs::StoredSpec;
+use crate::study::shelf::Shelf;
 use crate::study::{Events, Spec};
 use crate::table::{self, Table};
 use crate::watches::{self, AlertSpec, Said};
 
-/// `desk`, whose directory is `dir`, as a recipe and what it leaves out.
+/// `desk`, whose directory is `dir` and its studies and tables `stored`'s, as
+/// a recipe and what it leaves out; with no `dir` its layouts and tools alone,
+/// no disk read.
 #[must_use]
-pub fn of(desk: &Desk, dir: Option<&Path>) -> DeskRecipe {
+pub fn of(desk: &Desk, dir: Option<&Path>, stored: &Shelf) -> DeskRecipe {
     let shelves: Vec<(&str, ShelvedLayout)> = (desk.layouts.iter())
         .map(|slot| {
             let shelf = slot.shelved.clone().unwrap_or_else(|| capture_shelf(desk));
@@ -37,6 +39,7 @@ pub fn of(desk: &Desk, dir: Option<&Path>) -> DeskRecipe {
         .collect();
     let mut tools = Tools {
         dir,
+        stored,
         tables: Vec::new(),
         studies: Vec::new(),
         names: BTreeMap::new(),
@@ -97,17 +100,8 @@ pub fn of(desk: &Desk, dir: Option<&Path>) -> DeskRecipe {
     }
 }
 
-/// A stored study as the recipe reads it.
-#[derive(Deserialize)]
-struct Stored {
-    #[serde(default)]
-    spec: StoredSpec,
-    #[serde(flatten)]
-    held: Held,
-}
-
 /// What the recipe leaves out of a stored study beside its spec.
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Held {
     #[serde(default)]
     question: Option<String>,
@@ -125,8 +119,9 @@ struct Focus {
 /// order first named, and the name each takes.
 struct Tools<'a> {
     dir: Option<&'a Path>,
-    tables: Vec<(String, Table)>,
-    studies: Vec<(String, Spec, Held)>,
+    stored: &'a Shelf,
+    tables: Vec<(String, &'a Table)>,
+    studies: Vec<(String, &'a Spec)>,
     names: BTreeMap<String, String>,
     /// Each study named whose spec no longer reads, as `left_out` says it.
     unread: Vec<String>,
@@ -160,7 +155,7 @@ impl Tools<'_> {
         if self.names.contains_key(id) {
             return true;
         }
-        let Some(table) = stock_panes::file::<Table>(self.dir, TABLES, id) else {
+        let Some(table) = (self.stored.table(id)).and_then(|stored| stored.table.as_ref()) else {
             return false;
         };
         self.name(id, table.spec.name.as_deref().unwrap_or("table"));
@@ -174,10 +169,10 @@ impl Tools<'_> {
         if self.names.contains_key(id) {
             return true;
         }
-        let Some(Stored { spec, held }) = stock_panes::file::<Stored>(self.dir, STUDIES, id) else {
+        let Some(study) = self.stored.study(id) else {
             return false;
         };
-        let spec = match spec.0 {
+        let spec = match &study.spec {
             Ok(spec) => spec,
             Err(refused) => {
                 let said = format!("study {id}: {}", refused.reason);
@@ -193,7 +188,7 @@ impl Tools<'_> {
             return false;
         }
         self.name(id, spec.name.as_deref().unwrap_or("study"));
-        self.studies.push((id.to_owned(), spec, held));
+        self.studies.push((id.to_owned(), spec));
         true
     }
 
@@ -203,7 +198,7 @@ impl Tools<'_> {
         for (id, _) in self.tables.drain(tables..) {
             self.names.remove(&id);
         }
-        for (id, ..) in self.studies.drain(studies..) {
+        for (id, _) in self.studies.drain(studies..) {
             self.names.remove(&id);
         }
     }
@@ -357,12 +352,16 @@ impl Reading<'_> {
     }
 
     /// A pane's props as stored, a stock pane's tools by name; `None` where
-    /// they name a tool the desk does not hold.
+    /// they name a tool the desk does not hold. Those this Taji cannot read
+    /// are as stored whatever they name.
     fn props(&self, record: &PaneRecord) -> Option<Value> {
         if record.props.is_null() {
             return None;
         }
         let mut props = record.props.clone();
+        if stock_panes::unread(&record.kind, &props).is_some() {
+            return Some(props);
+        }
         let slots: &[&str] = match stock_panes::word(&record.kind).as_str() {
             stock_panes::TABLE => &["/source/table"],
             stock_panes::CARD => &["/study", "/table"],
@@ -483,8 +482,9 @@ impl Reading<'_> {
             tables.push((name, steps));
         }
         let mut studies: Vec<(&String, Step)> = Vec::new();
-        for (id, spec, held) in &tools.studies {
+        for (id, spec) in &tools.studies {
             let name = &names[id];
+            let held = stock_panes::file::<Held>(tools.dir, STUDIES, id).unwrap_or_default();
             let me = lineages.iter().find(|one| one.id == *id);
             let carried = me.map_or(0, |me| {
                 let members = lineages.iter().filter(|one| one.root == me.root).count();
@@ -496,7 +496,7 @@ impl Reading<'_> {
                 name: Some(name.clone()),
                 revises: None,
                 carried: (carried > 0).then_some(carried),
-                ..spec.clone()
+                ..(*spec).clone()
             };
             if let Events::Rank(ranked) = &mut spec.events {
                 ranked.rank.clone_from(&names[&ranked.rank]);
@@ -531,7 +531,7 @@ impl Reading<'_> {
 
     /// The Desk's customs, by name, each at the newest Rust version something
     /// names, else its seated one, else its newest; another version named, and
-    /// every AssemblyScript one, is left out.
+    /// every AssemblyScript one, is left out, as are its expected answers.
     fn customs(&mut self) -> Vec<Custom> {
         let mut newest: BTreeMap<&str, &desks_dir::Stored> = BTreeMap::new();
         for stored in &self.customs {
@@ -561,6 +561,14 @@ impl Reading<'_> {
                         stored.n
                     ));
                 }
+            }
+            let answers = (self.tools.dir).map(|dir| {
+                desks_dir::expected(&dir.join(desks_dir::INDICATORS).join(name), stored.n)
+            });
+            if answers.is_some_and(|held| held.map_or(true, |cases| !cases.is_empty())) {
+                self.left_out.push(format!(
+                    "{name}'s expected answers: the new desk's {name} is held to none"
+                ));
             }
         }
         (newest.into_values())
@@ -704,12 +712,18 @@ mod tests {
     use taji_types::Timeframe;
 
     use super::*;
+    use crate::desks_dir::TABLES;
     use crate::recipe::tests::{NOW, checked};
     use crate::stock_panes::{CARD, TABLE};
     use crate::study::run;
 
     fn mint(kind: &'static str) -> String {
         taji_types::ids::mint(kind).to_string()
+    }
+
+    /// [`super::of`] off what `dir` stores.
+    fn of(desk: &Desk, dir: Option<&Path>) -> DeskRecipe {
+        super::of(desk, dir, &dir.map(Shelf::load).unwrap_or_default())
     }
 
     /// A rank playbook's tools as asking stores them: table `t` ranked on
@@ -766,6 +780,7 @@ mod tests {
                     id,
                     kind: PaneKindRecord::Plugin(kind.into()),
                     props,
+                    unread: None,
                 })
             });
         }
@@ -834,6 +849,7 @@ mod tests {
                 id: 9,
                 kind: PaneKindRecord::Notes,
                 props: Value::Null,
+                unread: None,
             };
             (9, Box::new(pane))
         })
@@ -869,7 +885,7 @@ mod tests {
     /// named with the sentence a bound one faults with; a Rust version above
     /// it is carried. An alert naming a name with no Rust version keeps its
     /// pin; one naming the AssemblyScript version of a carried name is moved
-    /// to the carried one.
+    /// to the carried one, whose expected answers are named too.
     #[test]
     fn a_recipe_carries_a_custom_at_its_named_or_seated_version_and_no_assemblyscript_one() {
         let dir = tempfile::tempdir().unwrap();
@@ -878,7 +894,13 @@ mod tests {
             std::fs::create_dir_all(at(name)).unwrap();
             std::fs::write(at(name).join("1.ts"), "export {};\n").unwrap();
         }
-        let n = desks_dir::write_version(&at("mine"), "rs", 0, "// mine\n", "").unwrap();
+        let case = serde_json::from_value(json!({
+            "name": "a-day", "symbol": "equity:TOY", "timeframe": "15m",
+            "bars": [[1_767_623_400, 10, 10, 10, 10, 100]], "by": "trader", "said": "10 at 9:30",
+            "values": [{"at": 1_767_623_400, "value": 10}]
+        }))
+        .unwrap();
+        let n = desks_dir::write_indicator(&at("mine"), 0, "// mine\n", "", &[case]).unwrap();
         assert_eq!(n, 2);
         for name in ["seated", "named"] {
             for text in ["// one\n", "// two\n", "// three\n"] {
@@ -903,6 +925,8 @@ mod tests {
         assert_eq!(named, [json!("old@1"), json!("mine"), json!("named")]);
         let moved = "mine@1, named here: the recipe carries mine@2".to_owned();
         assert!(read.left_out.contains(&moved), "{:?}", read.left_out);
+        let held = "mine's expected answers: the new desk's mine is held to none".to_owned();
+        assert!(read.left_out.contains(&held), "{:?}", read.left_out);
         assert!(
             !read
                 .left_out
@@ -991,9 +1015,10 @@ mod tests {
 
     /// A card whose study is no longer stored, or whose spec no longer reads,
     /// carries neither tool: its props read back `null`, nothing would name
-    /// its table, and `left_out` names the study that no longer reads.
+    /// its table, and `left_out` names the study that no longer reads. Props
+    /// this Taji cannot read are read back as stored, whatever they name.
     #[test]
-    fn a_card_whose_study_is_gone_or_no_longer_reads_carries_no_tool() {
+    fn a_card_is_null_where_its_study_is_gone_or_unread_and_as_stored_where_its_props_are() {
         let card = |read: &DeskRecipe| {
             let recipe = serde_json::to_value(&read.recipe).unwrap();
             recipe["layouts"][0]["tree"]["split"]["b"]["stack"]["panes"][1]["props"].clone()
@@ -1003,6 +1028,17 @@ mod tests {
         let (t, s) = asked(dir.path());
         let (u, _) = asked(dir.path());
         let mut desk = kept(&t, &s);
+        let newer = json!({"study": s, "table": t, "part": "gauge"});
+        desk.layout.as_grid_mut().expect("a grid").replace_pane(
+            3,
+            Box::new(KindPane {
+                id: 3,
+                kind: PaneKindRecord::Plugin(CARD.into()),
+                props: newer.clone(),
+                unread: None,
+            }),
+        );
+        assert_eq!(card(&of(&desk, Some(dir.path()))), newer, "props unread");
         let grid = desk.layout.as_grid_mut().expect("a grid");
         grid.replace_pane(
             3,
@@ -1010,6 +1046,7 @@ mod tests {
                 id: 3,
                 kind: PaneKindRecord::Plugin(CARD.into()),
                 props: json!({"study": mint("study"), "table": u}),
+                unread: None,
             }),
         );
         let read = of(&desk, Some(dir.path()));
@@ -1063,6 +1100,7 @@ mod tests {
                 id,
                 kind: PaneKindRecord::Plugin("acme.flow".into()),
                 props: Value::Null,
+                unread: None,
             })
         });
         let stack = |panes: Vec<u32>| tree::Node::Stack {
@@ -1096,7 +1134,7 @@ mod tests {
             ["layouts[0].pane[0].indicators[0]", "layouts[0].pane[3]"]
         );
         let items = plan(&checked, &world);
-        let states = pane_states(&desk, Some(dir.path()), &ground, &|_| None);
+        let states = pane_states(&desk, &Shelf::load(dir.path()), &ground, &|_| None);
         let judged = |k: usize| {
             let item = (items.iter())
                 .find(|item| item.path == format!("layouts[0].pane[{k}]"))
@@ -1158,7 +1196,7 @@ mod tests {
             settings: None,
             now: NOW,
         };
-        let ready = pane_states(&kept(&t, &s), Some(dir.path()), &ground, &|_| None);
+        let ready = pane_states(&kept(&t, &s), &Shelf::load(dir.path()), &ground, &|_| None);
         assert_eq!(
             (ready[&2].state, ready[&3].state),
             (Judged::Ready, Judged::Ready),
@@ -1170,11 +1208,11 @@ mod tests {
             "universe": {"list": ["equity:SIMA"]}, "columns": [{"statistic": "iv"}]}))
         .expect("a table spec");
         table::plant(dir.path(), &c, chains, None, NOW).expect("planted");
-        let short = pane_states(&kept(&c, &s), Some(dir.path()), &ground, &|_| None);
+        let short = pane_states(&kept(&c, &s), &Shelf::load(dir.path()), &ground, &|_| None);
         assert_eq!(short[&2].state, Judged::NoData, "{short:?}");
 
         std::fs::remove_file(dir.path().join(TABLES).join(format!("{t}.json"))).unwrap();
-        let gone = pane_states(&kept(&t, &s), Some(dir.path()), &ground, &|_| None);
+        let gone = pane_states(&kept(&t, &s), &Shelf::load(dir.path()), &ground, &|_| None);
         assert_eq!(
             (gone[&2].state, gone[&3].state),
             (Judged::NotBuilt, Judged::NotBuilt),
@@ -1187,9 +1225,11 @@ mod tests {
     /// a written product, `live` or `fault` off its version seated; over a
     /// product no enabled plugin owns, `not_built`; over one whose declared
     /// needs no linked, on provider serves, `no_data` with who would; over a
-    /// written product whose version seated no longer loads, `stale`.
+    /// written product whose version seated no longer loads, `stale`. A docked
+    /// view is judged by its parts: `not_built` in the words of the one nobody
+    /// holds, else `no_data` naming who would serve what it lacks.
     #[test]
-    fn a_table_or_card_is_judged_by_its_product() {
+    fn a_table_or_card_is_judged_by_its_product_and_a_docked_view_by_its_parts() {
         use crate::plugin::readiness::{Server, Writing};
         use crate::recipe::{Ground, State as Judged, pane_states};
         use crate::written::health::{FaultKind, HealthFault, HealthRead, HealthState, Seated};
@@ -1203,6 +1243,9 @@ mod tests {
                 taji_chart::ChartBinding::new(crate::it("equity:SIMA"), Timeframe::Daily),
             ))
         });
+        let bid = json!({"type": "tick", "value": {"product": "quotes", "words": {"symbols": "equity:SIMA"}, "column": "bid"}});
+        let net = json!({"type": "tick", "value": {"product": "gone.flow", "column": "net"}});
+        let view = |parts: Value| json!({"root": {"type": "stack", "children": parts}});
         let panes = [
             (
                 2,
@@ -1225,6 +1268,8 @@ mod tests {
                 TABLE,
                 json!({"source": {"product": "old.levels"}, "title": "Old"}),
             ),
+            (7, crate::stock_panes::VIEW, view(json!([bid, net]))),
+            (8, crate::stock_panes::VIEW, view(json!([bid]))),
         ];
         for (id, kind, props) in panes.clone() {
             grid.insert_pane_with(id, |id| {
@@ -1232,6 +1277,7 @@ mod tests {
                     id,
                     kind: PaneKindRecord::Plugin(kind.into()),
                     props,
+                    unread: None,
                 })
             });
         }
@@ -1255,18 +1301,30 @@ mod tests {
         let desk = Desk::new(grid);
 
         let mine = taji_plugin::Manifest::parse(&crate::plugin::tests::levels("mine"));
-        let world = crate::plugin::readiness::World {
+        let mut world = crate::plugin::readiness::World {
             shipped: Vec::new(),
-            servers: vec![Server {
-                id: "off",
-                name: "OFF".into(),
-                reads: &[(Equity, DataProduct::Bars, Span::History)],
-                fills: &[],
-                unclassed: &[],
-                metered: false,
-                linked: true,
-                on: false,
-            }],
+            servers: vec![
+                Server {
+                    id: "off",
+                    name: "OFF".into(),
+                    reads: &[(Equity, DataProduct::Bars, Span::History)],
+                    fills: &[],
+                    unclassed: &[],
+                    metered: false,
+                    linked: true,
+                    on: false,
+                },
+                Server {
+                    id: "far",
+                    name: "FAR".into(),
+                    reads: &[(Equity, DataProduct::Quotes, Span::Now)],
+                    fills: &[],
+                    unclassed: &[],
+                    metered: false,
+                    linked: false,
+                    on: false,
+                },
+            ],
             plugins: [crate::recipe::tests::world().plugins, vec![mine]].concat(),
             written: vec![Writing {
                 product: "mine.levels".into(),
@@ -1276,6 +1334,10 @@ mod tests {
                 unlinked: None,
             }],
         };
+        let ui = world.plugins[0].ui.as_mut().expect("its [ui]");
+        let mut pane = ui.panes[0].clone();
+        pane.kind = crate::stock_panes::VIEW.into();
+        ui.panes.push(pane);
         let host = taji_indicators_host::IndicatorHost::of(taji_indicators::defs::DEFS);
         let ground = Ground {
             world: &world,
@@ -1298,7 +1360,7 @@ mod tests {
             }),
         };
         let judge = |thrown: bool| {
-            pane_states(&desk, None, &ground, &|id| match id {
+            pane_states(&desk, &Shelf::default(), &ground, &|id| match id {
                 "mine" => Some(Seated {
                     name: "mine@2".into(),
                     state: HealthState::Live,
@@ -1340,5 +1402,29 @@ mod tests {
             "{live:?}"
         );
         assert_eq!(live[&6].state, Judged::Stale, "{live:?}");
+        assert_eq!(
+            (
+                live[&7].state,
+                live[&7].sentence.as_deref(),
+                &live[&7].would
+            ),
+            (
+                Judged::NotBuilt,
+                Some("Not built: no product gone.flow"),
+                &Vec::new()
+            )
+        );
+        assert_eq!(
+            (
+                live[&8].state,
+                live[&8].sentence.as_deref(),
+                &live[&8].would
+            ),
+            (
+                Judged::NoData,
+                Some("Needs quotes on equities: link FAR"),
+                &vec!["far".to_owned()]
+            )
+        );
     }
 }

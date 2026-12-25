@@ -1,5 +1,6 @@
 // The working card and the turn it draws: `Thread`'s head and rows, and `useTurn` following a desk's busy hand's chat by
 // subscription with the float closed, through its hush, with no `agent/start`.
+import { fakeTimers } from "@taji/kit/test/clock";
 import { mountIn, played, registerDom, until } from "@taji/kit/test/dom";
 import { beforeEach, expect, jest, mock, test } from "bun:test";
 import type { Hand } from "../../link/flows";
@@ -69,7 +70,7 @@ const rowEls = () => [...section().querySelectorAll<HTMLElement>(".ta-row")];
 test("the card heads Agent and the ask; a running row draws dots, a done one a check; a new row keeps the last, leaving, with neither dots nor an eid", async () => {
   let set!: (turn: Turn) => void;
   const Held = () => {
-    const [shown, setShown] = useState<Turn>({ live: true, ask: "Where is support?", row: { text: "Reading bars", running: true }, lit: [], at: null, answered: false, sourced: false, images: [], chat: null });
+    const [shown, setShown] = useState<Turn>({ live: true, ask: "Where is support?", row: { text: "Reading bars", running: true }, lit: [], wrote: [], at: null, answered: false, sourced: false, images: [], chat: null });
     set = setShown;
     return <Thread turn={shown} onOpen={() => {}} />;
   };
@@ -82,12 +83,12 @@ test("the card heads Agent and the ask; a running row draws dots, a done one a c
   expect(row!.querySelector(".cp-dots")).not.toBeNull();
   expect(row!.querySelector("svg")).toBeNull();
 
-  await act(async () => set({ live: true, ask: "Where is support?", row: { text: "Reading bars", running: false }, lit: [], at: null, answered: false, sourced: false, images: [], chat: null }));
+  await act(async () => set({ live: true, ask: "Where is support?", row: { text: "Reading bars", running: false }, lit: [], wrote: [], at: null, answered: false, sourced: false, images: [], chat: null }));
   expect(rowEls()).toHaveLength(1);
   expect(rowEls()[0]!.querySelector(".cp-dots")).toBeNull();
   expect(rowEls()[0]!.querySelector("svg")).not.toBeNull();
 
-  await act(async () => set({ live: true, ask: "Where is support?", row: { text: "Finding the walls", running: true }, lit: [], at: null, answered: false, sourced: false, images: [], chat: null }));
+  await act(async () => set({ live: true, ask: "Where is support?", row: { text: "Finding the walls", running: true }, lit: [], wrote: [], at: null, answered: false, sourced: false, images: [], chat: null }));
   const [gone, now] = rowEls();
   expect(gone!.textContent).toBe("Reading bars");
   expect(gone!.hasAttribute("data-gone")).toBe(true);
@@ -103,6 +104,7 @@ test("with the float closed, the turn follows the desk's working hand's chat by 
   await follow([hand("s1", "working")]);
   expect(opened.map((one) => one.session)).toEqual(["s1"]);
   await frame("open", {});
+  await frame("replayed", {});
   await frame("prompt", { text: "Where is support?", mentions: [] });
   await update({ sessionUpdate: "plan", entries: [{ content: "Reading bars", status: "in_progress", priority: "medium" }] });
   expect(turn).toMatchObject({ live: true, ask: "Where is support?", row: { text: "Reading bars", running: true }, lit: [], answered: false, chat: { session: "s1", agent: "claude" } });
@@ -114,7 +116,7 @@ test("with the float closed, the turn follows the desk's working hand's chat by 
 
   await hands(hand("s1", "done"));
   // The hush on a fake clock: a wall clock read after the act that arms it drifts by that act's length on a loaded machine.
-  jest.useFakeTimers();
+  fakeTimers();
   try {
     await frame("done", { stopReason: "end_turn" });
     expect(turn.live).toBe(true);
@@ -128,9 +130,34 @@ test("with the float closed, the turn follows the desk's working hand's chat by 
   expect(posted).not.toContain("/verb/agent/start");
 });
 
+test("a token that moves nothing the card draws leaves its turn as it was", async () => {
+  await follow([hand("s1", "working")]);
+  await frame("open", {});
+  await frame("replayed", {});
+  await frame("prompt", { text: "Where is support?", mentions: [] });
+  await update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "At" } });
+  const before = turn;
+  await update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: " 512" } });
+  expect(turn).toMatchObject({ live: true, ask: "Where is support?" });
+  expect(Object.is(turn, before)).toBe(true);
+});
+
+test("the turn names the panes its posts wrote, one the layout has not told of yet included, and still does once it is over", async () => {
+  await follow([hand("s1", "working")]);
+  await frame("open", {});
+  await frame("replayed", {});
+  await frame("prompt", { text: "Show me flow", mentions: [] });
+  const text = JSON.stringify({ node: "desk/a/layout", pane_ids: [9] });
+  await update({ sessionUpdate: "tool_call", toolCallId: "t", title: "mcp__taji__call", status: "completed", rawInput: { route: "verb/desk/a/layout/add_pane", body: { kind: "taji.view" } }, content: [{ type: "content", content: { type: "text", text } }] });
+  expect(turn).toMatchObject({ live: true, lit: [], wrote: [9] });
+  await frame("done", {});
+  await hands(hand("s1", "done"));
+  expect(turn.wrote).toEqual([9]);
+});
+
 test("the card counts as on screen until it has faded out, not from the render its turn's row goes", async () => {
   let set!: (turn: Turn) => void;
-  const live: Turn = { live: true, ask: "Where is support?", row: { text: "Reading bars", running: true }, lit: [], at: null, answered: false, sourced: false, images: [], chat: null };
+  const live: Turn = { live: true, ask: "Where is support?", row: { text: "Reading bars", running: true }, lit: [], wrote: [], at: null, answered: false, sourced: false, images: [], chat: null };
   const Held = () => {
     const [shown, setShown] = useState<Turn>(live);
     set = setShown;
@@ -173,6 +200,7 @@ test("the turn names the chat it draws: the open <Chat>'s session, else the foll
 test("a running turn whose hand asks reads what it waits on, with neither dots nor a check", async () => {
   await follow([hand("s1", "working")]);
   await frame("open", {});
+  await frame("replayed", {});
   await frame("prompt", { text: "Commit it?", mentions: [] });
   await hands(hand("s1", "asking", "commit"));
   await until(() => turn.row?.waiting === true);
@@ -198,6 +226,7 @@ test("the working card's open button, named and reachable by Tab, opens the conv
     </QueryClientProvider>,
   );
   await frame("open", {});
+  await frame("replayed", {});
   await frame("prompt", { text: "Where is support?", mentions: [] });
   await update({ sessionUpdate: "plan", entries: [{ content: "Reading bars", status: "in_progress", priority: "medium" }] });
   await until(() => document.querySelector('[data-eid="agent.thread.open"]') !== null);
@@ -238,6 +267,7 @@ async function sourced(node: object, post = true) {
     </QueryClientProvider>,
   );
   await frame("open", {});
+  await frame("replayed", {});
   await frame("prompt", { text: "Read my tools", mentions: [], images: [PIC] });
   await update({ sessionUpdate: "plan", entries: [{ content: "Reading TradingView", status: "in_progress", priority: "medium" }] });
   if (post) await update({ sessionUpdate: "tool_call", toolCallId: "s", title: "mcp__taji__call", status: "completed", rawInput: { route: "verb/ui/sources", body: {} } });

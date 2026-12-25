@@ -31,6 +31,12 @@ pub const EXCLUDED: &[(&str, Why)] = &[
     ("agent/pin", Why::Agent),
     ("agent/move", Why::Agent),
     ("agent/sign_in", Why::Agent),
+    // A request is a turn of the user's agent.
+    (
+        "/read/agent/requests",
+        Why::Elsewhere("taji --lib request_undo"),
+    ),
+    ("agent/undo", Why::Elsewhere("taji --lib request_undo")),
     (
         "/read/agent/wakes",
         Why::Elsewhere("taji --lib wire::wakes"),
@@ -100,6 +106,18 @@ pub const EXCLUDED: &[(&str, Why)] = &[
         Why::Elsewhere("taji --lib wire::tests::each_products_columns_are_its_answers_schema"),
     ),
     (
+        "/get/estimates",
+        Why::Elsewhere("taji-yahoo --lib estimates_are_a_row_a_period_and_line"),
+    ),
+    (
+        "/get/ratings",
+        Why::Elsewhere("taji-yahoo --lib ratings_are_each_action_newest_first"),
+    ),
+    (
+        "/get/transcripts",
+        Why::Elsewhere("taji-fmp --lib a_call_is_a_row_for_each_speakers_turn_in_order"),
+    ),
+    (
         "/get/option_flow",
         Why::Elsewhere("taji-trading hub::tests option_flow"),
     ),
@@ -152,6 +170,18 @@ pub const EXCLUDED: &[(&str, Why)] = &[
         "plugins/{id}/check",
         Why::Elsewhere(
             "taji --lib wire::tests::heavy_a_written_plugins_routes_answer_as_their_types",
+        ),
+    ),
+    (
+        "plugins/{id}/provisional",
+        Why::Elsewhere(
+            "taji --lib wire::tests::heavy_a_drafts_answer_opens_closes_and_keeps_through_the_connection",
+        ),
+    ),
+    (
+        "plugins/{id}/dismiss",
+        Why::Elsewhere(
+            "taji --lib wire::tests::heavy_a_drafts_answer_opens_closes_and_keeps_through_the_connection",
         ),
     ),
     (

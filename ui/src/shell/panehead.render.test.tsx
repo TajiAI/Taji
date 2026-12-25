@@ -9,6 +9,7 @@ const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { bindShell, register, setInstalled } = await import("@taji/plugin/host");
+const { useUndoNote } = await import("@taji/plugin/window");
 
 register([
   {
@@ -61,10 +62,12 @@ async function draw(node: LayoutNode) {
     root.render(
       <QueryClientProvider client={client}>
         <Canvas deskId="d" maximized={false} onMaximize={() => {}} />
+        <Note />
       </QueryClientProvider>,
     );
   });
 }
+const Note = () => <output data-refused={useUndoNote()?.refused}>{useUndoNote()?.text}</output>;
 const pane = (id: number) => host.querySelector(`section.pane[data-pane-id="${id}"]`)!;
 
 async function openMenu(id: number) {
@@ -304,7 +307,7 @@ test("a written plugin's pane leads its head with a focusable mark naming its id
     const theirs = { paneId: 2, kind: "theirs.pane" as const };
     await draw({ ...base, layout: { kind: "tree", value: { focused: 1, root: split(10, "row", 12, stack([1]), stack([2])) } }, panes: [mine, theirs] });
     const mark = pane(1).querySelector('[data-eid="pane.written"]') as HTMLElement;
-    expect([mark.dataset.tip, mark.getAttribute("aria-label"), mark.tabIndex]).toEqual(["mine, written by your agent", "mine, written by your agent", 0]);
+    expect([mark.dataset.tip, mark.getAttribute("aria-label"), mark.tabIndex]).toEqual(["mine, written by your agent. Taji does not check the figures it draws.", "mine, written by your agent. Taji does not check the figures it draws.", 0]);
     expect(pane(1).querySelector('[data-eid="pane.kind"]')?.hasAttribute("data-tip")).toBe(false);
     expect(pane(2).querySelector('[data-eid="pane.written"]')).toBeNull();
     expect(pane(2).querySelector('[data-eid="pane.kind"]')?.getAttribute("data-tip")).toBe("Taji, an installed plugin");
@@ -385,11 +388,11 @@ test("a fork's mark says what it was forked from; once Taji's has changed it say
   try {
     await show(false);
     const mark = () => pane(1).querySelector('[data-eid="pane.written"]') as HTMLElement;
-    expect(mark().getAttribute("aria-label")).toBe("mychain, written by your agent, forked from Option chain");
+    expect(mark().getAttribute("aria-label")).toBe("mychain, written by your agent, forked from Option chain. Taji does not check the figures it draws.");
     expect(pane(1).querySelector('[data-eid="pane.upstream"]')).toBeNull();
 
     await show(true);
-    const said = "mychain, written by your agent, forked from Option chain. Taji's has changed since.";
+    const said = "mychain, written by your agent, forked from Option chain. Taji's has changed since. Taji does not check the figures it draws.";
     expect([mark().getAttribute("aria-label"), mark().dataset.tip]).toEqual([said, said]);
     await act(async () => (pane(1).querySelector('[data-eid="pane.upstream"]') as HTMLElement).click());
     expect(asked).toEqual([["taji", "What changed in Taji's option chain since I forked mychain, and should my fork take it?", null]]);
@@ -478,8 +481,9 @@ test("a written pane's origin sentence opens its versions, each @N with its note
   expect(rows.every((row) => row.querySelector(".pv-at")?.textContent === "1 hour ago")).toBe(true);
   await act(async () => rows[2]!.click());
   expect(posts).toEqual([{ path: "plugins/levels/seat", body: { version: 1 } }]);
-  await until(() => pane(1).querySelector(".ph-said") !== null);
-  expect(pane(1).querySelector(".ph-said")?.textContent).toBe("Now runs @1.");
+  const note = host.querySelector("output")!;
+  await until(() => note.textContent === "Now runs @1.");
+  expect(note.dataset.refused).toBe("false");
 });
 
 test("a written pane's versions that could not be read say so, not that they are being read", async () => {
@@ -494,4 +498,25 @@ test("a written pane's versions that could not be read say so, not that they are
   await until(() => document.querySelector('[data-eid="versions"] [role="status"]')?.textContent !== "Reading versions");
   globalThis.fetch = held;
   expect(document.querySelector('[data-eid="versions"] [role="status"]')?.textContent).toStartWith("Could not read the versions: ");
+});
+
+test("Pop out shows in Taji's window alone, sends the pane and says why not", async () => {
+  const node: LayoutNode = { ...base, layout: { kind: "tree", value: { root: stack([2]), focused: 2 } }, panes: [{ paneId: 2, kind: "watchlist" }] } as LayoutNode;
+  await draw(node);
+  expect(pane(2).querySelector('[data-eid="pane.popout"]')).toBeNull();
+  const asks: unknown[] = [];
+  const page = globalThis as { taji?: unknown };
+  page.taji = { monitor: { open: async (ask: unknown) => (asks.push(ask), "4 mini-monitors are open: close one first.") } };
+  try {
+    await act(async () => root.render(<></>));
+    await draw(node);
+    await act(async () => (pane(2).querySelector('[data-eid="pane.popout"]') as HTMLElement).click());
+    expect(asks).toEqual([{ desk: "d", pane: 2, title: "Watchlist" }]);
+    await until(() => pane(2).querySelector(".ph-said")?.textContent === "4 mini-monitors are open: close one first.");
+    // The Agent pane is a slot the main window lays the conversation over: its own tool pops that out.
+    await draw({ ...node, panes: [{ paneId: 2, kind: "agent" }] } as LayoutNode);
+    expect(pane(2).querySelector('[data-eid="pane.popout"]')).toBeNull();
+  } finally {
+    delete page.taji;
+  }
 });

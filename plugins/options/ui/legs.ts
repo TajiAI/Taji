@@ -66,11 +66,9 @@ export const spreadItem = (legs: SpreadLeg[]) => `spread:${legs.map((leg) => `${
 /** `options/payoff`'s one `symbols=` item: always a `spread:` item, a lone contract one leg; none without a leg. */
 export const payoffItem = (legs: SpreadLeg[]): string | null => (legs.length > 0 ? spreadItem(legs) : null);
 
-/** The draft's option legs on `underlying`, `[]` for any other draft (a single contract, shares, another root). */
-export function draftLegs(draft: DraftNode | null | undefined, underlying: string): SpreadLeg[] {
-  const legs = draft?.legs ?? [];
-  return legs.length > 0 && legs.every((leg) => optionOf(leg)?.root === underlying) ? legs : [];
-}
+/** The draft's option legs on `item`, `[]` for any other draft (a single contract, shares, another underlying): the
+ *  kernel holds a spread's legs to its `symbol`, whichever root they list under (`SPXW` on `index:$SPX`). */
+export const draftLegs = (draft: DraftNode | null | undefined, item: string): SpreadLeg[] => (draft?.symbol === item ? (draft.legs ?? []) : []);
 
 /** A net as one signed per-share price, a credit negative. */
 export const signedNet = (net: Net | null | undefined): number | null =>
@@ -98,7 +96,7 @@ export const sizesOf = (legs: SpreadLeg[], qty: number) => legs.map((leg) => leg
 
 /** Legs at `sizes` contracts each: the combos their greatest common divisor, the ratios in lowest terms (the kernel's). */
 export function sized(legs: SpreadLeg[], sizes: number[]): { legs: SpreadLeg[]; qty: number } | null {
-  if (sizes.length !== legs.length || sizes.some((n) => !Number.isInteger(n) || n < 1)) return null;
+  if (legs.length === 0 || sizes.length !== legs.length || sizes.some((n) => !Number.isInteger(n) || n < 1)) return null;
   const qty = sizes.reduce(gcd);
   return { legs: legs.map((leg, i) => ({ ...leg, ratio: sizes[i]! / qty })), qty };
 }

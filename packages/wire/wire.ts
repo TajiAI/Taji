@@ -14,6 +14,7 @@ export interface paths {
     "/describe/{path}": { get: { responses: { 200: { content: { "application/json": components["schemas"]["Line"] } } } } };
     "/fetch": {};
     "/get/bars": {};
+    "/get/calc": {};
     "/get/chains": {};
     "/get/constituents": {};
     "/get/corporate_actions": {};
@@ -21,6 +22,7 @@ export interface paths {
     "/get/details": {};
     "/get/earnings": {};
     "/get/economic": {};
+    "/get/estimates": {};
     "/get/executive_comp": {};
     "/get/filing_sections": {};
     "/get/filings": {};
@@ -37,6 +39,7 @@ export interface paths {
     "/get/ownership_stakes": {};
     "/get/political_trades": {};
     "/get/quotes": {};
+    "/get/ratings": {};
     "/get/screener": {};
     "/get/search": {};
     "/get/series": {};
@@ -45,6 +48,7 @@ export interface paths {
     "/get/taji.paths": {};
     "/get/taji.sessions": {};
     "/get/trades": {};
+    "/get/transcripts": {};
     "/held": { get: { responses: { 200: { content: { "application/json": components["schemas"]["Held"] } } } } };
     "/plugin/{id}/frame": {};
     "/plugin/{id}/layer/{name}": {};
@@ -56,6 +60,7 @@ export interface paths {
     "/read/agent/adapters": { get: { responses: { 200: { content: { "application/json": components["schemas"]["AgentOffers"] } } } } };
     "/read/agent/chats/{desk}": { get: { responses: { 200: { content: { "application/json": components["schemas"]["ChatSessions"] } } } } };
     "/read/agent/clients/{desk}": { get: { responses: { 200: { content: { "application/json": components["schemas"]["ClientSessions"] } } } } };
+    "/read/agent/requests": { get: { responses: { 200: { content: { "application/json": components["schemas"]["AgentRequests"] } } } } };
     "/read/agent/search": { get: { responses: { 200: { content: { "application/json": components["schemas"]["ChatMatches"] } } } } };
     "/read/agent/wakes": { get: { responses: { 200: { content: { "application/json": components["schemas"]["WakeLog"] } } } } };
     "/read/approvals": { get: { responses: { 200: { content: { "application/json": components["schemas"]["ApprovalList"] } } } } };
@@ -193,10 +198,12 @@ export interface paths {
     "/verb/agent/sign_in": {};
     "/verb/agent/start": {};
     "/verb/agent/stop": {};
+    "/verb/agent/undo": {};
     "/verb/agent/unqueue": {};
     "/verb/agent/wakes/read": {};
     "/verb/approvals/{id}/approve": {};
     "/verb/approvals/{id}/decline": {};
+    "/verb/approvals/{id}/edit": {};
     "/verb/channels/link": {};
     "/verb/channels/send": {};
     "/verb/channels/unlink": {};
@@ -234,6 +241,7 @@ export interface paths {
     "/verb/desk/{id}/chart/{pane}/update_indicator": {};
     "/verb/desk/{id}/delete": {};
     "/verb/desk/{id}/indicators/check": {};
+    "/verb/desk/{id}/indicators/compare": {};
     "/verb/desk/{id}/indicators/write": {};
     "/verb/desk/{id}/indicators/{name}/seat": {};
     "/verb/desk/{id}/instruments/compare": {};
@@ -332,7 +340,9 @@ export interface paths {
     "/verb/plugins/live": {};
     "/verb/plugins/uninstall": {};
     "/verb/plugins/{id}/check": {};
+    "/verb/plugins/{id}/dismiss": {};
     "/verb/plugins/{id}/edit": {};
+    "/verb/plugins/{id}/provisional": {};
     "/verb/plugins/{id}/seat": {};
     "/verb/plugins/{id}/write": {};
     "/verb/remote/forget": {};
@@ -486,6 +496,16 @@ export interface components {
         } | {
             Pane: components["schemas"]["PaneRef"];
         });
+        /** JSON Patch 'add' operation representation */
+        AddOperation: {
+            /**
+             * JSON-Pointer value [RFC6901](https://tools.ietf.org/html/rfc6901) that references a location
+             * within the target document where the operation is performed.
+             */
+            path: string;
+            /** Value to add to the target location. */
+            value: unknown;
+        };
         /** Once `at` trades, the stop leg becomes `to`. */
         Adjust: {
             /** The price that, once it trades, applies `to`. */
@@ -603,6 +623,26 @@ export interface components {
             /** One row per platform `taji register list` finds, read at boot, after each verb and on `detect` and held between: a read never spawns. `null` where this kernel has no `taji-register` program. */
             platforms: (components["schemas"]["Platform"][] | null);
         };
+        /** What one request changed and what of it stands. */
+        AgentRequest: {
+            /** The changes Undo can take back, in the order first made. */
+            changed: components["schemas"]["RequestPart"][];
+            /** The request's id, a UUID, as its `prompt` frame carries it. */
+            id: string;
+            /** How many of `changed` a Redo puts back now. */
+            redo: number;
+            /** The chat that asked. */
+            session: string;
+            /** The changes it cannot, in the order made. */
+            stays: components["schemas"]["RequestStay"][];
+            /** How many of `changed` an Undo takes back now. */
+            undo: number;
+        };
+        /** What each request to a chat's agent changed (`GET /read/agent/requests`). */
+        AgentRequests: {
+            /** Oldest first. */
+            rows: components["schemas"]["AgentRequest"][];
+        };
         /** The bridge, its platforms and the chats open on the running agent. */
         AgentSetup: {
             /** This kernel's absolute path, which each platform's entry runs with the one argument `mcp`. */
@@ -619,7 +659,7 @@ export interface components {
         };
         /** The panel closed. */
         AgentStopped: {
-            /** `false` when a channel's turn was left running: the phone is still waiting on its answer. */
+            /** `false` when a turn was running, or waiting on a card: the agent was left to finish it. */
             stopped: boolean;
         };
         /** The visual style of an annotation: its color, how opaque it is, how thick its line is, and its dash pattern. */
@@ -1248,10 +1288,10 @@ export interface components {
             /** A zero `pnl` is neither a win nor a loss. */
             wins: number;
         };
-        /** A point or interval the annotation is pinned to in chart space. Choose the variant by `kind`: `time_price` (a point at a time AND a price), `price_only` (a price level, any time), `time_only` (a moment in time, any price), or `time_range` (a time interval). `time` values are UTC seconds; `price` values are in the symbol's quote currency. */
+        /** A point or interval the annotation is pinned to in chart space. Choose the variant by `kind`: `time_price` (a point at a time AND a price), `price_only` (a price level, any time), `time_only` (a moment in time, any price), or `time_range` (a time interval). `time` values are UTC seconds; `price` values are as the symbol is quoted. */
         Anchor: ({
             kind: "time_price";
-            /** Price component, in the symbol's quote currency. Bounded to [0, 1e12]; strictly-positive enforcement is applied by the ingest gate. */
+            /** Price component, as the symbol is quoted. Bounded to [0, 1e12]; strictly-positive enforcement is applied by the ingest gate. */
             price: number;
             /** Time component, in UTC seconds since the Unix epoch. Bounded to roughly the years 1900..2200 — a finite window that blocks `f64` overflow, not a data-availability claim. */
             time: number;
@@ -1261,7 +1301,7 @@ export interface components {
             time: number;
         } | {
             kind: "price_only";
-            /** Price, in the symbol's quote currency. Bounded to [0, 1e12]; strictly-positive enforcement is applied by the ingest gate. */
+            /** Price, as the symbol is quoted. Bounded to [0, 1e12]; strictly-positive enforcement is applied by the ingest gate. */
             price: number;
         } | {
             /** Interval end, in UTC seconds (years ~1900..2200). Must be later than `start`. */
@@ -1409,18 +1449,26 @@ export interface components {
             act: string;
             /** The chat that parked it, else `null`; `null` for a pane's. */
             agent: (components["schemas"]["ChatRef"] | null);
-            /** What the verb is sent with, any verb's body: a `link` verb's only its `venue`, `provider`, `env`, `live`, `hours` and `approved`, `link/prefer`'s its `kind`, `class` and `value`, `link/account/alias`'s its `id` and `alias`, a strategy's `arm` its `digest` and its `resume` `{}`, every other field being sent on approval but never read back. */
+            /** What the verb is sent with, any verb's body: a `link` verb's only its `venue`, `provider`, `env`, `live`, `hours` and `approved`, `link/prefer`'s its `kind`, `class`, `product` and `value`, `link/account/alias`'s its `id` and `alias`, a strategy's `arm` its `digest` and its `resume` `{}`, every other field being sent on approval but never read back. */
             body: unknown;
             /** The scope that approved or declined it. */
             by: (components["schemas"]["Scope"] | null);
-            /** The Unix second an hour after it parked. */
+            /** The outside agent that parked it, by what it calls itself: a label, never a grant. `null` for a chat's, a pane's or one that told no name. */
+            client: (components["schemas"]["ClientRef"] | null);
+            /** Whether `approvals/<id>/edit` would take its order as it stands, into a ticket that holds none. */
+            editable: boolean;
+            /** The Unix second from which it can no longer be approved: an hour after it parked, or sooner the end of its order's session. */
             expires_at: number;
             /** The approval's id, a UUID. */
             id: string;
+            /** The item the order it places trades, a spread's its `spread:` one, for a live quote beside it; `null` for any act that places none. */
+            item: (string | null);
+            /** Why nothing is sent once `expires_at` passes: what ended then. */
+            missed: string;
             /**
              * Each Desk custom, with its badge as of the park, and each written
-             * plugin version, with the hosts it reaches, the agent's token read
-             * since its last order, oldest first; empty for none and for any act
+             * plugin version, with the hosts it reaches, the agent that asks read
+             * since its own last order, oldest first; empty for none and for any act
              * but an order.
              */
             origin: components["schemas"]["Sourced"][];
@@ -1428,16 +1476,16 @@ export interface components {
             pane: (components["schemas"]["PaneRef"] | null);
             /** The Unix second it parked. */
             parked_at: number;
-            /** An `orders/<class>/place`'s `preview` answer, any verb's answer; a strategy's `arm` its whole arm form (`StrategyForm`, whose `lines` are what you approve), its `resume` its row (`Strategy`); `null` for any other verb. */
+            /** The `preview` answer of the order it places, `null` where that was refused; a strategy's `arm` its whole arm form (`StrategyForm`, whose `lines` are what you approve), its `resume` its row (`Strategy`); `null` for any other verb. */
             preview: unknown;
-            /** The sent verb's answer. */
+            /** The sent verb's answer, a refusal at the last moment included; an expired one's, why nothing was sent. */
             result: (components["schemas"]["ApprovalResult"] | null);
             /** The held verb's target. */
             route: string;
             /** What it puts at stake, in the person's words: its verb, one sentence, its figures and labelled rows. */
             stakes: components["schemas"]["Stakes"];
             state: components["schemas"]["ApprovalState"];
-            /** The act in the ticket's words then ` on <account>` for an order, a link verb's act and its venue or provider and env, `<act> on <account>` for any other verb, a withdrawal's then `: withdraws <exit>; …; leaves <n> <symbol> shares bare`. */
+            /** The act in the ticket's words then ` on <account>` for an order, a link verb's act and its venue or provider and env, `<act> on <account>` for any other verb, a withdrawal's then `: withdraws <exit>; …; leaves <n> <symbol> share[s] bare`. */
             summary: string;
             /**
              * Why the act waits for the user, one sentence: for a live account,
@@ -1494,14 +1542,18 @@ export interface components {
             origin: (components["schemas"]["Sourced"] | null);
             /** Its id, which `focus_pane`, `close_pane`, `set_props` and `keep` take; kept, the pane's. */
             pane_id: number;
-            /** Held to its kind's schema; `null` none. */
+            /** Held to its kind's schema; `null` none, and where `unread` is there. */
             props: unknown;
-            /** The fault's or the wait's words, as a pane's `sentence`; `null` while `live` and as `state` is. */
+            /** The provider it is pinned to, as a pane's `provider`; absent with none. */
+            provider?: (string | null);
+            /** As a pane's `sentence`: a view's, or the fault's, the wait's or the `unread` words; `null` while `live` and as `state` is. */
             sentence: (string | null);
-            /** For a `taji.table` or `taji.card` over a written plugin's product, as a pane's `state` says it (`live`, `fault`, `checking`, `waiting`, `stale`; `ready` for a disabled plugin's); `null` for any other, and where the tree embeds the layout (`GET /`). */
+            /** As a pane's `state` says it, for a `taji.view` (`ready`, `no_data`, `not_built`) and a `taji.table` or `taji.card` over a written plugin's product (`live`, `fault`, `checking`, `waiting`, `stale`; `ready` for a disabled plugin's); `unread` where `unread` is there; `null` for any other, and where the tree embeds the layout (`GET /`). */
             state: (components["schemas"]["State"] | null);
             /** The kernel's words for what it shows; `null` where it has none, which the window draws as its kind's label. */
             title: (string | null);
+            /** As a pane's `unread`. */
+            unread?: (string | null);
         };
         /** The layers an answer draws on one chart while it is shown. */
         ArrangedLease: {
@@ -1536,11 +1588,13 @@ export interface components {
             paneId: number;
             /** The pane's props, as its kind defines them; absent for a kind with none. */
             props?: unknown;
+            /** The provider the pane is pinned to (`chart/<pane>/set_provider`), by its wire word, linked still or not: each of the pane's reads that takes a pin and names no provider asks it; absent with none. */
+            provider?: (string | null);
             /** The `GET` routes the pane draws, as its plugin's `[[ui.panes]]` names them, `[]` for a core pane or a kind no plugin declares; absent where the tree embeds the layout (`GET /`), which holds no plugin. */
             reads?: (string[] | null);
-            /** That item's sentence, `Needs order book on equities: link Schwab`; a written plugin's pane's the fault's or the wait's words (`mine@3 threw at main.py:12: ZeroDivisionError: division by zero`), `null` while `live`; `null` as `state` is. */
+            /** That item's sentence, `Needs order book on equities: link Schwab`; a written plugin's pane's the fault's or the wait's words (`mine@3 threw at main.py:12: ZeroDivisionError: division by zero`), `null` while `live`; an `unread` pane's, that it is kept as it was saved; `null` as `state` is. */
             sentence: (string | null);
-            /** Whether its data is linked, as the Desk's own recipe's `GET /read/desk/<id>/recipe` item for it judges (`ready`, `no_data`, `not_built`); for a `taji.table` or `taji.card` over a written plugin's product, `checking` while a write of it checks (its sentence naming the version checked, `mine@4: checking`), `waiting` while its `[sign_in]` is unlinked, `stale` where its version seated no longer loads, `fault` where its health reads `fault`, or where that version threw since its seat on a read of the pane's product and words (`symbols` among them) and no such read was served after, `no_data` and `not_built` as judged (a disabled plugin's pane among them, never `fault`), else `live`; `null` for a pane no item judges (the popup, or any pane where that recipe does not check) and where the tree embeds the layout (`GET /`). */
+            /** Whether its data is linked, as the Desk's own recipe's `GET /read/desk/<id>/recipe` item for it judges (`ready`, `no_data`, `not_built`), a `taji.view`, the popup too, on its parts, `not_built` where nobody holds what one reads; for a `taji.table` or `taji.card` over a written plugin's product, `checking` while a write of it checks (its sentence naming the version checked, `mine@4: checking`), `waiting` while its `[sign_in]` is unlinked, `stale` where its version seated no longer loads, `fault` where its health reads `fault`, or where that version threw since its seat on a read of the pane's product and words (`symbols` among them) and no such read was served after, `no_data` and `not_built` as judged (a disabled plugin's pane among them, never `fault`), else `live`; `unread` for any pane, the popup too, where `unread` is there; `null` for a pane no item judges (the popup, or any pane where that recipe does not check) and where the tree embeds the layout (`GET /`). */
             state: (components["schemas"]["State"] | null);
             /**
              * Bound item (`ChartBinding::symbol`). Capture always writes `Some`; a
@@ -1554,6 +1608,8 @@ export interface components {
             timeframe?: (string | null);
             /** The kernel's words for what a stock pane shows (its product's description, its study's lead, its table's title); `null` for any other kind, where it has none, and where the tree embeds the layout (`GET /`). */
             title: (string | null);
+            /** Why this Taji cannot read the `props` stored for the pane, which are then absent here and kept as stored until `layout/set_props` replaces them whole; absent where it can. */
+            unread?: (string | null);
             /**
              * The visible time range, UTC seconds — captured ONLY for frozen evidence
              * panes (static data, no liveness gate). Live panes re-anchor via the
@@ -1710,7 +1766,7 @@ export interface components {
         Awaiting: {
             /** Its id at `read/approvals/<id>`. */
             approval: string;
-            /** The Unix second an hour after it parked. */
+            /** The Unix second from which it can no longer be approved: an hour after it parked, or sooner the end of its order's session. */
             expires_at: number;
             /** What the card shows of it, the approval's `summary`. */
             summary: string;
@@ -2177,6 +2233,8 @@ export interface components {
             /** The device's data budget in USD, a decimal string. */
             data_budget: string;
         };
+        /** Who vouches for an expected answer. */
+        By: ("trader" | "hand" | "last");
         /** What this device keeps: one handle per class and interval of bars. */
         Cache: {
             rows: components["schemas"]["Handle"][];
@@ -2195,6 +2253,19 @@ export interface components {
             /** Always `cache`. */
             source: string;
         };
+        /** A `calendar` pane's props. */
+        CalendarProps: {
+            /** The today view's regime box, from the sign of this column's latest value. */
+            regime: (components["schemas"]["ColumnRead"] | null);
+            /** The symbols whose earnings the today view lists. */
+            symbols: string[];
+            /** The head's words; the kind's label when unset. */
+            title: (string | null);
+            /** What it draws; the week when unset. */
+            view: components["schemas"]["CalendarView"];
+        };
+        /** A calendar's view. */
+        CalendarView: ("week" | "today");
         /** A chat's running turn, or one of its subagents, cancelled. */
         Cancellation: {
             /** The chat's id. */
@@ -2412,6 +2483,8 @@ export interface components {
             /** The chat's id. */
             session: string;
         };
+        /** A part of a study's card shown alone. */
+        CardPart: ("head" | "distribution" | "near" | "today" | "splits");
         /** The pick a permission card was answered with. */
         CardPicked: {
             /** The `optionId` sent. */
@@ -2419,6 +2492,8 @@ export interface components {
             /** The card's request id. */
             request: string;
         };
+        /** A `taji.card` pane's props. */
+        CardProps: (components["schemas"]["StudyCard"] | components["schemas"]["ProductCard"] | components["schemas"]["IndicatorCard"]);
         /** What a study read: one set for all its rows. */
         CardSources: {
             /** The provider ids whose bars or events it measured, in the hub's order. */
@@ -2472,6 +2547,8 @@ export interface components {
             columns?: (components["schemas"]["CatalogColumn"][] | null);
             /** A playbook's: whether it has a `## Desk`. */
             desk?: boolean;
+            /** The expected answers this version of an indicator was held to; absent with none. */
+            expected?: components["schemas"]["IndicatorAnswer"][];
             /** A pane's: whether `write {from: "<id>"}` starts a written plugin from it. */
             forkable?: boolean;
             /**
@@ -3267,7 +3344,7 @@ export interface components {
             /** The word it posts back on change. */
             value: string;
         };
-        /** How far back each history read reaches for one class, one row per product and granularity some provider serves. */
+        /** How far back each read reaches for one class, one row per product and granularity some provider serves: a product none holds a past of is `today`. */
         ClassCoverage: {
             /** One of `classes` on `data/coverage`. */
             class: string;
@@ -3389,7 +3466,7 @@ export interface components {
         /** The side a `touches` close is judged on. */
         Closes: ("below" | "above");
         /** A refusal's code: one condition, answered with one status. */
-        Code: ("action" | "alias" | "approved" | "at_utc" | "bad_agent" | "bad_args" | "bad_ask" | "bad_column" | "bad_config" | "bad_desk" | "bad_device" | "bad_props" | "bad_recipe" | "bad_session" | "class" | "content" | "continuous" | "current" | "data_budget" | "edit" | "env" | "fields" | "hours" | "id" | "ids" | "images" | "kind" | "lookahead" | "mentions" | "name" | "no_props" | "on" | "option" | "password" | "q" | "reads" | "source" | "target_from" | "text" | "title" | "too_many" | "upgrade" | "url" | "value" | "venue" | "wrong_class" | "code" | "login" | "passkey" | "token" | "unauthorized" | "budget" | "hand" | "not_forkable" | "origin" | "plugin_disabled" | "reports_off" | "scope" | "secret" | "state_dir" | "account" | "chat" | "desk" | "device" | "field" | "flow" | "layout" | "list" | "no_approval" | "no_binding" | "no_capture" | "no_channel" | "no_code" | "no_dataset" | "no_expiry" | "no_group" | "no_node" | "no_pane" | "no_plan" | "no_product" | "no_verb" | "not_found" | "not_listed" | "note" | "pane" | "proposal" | "provider" | "queued" | "report" | "request" | "series" | "session" | "sound" | "step" | "symbol" | "task" | "unknown" | "unknown_pane" | "unknown_route" | "unknown_split" | "version" | "wake" | "watch" | "not_a_proxy" | "account_required" | "already_sealed" | "ambiguous" | "arming" | "base" | "bounds" | "budget_unset" | "busy" | "callback" | "cancelled" | "captcha" | "claim" | "class_required" | "class_unsupported" | "client_id" | "closing" | "consent" | "declined" | "denied" | "device_invalid" | "device_unavailable" | "duplicate" | "editing" | "env_mismatch" | "exchange" | "expired" | "extended_bracket" | "fetch_first" | "fetching" | "flat" | "full" | "gateway" | "halted" | "held" | "held_exits" | "history_loading" | "holds_exits" | "holds_secret" | "idle" | "in_flight" | "incapable" | "installed" | "invalid_key" | "journal" | "key" | "last_layout" | "linking" | "list_full" | "list_shown" | "live_closed" | "live_grant" | "live_intent" | "locked" | "manifest" | "many_agentic" | "method" | "move_first" | "moved" | "no_accounts" | "no_agent" | "no_agentic" | "no_basis" | "no_desk" | "no_device" | "no_feed" | "no_images" | "no_multiplier" | "no_room" | "no_route" | "no_sessions" | "no_source" | "no_spot" | "no_window" | "node" | "not_active" | "not_adoptable" | "not_bound" | "not_by_hand" | "not_confirmed" | "not_halted" | "not_installed" | "not_live" | "not_open" | "not_reopenable" | "not_running" | "not_sealed" | "not_sighted" | "not_signed_in" | "not_working" | "parked" | "partly_filled" | "nothing_staged" | "one_click_off" | "penalized" | "popup_open" | "port" | "queue" | "reach" | "reason_required" | "record" | "redirect" | "refused" | "register_refused" | "rejected" | "report_url" | "rev" | "seam" | "sent" | "settling" | "stale_draft" | "starting" | "state" | "stateless" | "still_halted" | "stopped" | "storage_failed" | "stored_older" | "superseded" | "through_market" | "unlinked" | "unsealed" | "unsupported" | "vault" | "vault_busy" | "vault_locked" | "venue_closed" | "write" | "wrong_agent" | "wrong_password" | "agent_quit" | "cursor_expired" | "lapsed" | "image" | "mention" | "too_large" | "not_text" | "host" | "check" | "compile" | "intent_id_reused" | "no_replay" | "not_linked" | "not_macos" | "too_many_rows" | "approvals_full" | "rate_limited" | "head_too_large" | "checker" | "internal" | "io" | "no_window_build" | "panicked" | "registration" | "restore" | "rows" | "spawn" | "store" | "unknowable" | "unsaved" | "no_bundle" | "no_register" | "not_served" | "agent" | "artifact" | "channel" | "config" | "mode" | "no_chain" | "register" | "registry" | "remote" | "send_failed" | "signature" | "start" | "unreachable" | "vendor" | "voice" | "app_gone" | "network" | "no_answer" | "no_registry" | "not_ready" | "capture" | "start_timeout" | "timeout");
+        Code: ("action" | "alias" | "approved" | "at_utc" | "bad_agent" | "bad_args" | "bad_ask" | "bad_column" | "bad_config" | "bad_desk" | "bad_device" | "bad_props" | "bad_recipe" | "bad_session" | "class" | "content" | "continuous" | "current" | "data_budget" | "edit" | "env" | "fields" | "hours" | "id" | "ids" | "images" | "kind" | "lookahead" | "mentions" | "name" | "no_props" | "on" | "option" | "password" | "q" | "reads" | "source" | "target_from" | "text" | "title" | "too_many" | "upgrade" | "url" | "value" | "venue" | "wrong_class" | "code" | "login" | "passkey" | "token" | "unauthorized" | "budget" | "hand" | "not_forkable" | "origin" | "plugin_disabled" | "reports_off" | "scope" | "secret" | "state_dir" | "account" | "chat" | "desk" | "device" | "field" | "flow" | "layout" | "list" | "no_approval" | "no_binding" | "no_capture" | "no_channel" | "no_code" | "no_dataset" | "no_expiry" | "no_group" | "no_node" | "no_pane" | "no_plan" | "no_product" | "no_verb" | "not_found" | "not_listed" | "note" | "pane" | "proposal" | "provider" | "queued" | "report" | "request" | "series" | "session" | "sound" | "step" | "symbol" | "task" | "unknown" | "unknown_pane" | "unknown_route" | "unknown_split" | "version" | "wake" | "watch" | "not_a_proxy" | "account_required" | "already_sealed" | "ambiguous" | "arming" | "base" | "bounds" | "budget_unset" | "busy" | "callback" | "cancelled" | "captcha" | "changed" | "claim" | "class_required" | "class_unsupported" | "client_id" | "closing" | "consent" | "declined" | "denied" | "device_invalid" | "device_unavailable" | "draft_occupied" | "duplicate" | "editing" | "env_mismatch" | "exchange" | "expired" | "extended_bracket" | "fetch_first" | "fetching" | "flat" | "full" | "gateway" | "halted" | "held" | "held_exits" | "history_loading" | "holds_exits" | "holds_secret" | "idle" | "in_flight" | "incapable" | "installed" | "invalid_key" | "journal" | "key" | "last_layout" | "linking" | "list_full" | "list_shown" | "live_closed" | "live_grant" | "live_intent" | "locked" | "manifest" | "many_agentic" | "method" | "move_first" | "moved" | "no_accounts" | "no_agent" | "no_agentic" | "no_basis" | "no_desk" | "no_device" | "no_feed" | "no_images" | "no_multiplier" | "no_room" | "no_route" | "no_sessions" | "no_source" | "no_spot" | "no_window" | "node" | "not_active" | "not_adoptable" | "not_bound" | "not_by_hand" | "not_comparable" | "not_confirmed" | "not_halted" | "not_installed" | "not_live" | "not_open" | "not_reopenable" | "not_running" | "not_sealed" | "not_sighted" | "not_signed_in" | "not_working" | "parked" | "partly_filled" | "nothing_staged" | "nothing_to_compare" | "one_click_off" | "penalized" | "popup_open" | "port" | "queue" | "reach" | "reason_required" | "record" | "redirect" | "refused" | "register_refused" | "rejected" | "report_url" | "rev" | "seam" | "sent" | "settling" | "stale_draft" | "starting" | "state" | "stateless" | "still_halted" | "stopped" | "storage_failed" | "stored_older" | "superseded" | "through_market" | "unlinked" | "unsealed" | "unsupported" | "vault" | "vault_busy" | "vault_locked" | "venue_closed" | "write" | "wrong_agent" | "wrong_password" | "agent_quit" | "cursor_expired" | "lapsed" | "image" | "mention" | "too_large" | "not_text" | "host" | "check" | "compile" | "fault" | "intent_id_reused" | "no_replay" | "not_linked" | "not_macos" | "too_many_rows" | "approvals_full" | "rate_limited" | "head_too_large" | "checker" | "internal" | "io" | "no_window_build" | "panicked" | "registration" | "restore" | "rows" | "spawn" | "store" | "unknowable" | "unsaved" | "no_bundle" | "no_register" | "not_served" | "agent" | "artifact" | "channel" | "config" | "mode" | "no_chain" | "register" | "registry" | "remote" | "send_failed" | "signature" | "start" | "unreachable" | "vendor" | "voice" | "app_gone" | "network" | "no_answer" | "no_registry" | "not_ready" | "capture" | "start_timeout" | "timeout");
         /** One key of a product's row objects. */
         ColumnDecl: {
             /** One sentence on what the column holds. */
@@ -3413,6 +3490,26 @@ export interface components {
         };
         /** How the kernel folds a `cells` column over a time slice, its manifest word. */
         ColumnFold: "sum";
+        ColumnLevel: {
+            /** The price column. */
+            column: string;
+            /** The level's name. */
+            label: string;
+            /** Its word, `<plugin>.<name>`. */
+            product: string;
+            tone: components["schemas"]["LevelTone"];
+            /** Its query words but `symbols`, which are the chart's. */
+            words: { [key: string]: string };
+        };
+        /** One column of a product's rows. */
+        ColumnRead: {
+            /** The served column's name. */
+            column: string;
+            /** Its word, `bars` or `<plugin>.<name>`. */
+            product: string;
+            /** Its query words, `symbols` among them, each as the query string carries it. */
+            words: { [key: string]: string };
+        };
         /**
          * A column's type, each its one JSON form in a row: a string, an integer, a
          * number, a decimal string, a boolean, a `YYYY-MM-DD` string, or an array of
@@ -3458,6 +3555,22 @@ export interface components {
              * the symbol's own unless the rows name none.
              */
             like_latest: (components["schemas"]["LikeLatestAsk"] | null);
+        };
+        /** One plot of an indicator of the Desk. */
+        ComparedPlot: {
+            /** As `add_indicator`'s: a built-in, a Desk custom's `name` or `name@N`, or a plugin's script. */
+            definition: string;
+            /** Each param by name; the rest take their defaults. */
+            params: { [key: string]: unknown };
+            /** The definition's only plot when unset. */
+            plot: (string | null);
+        };
+        /** An indicator's plot, or values given. */
+        ComparedSide: (components["schemas"]["ComparedValues"] | components["schemas"]["ComparedPlot"]);
+        /** Values worked out elsewhere: a trader's readings, or an old tool's. */
+        ComparedValues: {
+            /** One a bar at most; 50,000 at most over both sides. */
+            values: components["schemas"]["GivenValue"][];
         };
         /** One computed drawing over its span of the pane's bars. */
         ComputedDrawing: ({
@@ -3840,6 +3953,19 @@ export interface components {
             /** `Bid`, `Mid`, `Ask` posting `bid`, `mid`, `ask` as `track`, `on` the one the price follows, never disabled; `[]` on a draft that is neither a limit nor a spread. */
             track: components["schemas"]["Chip"][];
         };
+        /** JSON Patch 'copy' operation representation */
+        CopyOperation: {
+            /**
+             * JSON-Pointer value [RFC6901](https://tools.ietf.org/html/rfc6901) that references a location
+             * to copy value from.
+             */
+            from: string;
+            /**
+             * JSON-Pointer value [RFC6901](https://tools.ietf.org/html/rfc6901) that references a location
+             * within the target document where the operation is performed.
+             */
+            path: string;
+        };
         /**
          * What a provider charges to be asked: `free` nothing, `plan` a paid subscription and then nothing a read,
          * `metered` each read.
@@ -3893,6 +4019,8 @@ export interface components {
         };
         /** A Rust indicator, checked and stored on a Desk. */
         CustomIndicator: {
+            /** The answers this version must give, each run on its own bars before it is stored: 16 cases and 256 KiB at most. Unset carries the newest version's over, a list replaces them, `[]` drops them. */
+            expected: (components["schemas"]["IndicatorAnswerAsk"][] | null);
             /** `[a-z][a-z0-9_]*`, 64 at most, and no registered indicator's, but one the Desk already holds. */
             name: string;
             /** What this version changes, kept with it: 1 KiB at most. */
@@ -3982,7 +4110,7 @@ export interface components {
          * One data product a provider may serve, in the words `data/coverage` renders.
          * Account reads (fills, balances, watchlists, alerts) are not data products.
          */
-        DataProduct: (("bars" | "trades" | "quotes" | "depth" | "chains" | "corporate_actions" | "news" | "screener" | "fundamentals" | "earnings") | "filings" | "filing_sections" | "insider_trades" | "holdings" | "ownership_stakes" | "executive_comp" | "political_trades" | "search" | "statistics" | "imbalance" | "status" | "instrument" | "details" | "series" | "economic" | "ipos" | "index_daily" | "constituents" | "option_flow" | components["schemas"]["ProductSlot"]);
+        DataProduct: (("bars" | "trades" | "quotes" | "depth" | "chains" | "corporate_actions" | "news" | "screener" | "fundamentals" | "earnings") | "filings" | "filing_sections" | "insider_trades" | "holdings" | "ownership_stakes" | "executive_comp" | "political_trades" | "estimates" | "ratings" | "transcripts" | "search" | "statistics" | "imbalance" | "status" | "instrument" | "details" | "series" | "economic" | "ipos" | "index_daily" | "constituents" | "option_flow" | components["schemas"]["ProductSlot"]);
         /** What `link/data/reopen` answers: the provider whose source is starting again. */
         DataReopened: {
             /** The provider's word. */
@@ -4212,7 +4340,7 @@ export interface components {
              * sentence: drawings and the alerts on them, a popup, a chart's view or
              * frozen window, a card's question, on-focus count and count since
              * Keep, an alert ended, an alert's start of the agent, another version
-             * of a custom.
+             * of a custom, a custom's expected answers.
              */
             left_out: string[];
             recipe: components["schemas"]["RecipeDesk"];
@@ -4279,6 +4407,8 @@ export interface components {
         DeskVersion: {
             /** When it was stored. */
             at_utc: number;
+            /** Kernel-written sentences naming each expected-answer case this version changed or dropped against the one before it; empty for the first version, when none did, and for a playbook's. */
+            expected_changed: string[];
             /** The note its write carried; empty with none. */
             note: string;
             /**
@@ -4291,6 +4421,8 @@ export interface components {
         };
         /** A Desk custom's or saved playbook's versions, and the one that runs. */
         DeskVersions: {
+            /** Kernel-written sentences naming each expected-answer case the seated version changes or drops against `head`'s; empty where `head` runs, and for a playbook. */
+            expected_changed: string[];
             /** The newest version; `null` holding none. */
             head: (number | null);
             /** The version that runs: the seated one where it is held, else `head`. */
@@ -4318,6 +4450,15 @@ export interface components {
             /** What the compiler found wrong. */
             message: string;
         };
+        /** A bar the two sides do not agree on. */
+        DifferingBar: {
+            /** `a`'s value on it. */
+            a: number;
+            /** The bar's open, UTC seconds; a daily one's date, midnight UTC. */
+            at: number;
+            /** `b`'s value on it. */
+            b: number;
+        };
         /** `Row`: `a` left of `b`. `Col`: `a` above `b`. */
         Dir: ("row" | "col");
         /** Which side's protectives the venue will hold. */
@@ -4344,7 +4485,7 @@ export interface components {
         Distribution: {
             /** The base's bars above the last bin, scaled to n as `base` is. */
             above: number;
-            /** The base's bars (each eligible bar; under `touches`, each session open) in each same bin, as a share of all of them times n, rounded. */
+            /** The base's bars (each eligible bar; under `touches`, each session open) in each same bin, as a share of all of them times n, rounded. Empty over several symbols: a period there averages its names, and no one symbol's bars do. */
             base: number[];
             /** The base's bars below the first bin, scaled to n as `base` is. */
             below: number;
@@ -4423,7 +4564,7 @@ export interface components {
             pairs?: (components["schemas"]["PairPoints"][] | null);
             /** The entry price, on the instrument's tick; `null` is 400 `price is a price`. An `edit` of it carries every pair by the entry's delta. */
             price: (string | number | null);
-            /** Shares, contracts, or a spread's combos (default 1); above zero. */
+            /** Shares, contracts, or a spread's combos (default 1), contracts and combos whole; above zero. */
             qty: (string | number | null);
             /** The agent's, as `stage`'s; absent keeps it. An edit of a draft the user staged keeps none. */
             rationale: (string | null);
@@ -4452,19 +4593,21 @@ export interface components {
             /** A `trailing_stop`'s trail. */
             trail?: (components["schemas"]["DraftTrail"] | null);
         };
-        /** The staged draft placed, as its sender was shown it. */
+        /** An order placed: the staged draft, as its sender was shown it, or one the body states. Exactly one of `rev` and `draft`. */
         DraftPlacing: {
+            /** The order's own terms in place of `rev`, as `draft/stage` takes them: the ticket is neither read nor written. It says all of itself, a member `null` being left out: `spot`, `order_type` (a `stop_limit`'s `limit`; a spread's `net` and each leg's `effect`), one size of `qty`, `sizes`, `risk_budget` and `notional`, each exit as a price, and no term its order goes out without; a `tif` left out is the class's default, a `session` regular hours whatever the clock says. `intent_id` is required beside it. */
+            draft?: (components["schemas"]["DraftStaging"] | null);
             /** The sender's Unix millisecond past which the act is not sent: reaching the kernel later, 409 `expired`, `expired at <hh:mm:ss>, arrived <n> s late; nothing was sent`. Judged as it arrives, so an act held for approval is sent when approved, however late. */
             expires_ms: (number | null);
             /** The opt-in to the legs Taji holds itself (`trading/exits`): the draft's `exits`, or pairs its row would not seat on the entry; absent `false`, 409 `held_exits` naming them, as `plans/arm`'s. */
             held: (boolean | null);
-            /** A UUIDv7 the sender mints (RFC 9562 §5.7): the order goes out under it, and a repeat places nothing. Omitted, the kernel mints one. */
+            /** A UUIDv7 the sender mints (RFC 9562 §5.7): the order goes out under it, unless its draft is a working order's reprice, and a repeat places nothing. Omitted beside `rev`, the kernel mints one; `draft` needs it. */
             intent_id: (string | null);
             /** The live-intent rule, per order: `true` acts on a live account, 409 `not_live` on a paper or sim one; absent or `null` is `false`, 409 `live_intent` on a live one. */
             live: (boolean | null);
             /** `true`: the user was shown no confirmation (One-click trading), refused 409 `one_click_off` while the setting is off; absent or `false` a confirmed send. */
             one_click: (boolean | null);
-            /** The staged draft's `rev` as the sender was shown it (the ticket's, or a `stage`/`edit` answer's): 400 `bad_ask` `draft/place names the draft's rev` without one, read after 409 `nothing_staged`. */
+            /** The staged draft's `rev` as the sender was shown it (the ticket's, or a `stage`/`edit` answer's). */
             rev: (string | null);
         };
         /** What `draft/stage` and `draft/edit` answer: the draft's node and the `rev` it was seated under. */
@@ -4511,7 +4654,7 @@ export interface components {
             pairs?: (components["schemas"]["PairPoints"][] | null);
             /** The entry price, on the instrument's tick; `null` is 400 `price is a price`. An `edit` of it carries every pair by the entry's delta. */
             price: (string | number | null);
-            /** Shares, contracts, or a spread's combos (default 1); above zero. */
+            /** Shares, contracts, or a spread's combos (default 1), contracts and combos whole; above zero. */
             qty: (string | number | null);
             /** The agent's reason for staging this, plain text up to 500 characters, which the ticket serves as its `actor`'s. */
             rationale: (string | null);
@@ -4632,7 +4775,7 @@ export interface components {
                  * `anchor` is a `price_only` anchor.
                  */
                 payload: {
-                    /** The price level the line sits at, as a price-only anchor (`{"kind":"price_only","price":123.45}`). The price is in the symbol's quote currency. The line spans the full visible time range. */
+                    /** The price level the line sits at, as a price-only anchor (`{"kind":"price_only","price":123.45}`). The price is as the symbol is quoted. The line spans the full visible time range. */
                     anchor: ({
                         kind: "time_price";
                         /** The price as a decimal string, `null` where it is not finite. */
@@ -4662,7 +4805,7 @@ export interface components {
                  * endpoint to the viewport edge. `a` / `b` are `time_price` anchors.
                  */
                 payload: {
-                    /** The first endpoint, as a time/price anchor (`{"kind":"time_price","time":<utc_seconds>,"price":<price>}`). `time` is UTC seconds; `price` is in the symbol's quote currency. */
+                    /** The first endpoint, as a time/price anchor (`{"kind":"time_price","time":<utc_seconds>,"price":<price>}`). `time` is UTC seconds; `price` is as the symbol is quoted. */
                     a: ({
                         kind: "time_price";
                         /** The price as a decimal string, `null` where it is not finite. */
@@ -4929,9 +5072,9 @@ export interface components {
                     });
                     /** `long` or `short`; fixed once drawn. */
                     side: ("long" | "short");
-                    /** The stop price, in the symbol's quote currency: below the entry for a long, above it for a short. */
+                    /** The stop price, as the symbol is quoted: below the entry for a long, above it for a short. */
                     stop: number;
-                    /** The target price, in the symbol's quote currency: above the entry for a long, below it for a short. */
+                    /** The target price, as the symbol is quoted: above the entry for a long, below it for a short. */
                     target: number;
                 };
             } | {
@@ -5086,6 +5229,15 @@ export interface components {
             plugin: string;
             source: components["schemas"]["DrawnSource"];
         };
+        /** One drawn column. */
+        DrawnColumn: {
+            /** The served column's name. */
+            column: string;
+            /** How its cells print; by the column's unit when unset. */
+            format: (components["schemas"]["Format"] | null);
+            /** Its head; the column's name when unset. */
+            label: (string | null);
+        };
         /** How the plugin came to Taji. */
         DrawnSource: ("written" | "installed");
         /** When a kept view runs again, as `layout/keep` asks. */
@@ -5119,6 +5271,8 @@ export interface components {
             reads: components["schemas"]["EconomicReads"];
             /** The headline releases `get/economic` answers. */
             releases: string[];
+            /** Each source of the calendar or of its values, in the order an unpinned `get/economic` tries them, the calendar's first. */
+            serves: components["schemas"]["EconomicSource"][];
             /** The vendor spec that says what it offers. */
             source: string;
         };
@@ -5141,6 +5295,17 @@ export interface components {
             live: string[];
             /** The class-less products it answers live on request. */
             realtime: string[];
+        };
+        /** One source of `get/economic`; pinned, it answers with what it holds alone. */
+        EconomicSource: {
+            /** Whether it lists the calendar. */
+            calendar: boolean;
+            /** Whether the provider is linked on this device. */
+            linked: boolean;
+            /** The provider's word, as a read's `provider` takes it. */
+            provider: string;
+            /** Whether it states the headline releases' values. */
+            values: boolean;
         };
         /** The trade the hit implies (`up`, or closes above: long; `down`, or closes below: short): before costs, and after them in `net` where quotes were read. */
         Edge: {
@@ -5194,8 +5359,9 @@ export interface components {
          */
         EquitySession: (("regular" | "extended") | "24h" | "pre" | "post");
         /**
-         * One thing that happened: an order's outcome, an approval parked, a venue's relink due, an
-         * agent's desk write, a phone signed in, a strategy held, or a plugin's row. A member a kind does not carry is `null`.
+         * One thing that happened: an order's outcome, an approval parked, an approved act refused, a venue's relink due, an
+         * agent's desk write or its plugin write that changed an expected answer, a phone signed in, a strategy held, or a
+         * plugin's row. A member a kind does not carry is `null`.
          */
         Event: {
             /**
@@ -5205,7 +5371,7 @@ export interface components {
             account: (components["schemas"]["EventAccount"] | null);
             /** The chat whose bridge sent the act, on an `acted` event with a known `x-taji-chat` tag. */
             agent: (components["schemas"]["ChatRef"] | null);
-            /** The approval's id on a `parked` event. */
+            /** The approval's id on a `parked` event, and on the `refused` one of an act approved and not sent. */
             approval: (string | null);
             /** The Unix second it happened, the outcome's own when it carries one. */
             at_utc: number;
@@ -5237,6 +5403,12 @@ export interface components {
             price: (string | null);
             /** A decimal string. */
             qty: (string | null);
+            /**
+             * The id of the request the act is part of, on an `acted` event with `agent`: the one its chat was
+             * answering as the act arrived, else its last, as that question's `prompt` frame names it; `null`
+             * for a chat asked nothing since Taji started.
+             */
+            request: (string | null);
             /** Who sent the order, in `who`'s words: the user's press sending the agent's draft is `you` under `who` `agent`; a bracket's leg and a reprice's successor say who sent the bracket or the order replaced; `null` for an order no one sent (adopted, a flatten) or one older than the newest 256 sent. */
             sent_by: (string | null);
             /** Counts up from the boot's Unix microsecond. */
@@ -5259,7 +5431,7 @@ export interface components {
             was: (components["schemas"]["Was"] | null);
             /** The source as a person reads it: `you`, `flatten`, `reconciler`, `Taji`, `agent` or a seat's name. */
             who: (string | null);
-            /** A refusal's or rejection's reason, a halt's reason, a `plugin` row's detail. */
+            /** A refusal's or rejection's reason, a halt's reason, a `plugin` row's detail, an `acted` row's `expected_changed`, one sentence to a line. */
             words: (string | null);
         };
         /** An account as an event names it. */
@@ -5586,6 +5758,24 @@ export interface components {
          * size, a percent of the account's equity.
          */
         ExitUnit: ("ticks" | "pct" | "usd" | "balance_pct");
+        /** One bar of an indicator's expected answer: `[time, open, high, low, close, volume]`, its time the open in UTC seconds. */
+        ExpectedBar: [number, string, string, string, string, string];
+        /** One bar of an indicator's expected answer: `[time, open, high, low, close, volume]`, its time the open in UTC seconds. */
+        ExpectedBarAsk: [number, (string | number), (string | number), (string | number), (string | number), (string | number)];
+        /** One bar's expected value in an indicator's expected answer. */
+        ExpectedValue: {
+            /** The bar's open, UTC seconds; for a daily or longer bar, any time on its UTC date. */
+            at: number;
+            /** Expected value: text (`"1.50"`), whose last digit is kept, or a whole number; `null` for na. */
+            value: (string | null);
+        };
+        /** One bar's expected value in an indicator's expected answer. */
+        ExpectedValueAsk: {
+            /** The bar's open, UTC seconds; for a daily or longer bar, any time on its UTC date. */
+            at: number;
+            /** Expected value: text (`"1.50"`), whose last digit is kept, or a whole number; `null` for na. */
+            value?: (string | number | null);
+        };
         ExpiryType: ("regular" | "weekly" | "quarterly" | "daily");
         /**
          * One contract's facts. `multiplier` is dollars per 1.0 of price per
@@ -6100,7 +6290,10 @@ export interface components {
             fold: components["schemas"]["TableFold"];
             /** How many of the latest rows are folded. */
             last: number;
-            /** `fundamentals`: its rows of this line alone, before `last` is taken. */
+            /**
+             * `fundamentals`, which needs it: its rows of this line alone, before
+             * `last` is taken.
+             */
             line: (string | null);
             /**
              * `fundamentals`: its rows of this period alone (`annual`, `quarterly`,
@@ -6112,6 +6305,8 @@ export interface components {
             /** Each column's test on the last rows; a null cell holds none. */
             where?: { [key: string]: components["schemas"]["Compare"] };
         };
+        /** How a cell prints. */
+        Format: (("price" | "ratio" | "int" | "date" | "text") | "percent" | "fraction" | "time" | "dollars");
         /** `GET /read/link/forms`'s body. */
         Forms: {
             forms: components["schemas"]["LinkForm"][];
@@ -6215,16 +6410,25 @@ export interface components {
              */
             would: string[];
         };
-        /** A client's one-shot read of `GET /get/<product>?<query>`, answered once under its `id`. */
+        /** A client's one-shot read of `GET /get/<product>?<query>`, `get/calc` included, answered once under its `id`. */
         Get: {
             /** The client's own id for the read. */
             id: string;
+            /** The plugin whose pane asks, said by the window that frames it, as `x-taji-pane` is (403 `scope` on any other's token, and for no seated plugin with a `[ui]`): a get of a product its panes were not granted, itself or under a sum (`calc`), is 403 `scope`, and so is one with `refresh`. Absent, the socket's own token alone bounds it. */
+            pane: (string | null);
             /** Any `GET /get/<product>` product. */
             product: string;
             /** That product's query string, `cursor=<id>` included. */
             query: (string | null);
             /** `get`. */
             type: "get";
+        };
+        /** One bar's given value. */
+        GivenValue: {
+            /** The bar's open, UTC seconds; for a daily or longer bar, any time on its date, UTC. */
+            at: number;
+            /** The finest last digit on its side sets `tol` where that is unset: `31.4` beside `31.42` is held to 0.005. A JSON number drops trailing zeros, so where every value ends in one, send strings (`"31.40"`). */
+            value: (string | number);
         };
         /** How an order executes as a chart line's label prints it. */
         Glyph: ("LMT" | "STP" | "STP LMT" | "MKT" | "TRAIL" | "MOO" | "MOC" | "LOO" | "LOC");
@@ -6633,7 +6837,7 @@ export interface components {
          * `anchor` is a `price_only` anchor.
          */
         HorizontalV1: {
-            /** The price level the line sits at, as a price-only anchor (`{"kind":"price_only","price":123.45}`). The price is in the symbol's quote currency. The line spans the full visible time range. */
+            /** The price level the line sits at, as a price-only anchor (`{"kind":"price_only","price":123.45}`). The price is as the symbol is quoted. The line spans the full visible time range. */
             anchor: components["schemas"]["Anchor"];
         };
         Hours: ("24/7" | "weekdays" | "working");
@@ -6756,6 +6960,52 @@ export interface components {
             /** The legend's name. */
             short: string;
         };
+        /** One expected-answer case for a written indicator, an item of `expected` in its `<N>.expected.json`. */
+        IndicatorAnswer: {
+            /** Synthetic bars to run the indicator on. */
+            bars: components["schemas"]["ExpectedBar"][];
+            /** Provenance of the expected answer. */
+            by: components["schemas"]["By"];
+            /** Case name, `[a-z0-9-]{1,64}`. */
+            name: string;
+            /** Parameters passed to the indicator. */
+            params: { [key: string]: unknown };
+            /** Plot name; unset selects the indicator's only plot. */
+            plot: (string | null);
+            /** One line of 1 to 200 characters explaining where the answer came from. */
+            said: string;
+            /** The item, `kind:key`. */
+            symbol: string;
+            /** Bar interval word (`15m`, `D`). */
+            timeframe: string;
+            /** Explicit numeric tolerance; unset uses half a unit of the finest fractional digit. */
+            tol: (string | null);
+            /** Expected plot values at named bar opens. */
+            values: components["schemas"]["ExpectedValue"][];
+        };
+        /** One expected-answer case for a written indicator, an item of `expected` in its `<N>.expected.json`. */
+        IndicatorAnswerAsk: {
+            /** Synthetic bars to run the indicator on. */
+            bars: components["schemas"]["ExpectedBarAsk"][];
+            /** Provenance of the expected answer. */
+            by: components["schemas"]["By"];
+            /** Case name, `[a-z0-9-]{1,64}`. */
+            name: string;
+            /** Parameters passed to the indicator. */
+            params: { [key: string]: unknown };
+            /** Plot name; unset selects the indicator's only plot. */
+            plot: (string | null);
+            /** One line of 1 to 200 characters explaining where the answer came from. */
+            said: string;
+            /** The item, `kind:key`. */
+            symbol: string;
+            /** Bar interval word (`15m`, `D`). */
+            timeframe: string;
+            /** Explicit numeric tolerance; unset uses half a unit of the finest fractional digit. */
+            tol: (string | number | null);
+            /** Expected plot values at named bar opens. */
+            values: components["schemas"]["ExpectedValueAsk"][];
+        };
         /**
          * Data-only snapshot of indicator-binding state.
          *
@@ -6777,8 +7027,18 @@ export interface components {
              */
             params: unknown;
         };
+        IndicatorCard: {
+            /** `GET /read/desk/<id>/catalog/indicator/<indicator>`: a Desk custom's `name@N`. */
+            indicator: string;
+            /** The head's words; the indicator when unset. */
+            title: (string | null);
+        };
         /** A Rust indicator compiled and checked on the fixture without storing. */
         IndicatorCheck: {
+            /** The answers it is held to, as `write`'s. */
+            expected: (components["schemas"]["IndicatorAnswerAsk"][] | null);
+            /** The Desk's indicator whose newest version's `expected` it is held to where `expected` is unset. */
+            name: (string | null);
             /** A Rust indicator: one file, `use taji::*;`, compiled on this machine to wasm, 256 KiB at most. */
             source: string;
         };
@@ -6788,6 +7048,38 @@ export interface components {
             errors: components["schemas"]["Diagnostic"][];
             /** The check's report; `null` when `errors` is not empty. */
             report: (components["schemas"]["CheckReport"] | null);
+        };
+        /** Two sets of values to compare over one symbol's closed bars. */
+        IndicatorCompare: {
+            a: components["schemas"]["ComparedSide"];
+            b: components["schemas"]["ComparedSide"];
+            /** The span's start, UTC seconds. An indicator computes from the first bar read, so its warm-up is inside the span. */
+            from: number;
+            /** The item, `kind:key`. */
+            symbol: string;
+            /** The bars' interval word (`D`, `1h`). */
+            timeframe: string;
+            /** The span's end, UTC seconds; a bar still forming now is not read. */
+            to: number;
+            /** The most two agreeing values differ by. Unset: 1e-9 of the larger, or where more, half a unit of the finest last digit among a given side's values, the coarser side's where both are given. */
+            tol: (number | null);
+        };
+        /** On which bars the two sides agree. */
+        IndicatorCompared: {
+            /** The bars both sides have a value on: `same` and `differing`. */
+            compared: number;
+            /** The newest 50 of `differing`, newest first. */
+            differ: components["schemas"]["DifferingBar"][];
+            /** Those on which they do not agree. */
+            differing: number;
+            /** The first bar read, UTC seconds: later than the ask's `from` where no earlier bar is held. */
+            from: number;
+            /** The bars only `a` has a value on, and its given values on no bar read. */
+            only_a: number;
+            /** The bars only `b` has a value on, and its given values on no bar read. */
+            only_b: number;
+            /** Those on which they agree within `tol`. */
+            same: number;
         };
         /** An indicator's params changed, beside the window's own members. */
         IndicatorEdit: {
@@ -6805,6 +7097,15 @@ export interface components {
             preview: boolean;
             /** The params its one recorded step returns to, refused as the indicator refuses params. */
             was: unknown;
+        };
+        IndicatorLevel: {
+            /** A binding's definition name on the chart, as `vwap`. */
+            indicator: string;
+            /** The level's name. */
+            label: string;
+            /** The binding's output. */
+            output: string;
+            tone: components["schemas"]["LevelTone"];
         };
         /** Where an indicator draws. */
         IndicatorPane: ("overlay" | "subplot");
@@ -6860,6 +7161,8 @@ export interface components {
         IndicatorWritten: {
             /** `<name>@<N>`. */
             definition: string;
+            /** Kernel-written sentences naming each expected-answer case this write changed or dropped against the version before it; empty when none did, on a first version, or on an identical write. */
+            expected_changed: string[];
             /** The check the source passed. */
             report: components["schemas"]["CheckReport"];
         };
@@ -7026,7 +7329,7 @@ export interface components {
             detail: (string | null);
             /** How to fix it. */
             fix: string;
-            /** Which invariant: `determinism`, `prefix`, `ticks_then_close` or `declared` (every input read and every plot written). */
+            /** Which invariant: `determinism`, `prefix`, `ticks_then_close`, `declared` (every input read and every plot written) or `expected` (one of the write's own expected answers). */
             name: string;
             /** Whether the run held it. */
             ok: boolean;
@@ -7324,6 +7627,17 @@ export interface components {
             /** The line's time, a UTC second. */
             time: number;
         });
+        /** A level's swatch colour. */
+        LevelTone: ("up" | "down" | "accent" | "blue" | "muted");
+        /** A `taji.levels` pane's props: a chart's named levels and their distance from its last close. */
+        LevelsProps: {
+            /** A chart pane of the same layout, whose symbol and last close the levels are read against. */
+            chart: number;
+            /** One to twelve levels. */
+            levels: components["schemas"]["PaneLevel"][];
+            /** The head's words; `Levels` when unset. */
+            title: (string | null);
+        };
         LikeLatest: {
             /** A fraction of the latest value's size: 0.2 is within 20%. */
             within: number;
@@ -7339,7 +7653,7 @@ export interface components {
         };
         /**
          * The latest `fundamentals` row of one line knowable by the table's
-         * instant, of any period.
+         * instant, of any period; a P/E or P/B with none, the one `details` states.
          */
         LineColumn: {
             /** Its column's name; its own word when unset. */
@@ -7840,6 +8154,19 @@ export interface components {
             /** An item as `draft/stage` takes it (`equity:AAPL`). */
             symbol: string;
         };
+        /** A product's latest row as marks on a profile's price axis. */
+        Marks: {
+            /** A second figure of that row, right-aligned in the foot after `foot`'s. */
+            aside: (components["schemas"]["DrawnColumn"] | null);
+            /** Price columns of its latest row, a mark each, labelled by `label`, else by the price. */
+            columns: components["schemas"]["DrawnColumn"][];
+            /** One column of that row, printed in the foot. */
+            foot: (components["schemas"]["DrawnColumn"] | null);
+            /** Its word, `<plugin>.<name>`. */
+            product: string;
+            /** Its query words, `symbols` among them. */
+            words: { [key: string]: string };
+        };
         /** What is measured from each entry. */
         Measure: ("forward" | "window" | "excursion" | {
             path: {
@@ -7924,6 +8251,19 @@ export interface components {
          * `itm` or `otm` as its first option leg's right reads there.
          */
         Moneyness: ("otm" | "atm" | "itm");
+        /** JSON Patch 'move' operation representation */
+        MoveOperation: {
+            /**
+             * JSON-Pointer value [RFC6901](https://tools.ietf.org/html/rfc6901) that references a location
+             * to move value from.
+             */
+            from: string;
+            /**
+             * JSON-Pointer value [RFC6901](https://tools.ietf.org/html/rfc6901) that references a location
+             * within the target document where the operation is performed.
+             */
+            path: string;
+        };
         /**
          * Does the venue hold a bracket/OCO construct of its own? Independent of
          * whether it will hold a standalone resting stop — collapsing the two
@@ -8169,6 +8509,8 @@ export interface components {
         };
         /** What a read of any node answers: its body, whose type that node's own route declares. */
         Node: unknown;
+        /** How far one node of a view can be drawn. */
+        NodeStatus: ("ready" | "missing_data" | "not_built");
         /** An order a cancel did not end, and why. */
         NotCancelled: {
             /** The order's id. */
@@ -8313,6 +8655,8 @@ export interface components {
         NumberedStatus: {
             /** `true` off a venue fetch; `null` off the store, which does not say, and until a load stamps it. */
             adjusted: (boolean | null);
+            /** A bars stream's: the finer interval its history is built from (`1s`, `1m`, `5m`, `30m`, `1h`, `4h`, `D`); absent where the bars asked are the provider's own, and on a tick stream's. */
+            built_from?: string;
             /** The refusal's `ReadError` tag (`not_served`, `not_listed`, `fetch_first`, …); `null` while none. */
             code: (string | null);
             /** How many seconds late a `delayed` feed's rows arrive; `null` unless `delayed`. */
@@ -9025,6 +9369,8 @@ export interface components {
             /** The text the window shows for it. */
             label: string;
         };
+        /** One level: a product's column, or a chart binding's output. */
+        PaneLevel: (components["schemas"]["ColumnLevel"] | components["schemas"]["IndicatorLevel"]);
         /** The link group `set_link` puts a pane in. */
         PaneLink: {
             /** The group; `null` or absent leaves the one it is in. */
@@ -9098,12 +9444,14 @@ export interface components {
             /** One row per (provider, panel, product) it answers, the panels and their short `title`s those `PANELS` puts on the page, off the routing `docs/reference/coverage/panels.md` states. */
             serves: components["schemas"]["PanelServe"][];
         };
-        /** What a layout verb answers: the node, and the panes the apply returned. */
+        /** What a layout verb answers: the node, the panes the apply returned, and what a view on one lacks. */
         Panes: {
             /** The path of the node the verb acted on. */
             node: string;
             /** The layout's panes in slot order for `set_layout`, the new pane for `add_pane`, the pane answered for `popup`, empty otherwise. */
             pane_ids: number[];
+            /** For `add_pane`, `set_kind` and `popup`, each part with no data of the `taji.view` their pane holds; empty where every part has its data, for another kind and for any other verb. */
+            short: components["schemas"]["ShortPart"][];
         };
         /** One param of a recipe. */
         Param: {
@@ -9125,6 +9473,8 @@ export interface components {
         };
         /** What a window fills a param with from the item on screen. */
         ParamFill: ("symbol" | "symbols" | "signal");
+        /** A param's value. */
+        ParamValue: (boolean | number | string);
         /** A hand-off passed from one flow to another. */
         Passing: {
             /** The flow holding the hand-off. */
@@ -9137,6 +9487,20 @@ export interface components {
             /** Blank is 400; absent or `null` is 409 `wrong password`. */
             password?: (string | null);
         };
+        /** JSON Patch single patch operation */
+        PatchOperation: (({
+            op: "add";
+        } & components["schemas"]["AddOperation"]) | ({
+            op: "remove";
+        } & components["schemas"]["RemoveOperation"]) | ({
+            op: "replace";
+        } & components["schemas"]["ReplaceOperation"]) | ({
+            op: "move";
+        } & components["schemas"]["MoveOperation"]) | ({
+            op: "copy";
+        } & components["schemas"]["CopyOperation"]) | ({
+            op: "test";
+        } & components["schemas"]["TestOperation"]));
         /** One event's path, every figure from the entry bar's close. */
         Path: {
             /** The run against. */
@@ -9327,11 +9691,11 @@ export interface components {
         };
         /** The image types both agents read. */
         PictureType: ("image/png" | "image/jpeg" | "image/gif" | "image/webp");
-        /** A chart pane's bars pinned to one provider, kept with the pane's view (`view`'s `pin`); the pane loads again on it. */
+        /** A pane or an answer whose reads take a pin, pinned to one provider, which `desk/<id>/layout` serves as its `provider`; a chart's bars load again on it (`view`'s `pin`). */
         Pinning: {
-            /** The chart pane's id, the path's where it names one; absent, the path's, else the Desk's chart pane. */
+            /** The pane's id, the path's where it names one: a pane of the active layout, the popup included, or an answer; absent, the path's, else the Desk's chart pane. */
             pane_id: (number | null);
-            /** A provider or an account handle, linked and on; `null` returns to the hub's ranking. */
+            /** A provider or an account handle, linked and on; `null` returns to the hub's ranking. Kept until then or the pane's end, the provider since unlinked or switched off included. */
             provider: (string | null);
         };
         /** The legs one owner placed. */
@@ -9642,8 +10006,10 @@ export interface components {
              */
             text: (string | null);
             /**
-             * The answer it opened once every step ended; `null` before, or with
-             * nothing to show.
+             * The answer it opened: its first table's from that table's start, then
+             * its last study's card, else its last table's, once every step has
+             * ended; `null` before, with nothing to show, or closed before its card
+             * took its place.
              */
             view: (components["schemas"]["View"] | null);
         };
@@ -10417,6 +10783,8 @@ export interface components {
         PluginVersion: {
             /** When it was stored. */
             at_utc: number;
+            /** Kernel-written sentences naming each expected-answer case this version changed or dropped against the previous stored version; empty for the first version or when none did. */
+            expected_changed: string[];
             /** The written plugin version, `<other>@<n>`, its `write {from}` took its files from; `null` for any other write. */
             from: (string | null);
             /** Its manifest's `[grants.net] hosts` and `[sign_in] hosts`, sorted, each once. */
@@ -10454,6 +10822,8 @@ export interface components {
         PluginWritten: {
             /** Those of `hosts` the version that last started did not reach; empty where none did, or where this write starts nothing (the plugin pins another or is disabled). */
             added: string[];
+            /** Kernel-written sentences naming each expected-answer case this write changed or dropped against the head it built on; empty when none did, on a new plugin, or on identical files. */
+            expected_changed: string[];
             /** Its manifest's `[grants.net] hosts` and `[sign_in] hosts`, sorted, each once. */
             hosts: string[];
             /** `<id>@<version>`. */
@@ -10639,9 +11009,9 @@ export interface components {
             entry: components["schemas"]["Anchor"];
             /** `long` or `short`; fixed once drawn. */
             side: components["schemas"]["PositionSide"];
-            /** The stop price, in the symbol's quote currency: below the entry for a long, above it for a short. */
+            /** The stop price, as the symbol is quoted: below the entry for a long, above it for a short. */
             stop: number;
-            /** The target price, in the symbol's quote currency: above the entry for a long, below it for a short. */
+            /** The target price, as the symbol is quoted: above the entry for a long, below it for a short. */
             target: number;
         };
         /**
@@ -10651,10 +11021,12 @@ export interface components {
         Predicate: ("Lt" | "Lte" | "Gt" | "Gte");
         /** The standing answer to "which account, which provider", as `link/prefer` writes it. */
         Prefer: {
-            /** Each data class (`equity`, `option`, `future`, `index`) and the user's order of sources, each a provider's word or a handle; `[]` leaves it to the hub's rule. */
+            /** Every instrument class and the user's order of sources for its data, each a provider's word or a handle; `[]` leaves it to the hub's rule. */
             data: { [key: string]: string[] };
             /** Each orderable class and its account: `intelligent` (the router's rule) or a handle off `link.accounts`. */
             orders: { [key: string]: string };
+            /** Each data product (`news`, `bars`) the user ordered sources for, in every class, ahead of `data`'s list for the class; one with no list is absent, and the field with none. */
+            products?: { [key: string]: string[] };
             routing: components["schemas"]["Routing"];
         };
         /**
@@ -10662,11 +11034,13 @@ export interface components {
          * whether the router may choose at all.
          */
         Preference: {
-            /** A class word, that half's (`orders` has no `index`); read for every `kind` but `routing`. */
+            /** A class word, that half's (`orders` has no `index`); read for every `kind` but `routing`. `data` takes this or `product`, exactly one. */
             class: (string | null);
             /** `orders`, `data` or `routing`; any other is 409 `kind`. */
             kind: string;
-            /** What the class, or the router, is set to. */
+            /** For `data` alone: a data product's word (`news`, `bars`), the list then its order in every class, ahead of the class's. */
+            product: (string | null);
+            /** What the class, the product or the router is set to. */
             value: components["schemas"]["PreferenceValue"];
         };
         /**
@@ -10735,7 +11109,7 @@ export interface components {
             payoff: (components["schemas"]["Payoff"] | null);
             /** The routed row's own estimate. */
             venue: components["schemas"]["VenuePreview"];
-            /** The venue's lines verbatim, then Taji's sentences (`multiplier unstated by <provider>: no payoff`, `no provider answers 1m bars for <symbol>: no fill`, `the simulator fills no spread off <provider>'s quotes: they carry no time`, `no net quote: <why>`). */
+            /** The venue's lines verbatim, then Taji's sentences (`multiplier unstated by <provider>: no payoff`, and where `fill` is `null` but for an OCO, `Taji cannot say where this would fill: <why>`). */
             warnings: string[];
         };
         /** Why the last evaluation answered no preview. */
@@ -10787,7 +11161,7 @@ export interface components {
             rule: components["schemas"]["RouteRule"];
             /** The routed row's own estimate. */
             venue: components["schemas"]["VenuePreview"];
-            /** The venue's lines verbatim, then Taji's sentences (`multiplier unstated by <provider>: no payoff`, `no provider answers 1m bars for <symbol>: no fill`, `the simulator fills no spread off <provider>'s quotes: they carry no time`, `no net quote: <why>`). */
+            /** The venue's lines verbatim, then Taji's sentences (`multiplier unstated by <provider>: no payoff`, and where `fill` is `null` but for an OCO, `Taji cannot say where this would fill: <why>`). */
             warnings: string[];
             /** The deciding rule's words alone. */
             why: string;
@@ -10913,6 +11287,8 @@ export interface components {
              * on `get/chains`; `null` with none.
              */
             spot: (string | null);
+            /** The item the legs are on, `<kind>:<text>` (`index:$SPX` for an `SPXW` leg). */
+            underlying: string;
         };
         /**
          * A contract's vendor probabilities of finishing in the money, out of it and
@@ -10939,6 +11315,14 @@ export interface components {
             /** The lag in seconds. */
             delayed: number;
         });
+        ProductCard: {
+            /** The served columns drawn, by name, in order. */
+            columns: string[];
+            /** Its word, `bars` or `<plugin>.<name>`. */
+            product: string;
+            /** Its query words, `symbols` among them, each as the query string carries it. */
+            words: { [key: string]: string };
+        };
         /**
          * A product's column, read on the symbol of the alert or the watchlist row
          * that names it. Equal to another that differs in `label` alone.
@@ -10967,10 +11351,39 @@ export interface components {
             /** The product's words, `symbols` aside. */
             words?: { [key: string]: unknown };
         };
+        /** A product read: `GET /get/<product>` with these words. */
+        ProductRead: {
+            /** Its word, `bars` or `<plugin>.<name>`. */
+            product: string;
+            /** Its query words, `symbols` among them, each as the query string carries it. */
+            words: { [key: string]: string };
+        };
         /** A feature product's shape: what one row is and which columns it needs. */
         ProductShape: ("values" | "profile" | "cells" | "marks");
         /** A plugin's own product, <id>.<name> */
         ProductSlot: string;
+        /** A profile product's list column drawn as a line against its `price` list. */
+        ProfileLine: {
+            /** The list column drawn. */
+            column: string;
+            /** Its word, `<plugin>.<name>`; the latest row holds a `price` list, ascending, beside `column`. */
+            product: string;
+            /** Its query words, `symbols` among them. */
+            words: { [key: string]: string };
+        };
+        /** A `taji.profile` pane's props: a product's latest row drawn as bars by price. */
+        ProfileProps: {
+            /** One or two list columns: the first drawn left of the price axis, the second right. */
+            columns: string[];
+            /** A line over the bars on the price scale, from a profile product's latest row. */
+            line: (components["schemas"]["ProfileLine"] | null);
+            /** Prices marked on the axis, and a foot, from a second product's latest row. */
+            marks: (components["schemas"]["Marks"] | null);
+            /** A product whose latest row holds a `price` list, ascending, beside list columns. */
+            source: components["schemas"]["ProductRead"];
+            /** The head's words; the source product's when unset. */
+            title: (string | null);
+        };
         /** What `agent/prompt` did with the question: ran it, steered the running turn with it, or queued it. */
         Prompted: {
             /** The queued message's id. */
@@ -10988,7 +11401,7 @@ export interface components {
             chip: string;
             /** The comparison the agent's stage named (`draft/stage`'s `compare`), kept through edits until one names `side`; `null` with none, and once the kernel no longer keeps it. */
             instruments: (components["schemas"]["StagedCompare"] | null);
-            /** Each Desk custom the `agent` token had read when it last staged or edited this draft, oldest first, as `GET /read/approvals`' `origin` lists them, each badge as of that stage or edit; `[]` for none. */
+            /** Each Desk custom the agent that staged this draft, and each agent that edited it since, had read by then, oldest first, as `GET /read/approvals`' `origin` lists them, each badge as of that stage or edit; `[]` for none. */
             origin: components["schemas"]["Sourced"][];
             /** The plugin whose pane staged this draft; `null` for the agent's. */
             pane: (components["schemas"]["PaneRef"] | null);
@@ -10997,11 +11410,22 @@ export interface components {
             /** The fixed line shown under the draft, not paraphrased: the agent's, or `<who>'s pane staged this; sending is yours.` */
             verbatim: string;
         };
-        /** A pane's props, whole, for `layout/set_props`. */
+        /** What `layout/set_props` answers: the layout, and what the view it wrote lacks. */
+        PropsSet: {
+            /** The path of the node the verb acted on. */
+            node: string;
+            /** The `/ws/live` number of the last frame the verb sent, absent where it sent none: a frame at or past it covers the change. */
+            seq?: number;
+            /** Each part with no data of the `taji.view` it wrote; empty where every part has its data, and for another kind. */
+            short: components["schemas"]["ShortPart"][];
+        };
+        /** A pane's props for `layout/set_props`: exactly one of `props` and `edits`. */
         PropsSetting: {
+            /** A JSON Patch (RFC 6902) of the props it holds, a `path` from their root (`/params/days/default`), every edit or none; what it makes is held to the same schema. */
+            edits: (components["schemas"]["PatchOperation"][] | null);
             /** A pane of the active layout, or an answer. */
             pane: number;
-            /** Held to the pane kind's `props` schema, as `GET /read/plugins` lists it; they replace the ones it holds. */
+            /** The props whole, replacing the ones it holds; held to the pane kind's `props` schema, as `GET /read/plugins` lists it. */
             props: unknown;
         };
         /** How an unfilled bracket's second leg rests, in the words a surface may say: `unverified` is nobody asked, `supervised` a measured refusal. */
@@ -11132,6 +11556,15 @@ export interface components {
             about: string;
             /** The id its manifest declares. */
             provider: string;
+        };
+        /** `POST /verb/plugins/<id>/provisional`'s answer. */
+        ProvisionalPane: {
+            /** Its pane's kind, `<id>.pane`, which `add_pane {provisional: true}` opens. */
+            kind: string;
+            /** The answer it opened as on `desk`; `[]` with no `desk`. */
+            pane_ids: number[];
+            /** `packages` where it declares any, then `pane`. */
+            report: components["schemas"]["PluginReport"];
         };
         /** How a question is answered. */
         QuestionAction: ("accept" | "decline" | "cancel");
@@ -11294,6 +11727,13 @@ export interface components {
             /** `rate_limits`. */
             type: "rate_limits";
         };
+        /** How far a running table has read. */
+        Reading: {
+            /** Symbols read so far. */
+            done: number;
+            /** Symbols in its universe. */
+            of: number;
+        };
         /** The data products Taji reads today, off each source's `READS`. */
         Reads: {
             /** Products Taji asks of it for a span. */
@@ -11407,6 +11847,7 @@ export interface components {
             needs: components["schemas"]["NeedPlan"][];
             /**
              * Where it sits in the recipe: `layouts[0].pane[2]`, `….indicators[1]`,
+             * `….root.children[0]` (a `taji.view`'s node, of kind `pane`),
              * `tools.t`, `alerts[0]`, `watchlist.columns[1]`, `customs.<name>`,
              * `playbooks.<id>`.
              */
@@ -11764,6 +12205,14 @@ export interface components {
             /** The session's id, as `GET /read/remote` lists it. */
             session: string;
         };
+        /** JSON Patch 'remove' operation representation */
+        RemoveOperation: {
+            /**
+             * JSON-Pointer value [RFC6901](https://tools.ietf.org/html/rfc6901) that references a location
+             * within the target document where the operation is performed.
+             */
+            path: string;
+        };
         /** What a pane drew, as `as=text` answers it. */
         Rendered: {
             /** Whose pane it is, from the frame's grant; `null` for Taji's own. */
@@ -11791,6 +12240,16 @@ export interface components {
             lmt: components["schemas"]["Tri"];
             /** A stop, `No` where no standalone stop rests at the venue. */
             stp: components["schemas"]["Tri"];
+        };
+        /** JSON Patch 'replace' operation representation */
+        ReplaceOperation: {
+            /**
+             * JSON-Pointer value [RFC6901](https://tools.ietf.org/html/rfc6901) that references a location
+             * within the target document where the operation is performed.
+             */
+            path: string;
+            /** Value to replace with. */
+            value: unknown;
         };
         /** The user's words and the agent's diagnosis of a problem or a wish. */
         Report: {
@@ -11881,6 +12340,35 @@ export interface components {
             price: (string | number);
             /** Whose leg, absent 0; without `leg` 400 `tranche names a leg's; add leg`. A plan leg's order ignores it. */
             tranche: (number | null);
+        };
+        /** One change of a request that Undo can take back. */
+        RequestPart: {
+            /** The desk it is on. */
+            desk: string;
+            /**
+             * A level's price, or a chart's symbol and interval, now; `null` unless
+             * it stays and that is what changed.
+             */
+            now: (string | null);
+            /** The pane it is on, or shows on; `null` while none shows it. */
+            pane: (number | null);
+            state: components["schemas"]["RequestPartState"];
+            /**
+             * The change in words, `Drew a level at 142.30`; the thing alone while it
+             * stays, `Level at 142.30`.
+             */
+            text: string;
+            /** Why it stays; `null` unless `state` is `stays`. */
+            why: (components["schemas"]["RequestPartWhy"] | null);
+        };
+        /** Where a change stands now. */
+        RequestPartState: ("ours" | "back" | "stays");
+        /** Why a change stays. */
+        RequestPartWhy: ("changed" | "drawn" | "alert" | "layout");
+        /** One change of a request that Undo leaves alone. */
+        RequestStay: {
+            /** The change in words: `Alert at 142.30`. */
+            text: string;
         };
         /**
          * Will the venue hold a standalone resting protective, and under what
@@ -12168,6 +12656,11 @@ export interface components {
             too_narrow?: (number | null);
             /** The verdict's sentence. */
             verdict: string;
+        };
+        /** A column of the enclosing `repeat`'s row. */
+        RowColumn: {
+            /** The served column's name. */
+            column: string;
         };
         /**
          * One activation rule. Untagged: its keys pick its kind, so a price rule
@@ -12509,6 +13002,15 @@ export interface components {
             name: string;
             rows: components["schemas"]["ListedAsk"][];
         };
+        /** A part of a view with no data, as the verb that wrote the view answers it. */
+        ShortPart: {
+            /** `Needs order book on equities: link Schwab`, `Not built: no product acme.flow`. */
+            detail: string;
+            /** Its place in the view: `root`, `root.children[1]`, `root.children[1].template`. */
+            node_id: string;
+            /** `missing_data` or `not_built`, never `ready`. */
+            status: components["schemas"]["NodeStatus"];
+        };
         /** When a group of the chart's buttons shows. */
         Shown: ("hover" | "always" | "never");
         /** Which way an order or one of a spread's legs trades. */
@@ -12581,6 +13083,14 @@ export interface components {
             /** The OCC series root (`SPX` beside `SPXW`). */
             root: string;
         };
+        /** A sort on one column. */
+        Sort: {
+            /** The served column's name. */
+            column: string;
+            dir: components["schemas"]["SortDir"];
+        };
+        /** A sort's direction. */
+        SortDir: ("asc" | "desc");
         /** The sound to remove. */
         SoundName: {
             /** The name it was added under. */
@@ -12991,6 +13501,8 @@ export interface components {
             /** Its index among the spread's tranches. */
             tranche: number;
         };
+        /** Which way a `stack` runs. */
+        StackDir: ("column" | "row");
         /** One pane of a chart's stack, top to bottom: the price's (`main`) or indicators' own, each with its price axis. `ViewPane` as a body, whose absent members default. */
         StackedPane: {
             /** Collapsed; the price pane never is, and some pane stays open. */
@@ -13060,7 +13572,7 @@ export interface components {
             rationale: (string | null);
             /** Dollars lost if every stop fills at its price; with no stop a spread's bounded max loss; else `null`. */
             risk: (string | null);
-            /** The stakes in one sentence (`Buy 10 AAPL at 185.00 limit · $1,850.00 · 1.8% of buying power · no stop`); never a handle, route or id. */
+            /** The stakes in one sentence (`Buy 10 AAPL at 185.00 limit on Alpaca (live) · $1,850.00 · 1.8% of buying power · no stop`); never a handle, route or id. */
             sentence: string;
             /** The side of the account it acts on; `null` for an act on no account (a link, a setting, an agent). */
             side: (components["schemas"]["StrategySide"] | null);
@@ -13108,7 +13620,7 @@ export interface components {
          * Whether an item's data is linked. Readiness is linkage: a `ready` item
          * can still gap at the read.
          */
-        State: ("ready" | "no_data" | "not_built" | "checking" | "waiting" | "live" | "fault" | "stale");
+        State: ("ready" | "no_data" | "not_built" | "checking" | "waiting" | "live" | "fault" | "stale" | "unread");
         /**
          * The latest `statistics` row of one stat knowable by the table's instant:
          * its `price`, else its `quantity`.
@@ -13199,6 +13711,11 @@ export interface components {
         StopHolder: ("venue" | "taji");
         /** A stop: a price, a distance off the anchor, or a level on another symbol. */
         StopPoint: (components["schemas"]["ExitPoint"] | components["schemas"]["OnLevel"]);
+        /** A stored table, `GET /read/desk/<id>/tables/<table>`. */
+        StoredTable: {
+            /** Its id. */
+            table: string;
+        };
         /** Every strategy: each row armed, then each proposal awaiting an arm. */
         Strategies: {
             rows: components["schemas"]["Strategy"][];
@@ -13497,6 +14014,17 @@ export interface components {
          * oldest first.
          */
         Studies: components["schemas"]["StudyRun"][];
+        StudyCard: {
+            /** One part of the card alone; the whole card when unset. */
+            part?: (components["schemas"]["CardPart"] | null);
+            /** `GET /read/desk/<id>/studies/<study>`. */
+            study: string;
+            /**
+             * The table it was run over, `GET /read/desk/<id>/tables/<table>`, drawn
+             * above the whole card.
+             */
+            table: (string | null);
+        };
         /**
          * A summary field of a study of each symbol alone, as of the table's
          * instant: the study's first horizon.
@@ -13523,7 +14051,11 @@ export interface components {
             cases: components["schemas"]["Period"][];
             state: "each_event";
         } | {
-            /** The share of eligible bars that hit. */
+            /**
+             * The share of eligible bars that hit; over several symbols, the
+             * periods' mean share, each of the bars all its own symbols have on
+             * which their mean hit.
+             */
             base: number;
             /** Of the periods' returns. */
             mean: number;
@@ -13704,12 +14236,22 @@ export interface components {
             computed_utc: number;
             /** When it runs again while kept, as its last `layout/keep` said. */
             due: components["schemas"]["Due"];
+            /**
+             * How many symbols had every figure `where` tests and did not pass it:
+             * read and left out, not missing.
+             */
+            filtered: number;
             /** Each symbol a cell or the universe could not be sourced for, and why. */
             gaps: components["schemas"]["Gap"][];
             /** Its id, which its read takes. */
             id: string;
             /** The rank its last column scores; `null` unranked. */
             rank: (components["schemas"]["RankSpec"] | null);
+            /**
+             * How far its run has read, `rows` and `gaps` those of the symbols read
+             * so far; `null` once stored.
+             */
+            reading: (components["schemas"]["Reading"] | null);
             /** Those `where` kept, in the universe's order; ranked, by score, nulls last. */
             rows: components["schemas"]["TableRow"][];
             /** As posted; every default is in `assumed`. */
@@ -13753,6 +14295,18 @@ export interface components {
         /** One column. */
         TableColumnSpec: (components["schemas"]["LastWord"] | components["schemas"]["StatisticColumn"] | components["schemas"]["LineColumn"] | components["schemas"]["PlotColumn"] | components["schemas"]["FoldColumn"] | components["schemas"]["StudyColumn"]);
         TableFold: (("mean" | "min" | "max" | "sum") | "count" | "last");
+        /** A `taji.table` pane's props. */
+        TableProps: {
+            /** Drawn in order; empty, every served column in its order. */
+            columns: components["schemas"]["DrawnColumn"][];
+            /** A running line above the rows: a summed column of a product folded per minute from the session's open. */
+            line: (components["schemas"]["ColumnRead"] | null);
+            /** The order rows are drawn in; `null`, as served. */
+            sort: (components["schemas"]["Sort"] | null);
+            source: components["schemas"]["TableSource"];
+            /** The head's words; the source's title when unset. */
+            title: (string | null);
+        };
         TableRow: {
             /** One per column, in order; `null` where it could not be sourced. */
             cells: (components["schemas"]["TableCell"] | null)[];
@@ -13760,7 +14314,7 @@ export interface components {
             symbol: string;
         };
         /**
-         * A table as its run reads it; the table itself, once stored, at
+         * A table as its run reads it; the table itself, as far as it is read, at
          * `GET /read/desk/<id>/tables/<table>`.
          */
         TableRun: {
@@ -13775,6 +14329,8 @@ export interface components {
             /** `running`, `done`, `cancelled` or `failed`. */
             state: components["schemas"]["RunState"];
         };
+        /** Where a table's rows come from. */
+        TableSource: (components["schemas"]["ProductRead"] | components["schemas"]["StoredTable"]);
         /** A `table` step's body. */
         TableSpec: {
             /** The name a later `rank` takes it by. */
@@ -13959,6 +14515,13 @@ export interface components {
             /** The flow's id, as `GET /read/flows` serves it. */
             flow: string;
         };
+        /** One request's changes to take back, or to put again. */
+        TakingBack: {
+            /** `true` puts back what an undo of it took; absent `false`. */
+            redo: boolean;
+            /** The request's id, as `GET /read/agent/requests` and its `prompt` frame carry it. */
+            request: string;
+        };
         /** Counts over a run of periods, tested where they reach the floor. */
         Tally: {
             /** Those whose mean outcome hit. */
@@ -14011,6 +14574,16 @@ export interface components {
             p: number;
             /** `usual`, `more_often` or `less_often`. */
             verdict: components["schemas"]["Verdict"];
+        };
+        /** JSON Patch 'test' operation representation */
+        TestOperation: {
+            /**
+             * JSON-Pointer value [RFC6901](https://tools.ietf.org/html/rfc6901) that references a location
+             * within the target document where the operation is performed.
+             */
+            path: string;
+            /** Value to test against. */
+            value: unknown;
         };
         /** A note's or callout's text settings, as the Note and Callout dialogs set them. Colors are `#RRGGBB` or `#RRGGBBAA` hex. */
         TextStyle: {
@@ -14309,7 +14882,7 @@ export interface components {
          * endpoint to the viewport edge. `a` / `b` are `time_price` anchors.
          */
         TrendlineV1: {
-            /** The first endpoint, as a time/price anchor (`{"kind":"time_price","time":<utc_seconds>,"price":<price>}`). `time` is UTC seconds; `price` is in the symbol's quote currency. */
+            /** The first endpoint, as a time/price anchor (`{"kind":"time_price","time":<utc_seconds>,"price":<price>}`). `time` is UTC seconds; `price` is as the symbol is quoted. */
             a: components["schemas"]["Anchor"];
             /** The second endpoint, as a time/price anchor (same shape as `a`). */
             b: components["schemas"]["Anchor"];
@@ -14340,6 +14913,23 @@ export interface components {
          * twice in a row, or the midpoint.
          */
         Trigger: ("double_bid_ask" | "last" | "double_last" | "bid_ask" | "last_or_bid_ask" | "midpoint");
+        /** `POST /verb/plugins/<id>/provisional`'s body: a pane's TSX and what its manifest implies. */
+        TsxPane: {
+            /** `ui/pane.css`; absent, none. */
+            css: (string | null);
+            /** The Desk whose answer it opens as, floating, `add_pane {provisional}`; absent, none opens. */
+            desk: (string | null);
+            /** `package.json`'s `dependencies`, name to range; absent, none, and the bundle lays no package. */
+            packages: { [key: string]: string };
+            /** The products it reads, `[grants] reads`; absent, none. */
+            reads: string[];
+            /** The pane's label and the plugin's name; absent, `<id>`. */
+            title: (string | null);
+            /** `[ui] trades`: it may stage orders in the ticket and ask to place them; absent, `false`. */
+            trades: boolean;
+            /** `ui/plugin.tsx`, its default export `definePlugin(...)`. */
+            tsx: string;
+        };
         /** The price a TWAP's slices take. */
         TwapPricing: ("marketable" | "matching_midpoint" | "matching_same_side" | "matching_last");
         /**
@@ -14776,6 +15366,190 @@ export interface components {
             pane: number;
         };
         /**
+         * What a press does. None sends a message or an order: `ask_draft` and
+         * `stage_draft` leave a draft for the person to send.
+         */
+        ViewAction: ({
+            /** The param's name. */
+            param: string;
+            type: "set_param";
+            /** One the param takes. */
+            value: components["schemas"]["ParamValue"];
+        } | {
+            symbol: components["schemas"]["ViewSymbol"];
+            type: "set_symbol";
+        } | {
+            /** What it says. */
+            text: string;
+            type: "ask_draft";
+        } | {
+            /** The entry price, a decimal above zero, or `$<param>` of a `number` param. */
+            price: (string | null);
+            /** A decimal above zero, or `$<param>` of a `number` param. */
+            qty: (string | null);
+            side: components["schemas"]["ViewSide"];
+            symbol: components["schemas"]["ViewSymbol"];
+            type: "stage_draft";
+        });
+        /** One figure: a column of a product's latest row, or of the row the enclosing `repeat` is at. */
+        ViewBinding: {
+            /** The served column's name. */
+            column: string;
+            /** Its word, `bars` or `<plugin>.<name>`; the `repeat`'s row when unset. */
+            product: (string | null);
+            /** Its query words, `symbols` among them; `$<param>` in one is that param's value. */
+            words: { [key: string]: string };
+        };
+        /** One figure of a `text`. */
+        ViewFigure: {
+            /** How it prints; as served when unset. */
+            format: (components["schemas"]["Format"] | null);
+            value: components["schemas"]["ViewBinding"];
+        };
+        /** One named price of a view's `levels` or `candles`. */
+        ViewLevel: {
+            /** The price's name. */
+            label: string;
+            tone: components["schemas"]["LevelTone"];
+            value: components["schemas"]["ViewBinding"];
+        };
+        /** One part of a view. */
+        ViewNode: ({
+            children: components["schemas"]["ViewNode"][];
+            dir: components["schemas"]["StackDir"];
+            type: "stack";
+        } | {
+            children: components["schemas"]["ViewNode"][];
+            /** As many as fit when unset. */
+            columns: (number | null);
+            type: "grid";
+        } | {
+            /** What a press does. */
+            action: (components["schemas"]["ViewAction"] | null);
+            children: components["schemas"]["ViewNode"][];
+            /** Its heading; none when unset. */
+            title: (string | null);
+            type: "card";
+        } | {
+            children: components["schemas"]["ViewNode"][];
+            /** The heading. */
+            title: string;
+            type: "section";
+        } | {
+            /** The control's words; the param's name when unset. */
+            label: (string | null);
+            /** The param's name. */
+            param: string;
+            type: "slider";
+        } | {
+            /** The control's words; the param's name when unset. */
+            label: (string | null);
+            /** The param's name. */
+            param: string;
+            type: "number_input";
+        } | {
+            /** The control's words; the param's name when unset. */
+            label: (string | null);
+            /** The param's name. */
+            param: string;
+            type: "segmented";
+        } | {
+            /** The control's words; the param's name when unset. */
+            label: (string | null);
+            /** The param's name. */
+            param: string;
+            type: "switch";
+        } | {
+            /** The control's words; the param's name when unset. */
+            label: (string | null);
+            /** The param's name. */
+            param: string;
+            type: "symbol_input";
+        } | {
+            /** At most 8, each by the name the text's braces hold. */
+            figures: { [key: string]: components["schemas"]["ViewFigure"] };
+            /** At most 500 characters: `{<name>}` prints that figure, `$<param>` that param as its control shows it. */
+            text: string;
+            type: "text";
+        } | {
+            /** What a press does. */
+            action: (components["schemas"]["ViewAction"] | null);
+            /** A signed figure beside it. */
+            delta: (components["schemas"]["ViewBinding"] | null);
+            delta_format: (components["schemas"]["Format"] | null);
+            /** How it prints; as served when unset. */
+            format: (components["schemas"]["Format"] | null);
+            /** What the figure is. */
+            label: string;
+            type: "stat";
+            value: components["schemas"]["ViewBinding"];
+        } | {
+            /** What a press does. */
+            action: (components["schemas"]["ViewAction"] | null);
+            /** How it prints; as served when unset. */
+            format: (components["schemas"]["Format"] | null);
+            type: "tick";
+            value: components["schemas"]["ViewBinding"];
+        } | {
+            /** Drawn in order; empty, every served column in its order. */
+            columns: components["schemas"]["DrawnColumn"][];
+            /** The order rows are drawn in; `null`, as served. */
+            sort: (components["schemas"]["Sort"] | null);
+            source: components["schemas"]["ProductRead"];
+            type: "table";
+        } | {
+            /** `options/payoff`, `GET /read/options/payoff` with these words. */
+            source: components["schemas"]["ProductRead"];
+            type: "payoff";
+        } | {
+            /** `options/surface`, `GET /read/options/surface` with these words. */
+            source: components["schemas"]["ProductRead"];
+            type: "smile";
+        } | {
+            /** `options/surface`, `GET /read/options/surface` with these words. */
+            source: components["schemas"]["ProductRead"];
+            type: "surface";
+        } | {
+            columns: components["schemas"]["DrawnColumn"][];
+            source: components["schemas"]["ProductRead"];
+            type: "paths";
+        } | {
+            /** The served column's name. */
+            column: string;
+            source: components["schemas"]["ProductRead"];
+            type: "histogram";
+        } | {
+            /** One or two list columns: the first drawn left of the price axis, the second right. */
+            columns: string[];
+            line: (components["schemas"]["ProfileLine"] | null);
+            marks: (components["schemas"]["Marks"] | null);
+            /** A product whose latest row holds a `price` list, ascending, beside list columns. */
+            source: components["schemas"]["ProductRead"];
+            type: "profile";
+        } | {
+            levels: components["schemas"]["ViewLevel"][];
+            price: components["schemas"]["ViewBinding"];
+            type: "levels";
+        } | {
+            /** Prices drawn as lines across them, at most 4. */
+            levels: components["schemas"]["ViewLevel"][];
+            /** `bars` of one symbol, `GET /get/bars` with these words. */
+            source: components["schemas"]["ProductRead"];
+            type: "candles";
+        } | {
+            source: components["schemas"]["ProductRead"];
+            /** Its bindings that name no product read the row. */
+            template: components["schemas"]["ViewNode"];
+            type: "repeat";
+        });
+        /** One choice of a `select` param. */
+        ViewOption: {
+            /** What the control shows; the value when unset. */
+            label: (string | null);
+            /** What the param becomes. */
+            value: string;
+        };
+        /**
          * One pane of a chart's stack, top to bottom:
          * the price's (`main`) or indicators' own, each with its price axis.
          */
@@ -14793,6 +15567,31 @@ export interface components {
             /** Its height against the others' (its stretch factor). */
             share: number;
         };
+        /** A named value: a word of a read, or a `text`, spells it `$<name>`. */
+        ViewParam: ({
+            /** Its value now. */
+            default: number;
+            /** The most it takes. */
+            max: (number | null);
+            /** The least it takes. */
+            min: (number | null);
+            /** Above zero. */
+            step: (number | null);
+            type: "number";
+        } | {
+            /** Its value now, one of the options'. */
+            default: string;
+            options: components["schemas"]["ViewOption"][];
+            type: "select";
+        } | {
+            /** Its value now. */
+            default: boolean;
+            type: "toggle";
+        } | {
+            /** Its value now, an item as `equity:SPY`. */
+            default: string;
+            type: "symbol";
+        });
         /** A pane's view picks, the `view` node's words: at least one. An absent one keeps its value. */
         ViewPicks: {
             /** A stock's bars on the provider's dividend-adjusted basis (`split-dividend-spinoff`, stored apart; Taji computes none; another class keeps its provider's own); the pane loads again. Refused on a frozen window pane. */
@@ -14824,6 +15623,16 @@ export interface components {
             /** The chart style; the tick styles (`volume_footprint`, `tpo`, `session_volume_profile`) are refused: they need tick data. */
             style: (components["schemas"]["ChartStyle"] | null);
         };
+        /** A `taji.view` pane's props: a tree of parts over kernel reads. */
+        ViewProps: {
+            /** Each named value a control sets, by name: a lowercase letter or `_`, then those and digits. */
+            params: { [key: string]: components["schemas"]["ViewParam"] };
+            root: components["schemas"]["ViewNode"];
+            /** The head's words; the kind's label when unset. */
+            title: (string | null);
+            /** The version of this shape; 1 when unset. */
+            v: (number | null);
+        };
         /** One row of a view stream. */
         ViewRow: {
             /** The row as `…/account`'s `positions` row (the totals `{unrealized, day}`), the view's own figures; `null` a row closed. */
@@ -14831,6 +15640,10 @@ export interface components {
             /** `<account>/<symbol>`, or `<account>/*` the account's totals. */
             id: string;
         };
+        /** A staged draft's side. */
+        ViewSide: ("buy" | "sell");
+        /** The symbol an action names. */
+        ViewSymbol: (string | components["schemas"]["RowColumn"]);
         /** The intervals a drawing shows on: per unit an inclusive `[from, to]` count, or null to hide it on that unit. */
         Visibility: {
             /** Days, 1 to 366. */
@@ -15503,6 +16316,8 @@ export interface components {
             change_pct: (string | null);
             /** The symbol's class word, `null` for an item with none. */
             class: (string | null);
+            /** The figures above Taji worked out, by name: every one but `last` and a `volume` the quote states. */
+            computed: string[];
             /** `last - session_close` where the symbol trades past that close (an equity or option: an index has one session). */
             ext_change: (string | null);
             /** `ext_change` in percent. */
@@ -15511,7 +16326,7 @@ export interface components {
             instrument: components["schemas"]["InstrumentSpec"];
             /** The newest price off the hub's quote upstream on the symbol (the watches' one). */
             last: (string | null);
-            /** The quote day's previous close, as `get/quotes` serves it: the trading day before's daily bar. */
+            /** The quote day's previous close, Taji's: the trading day before's daily bar. */
             prev_close: (string | null);
             /** Why no provider streams it, `null` while one does. */
             refused: (string | null);
@@ -15521,7 +16336,7 @@ export interface components {
             source: (string | null);
             /** The item, `kind:key`. */
             symbol: string;
-            /** The session's minutes' so far, else the latest daily bar's through `get/bars`, none bought. */
+            /** The day's so far as the quote states it, else the session's minutes', else the latest daily bar's through `get/bars`, none bought. */
             volume: (string | null);
         };
         /**

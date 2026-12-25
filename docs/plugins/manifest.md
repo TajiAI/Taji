@@ -5,7 +5,7 @@ Source of truth: `schema/taji.json`, parsed by `Manifest::try_parse` in `engine/
 An unknown table or key is refused: `taji-plugin.toml: <why>`. A plugin is compiled in, or a process speaking [`taji-plugin/1`](protocol.md); `[process]` makes it one. A process plugin is also refused:
 
 - a `[[kernel.indicators]]` row with no `source`, and a `[[sidecars]]` row with `source`;
-- a `taji` range that is missing or excludes the kernel's (`0.4.0`);
+- a `taji` range that is missing or excludes the kernel's (`0.4.0`), asked of a plugin your agent wrote at its write alone ([Compatibility](../reference/compatibility.md#what-you-made-in-taji));
 - an `id` that is a first-party provider's, venue's or key record's word.
 
 An installed or bundled plugin without `[process]` is refused `[[kernel.verbs]]`, `[[kernel.nodes]]`, `[[kernel.fields]]`, `[[products]]` and `[[sidecars]]` (an install answers 409 `unsupported`; a bundled one is a refused row), each needing a process.
@@ -442,7 +442,7 @@ A product read at `history` declares `ts_utc`, a non-nullable `int` column of ep
 | `name` | string | required | `^[a-z0-9_]+$`, declared once; never `knowable_utc`, `recorded`, `version`, `stated` (the kernel serves them on every row) or `forming` (an `every`, `timeframe` or `grid` read adds it) |
 | `type` | string | required | `string`, `int`, `float`, `decimal`, `bool`, `date` (`YYYY-MM-DD`), `list<float>`, `list<decimal>` or `list<int>` |
 | `nullable` | bool | `false` | whether a row may hold `null` |
-| `unit` | string | none | `price`, `usd`, `shares`, `contracts`, `ratio`, `percent` or `count`; on an `int`, `float`, `decimal` or list column alone |
+| `unit` | string | none | `price`, `usd`, `shares`, `contracts`, `ratio`, `percent` or `count`; on an `int`, `float`, `decimal` or list column alone. A [sum](../reference/wire.md#sums) is worked out by it, so a written plugin's next version that starts or stops stating `percent` on a column is refused |
 | `estimated` | bool | `false` | computed under the product's `model`, not observed |
 | `fold` | `sum` | none | a `cells` product's `int`, `float` or list column, or a `values` product's `int` or `float` column, other than `ts_utc`, `ts_ms`, `span_ms`, `step` and `price`; the kernel sums it over a time slice, a list per price and a scalar over the slice, where it takes the max per price (`cells`) and the last row's scalars otherwise ([What a layer reads](layer.md#what-a-layer-reads)) |
 | `doc` | string | none | one sentence on what the column holds |
@@ -453,7 +453,7 @@ A `Word` row, also a layer's `style` row.
 
 | Key | Type | Required | Rule |
 |---|---|---|---|
-| `name` | string | required | `^[a-z_]+$`; a product's word is none the kernel reads on a read: `symbols`, `from`, `to`, `limit`, `provider`, `class`, `refresh`, `wait`, `at`, `cursor`, `store_only`, `timeframe`, `session`, `adjustment`, `first`, `stype`, `legs`, `names`, `desk_id`, `dry_run`, `product`, `type`, `id`, `accounts`, `chart`, `style`, `box`, `reversal`, `lines`, `one_step_back`, `ticks`, `levels`, `every`, `running`, `min_size`, `grid`, `where`, `sort_by` |
+| `name` | string | required | `^[a-z_]+$`; a product's word is none the kernel reads on a read: `symbols`, `from`, `to`, `limit`, `provider`, `class`, `refresh`, `wait`, `at`, `cursor`, `store_only`, `timeframe`, `session`, `adjustment`, `first`, `stype`, `legs`, `names`, `desk_id`, `dry_run`, `product`, `type`, `id`, `accounts`, `chart`, `style`, `box`, `reversal`, `lines`, `one_step_back`, `ticks`, `levels`, `every`, `running`, `min_size`, `grid`, `where`, `sort_by`, `calc` |
 | `type` | `int`, `float`, `bool`, `string` | required | the value's type; a product read naming a word outside its `type`, `min`, `max` or `values` is `400 bad_ask` |
 | `default` | of `type` | required | within `min` and `max`; an `int`'s is an integer |
 | `min`, `max` | number | none | on `int` and `float` alone, inclusive, with `min <= default <= max` |

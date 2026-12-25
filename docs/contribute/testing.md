@@ -60,7 +60,7 @@ TypeScript: `make lint` (Biome's `useExhaustiveDependencies`, `useHookAtTopLevel
 | The MCP bridge, registration or the skill (`agent/`) | `make test`, `make type-check`; `register_gate.sh` when `agent/src/register.ts` changes | The built kernel |
 | Python (`substrate/taji-python`, a plugin's Python worker) | `python_gate.sh` | `make setup`'s `.python`; `GATE_ONLINE=1` also dials PyPI |
 | Docs (`docs/`, `docs-site/`, a `README.md`, a plugin page) | `cargo test -p taji-docs`; `pnpm --dir docs-site exec node --test test/anchors.test.ts` checks every `#fragment` without a build; `make docs` for a change under `docs/` or `docs-site/`, after `make docs-capture EXAMPLE=<dir>` for an example you changed; `make docs-capture-check` (`EXAMPLE=<dir>` or every example) captures again into a temp dir and fails naming each JSON output that differs from the committed one. A change to `docs_capture.sh` also runs `bash engine/crates/taji/scripts/docs_capture_test.sh`. `docs/plugins/examples/sidecars/sidecars` and `docs/plugins/examples/strategy/strategy`, Cargo workspaces of their own, also take `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked` in each directory. `docs/reference/coverage/` is generated: change its source, then [rewrite the fixture](#rewrite-a-stale-wire-fixture) | `make docs`: the network for `pnpm install`. `make docs-capture` builds what it runs and needs `.python`, `jq`, `bun` and the network, no key |
-| A dependency (`Cargo.toml`, `Cargo.lock`) | `cargo deny check` and `cargo vet --locked` in the changed workspace, at `ci.yml`'s versions. Where `cargo vet` lists unvetted crates, run `cargo vet regenerate exemptions` there and commit `supply-chain/`, which a maintainer reviews. Commit `Cargo.lock`: CI builds `--locked` | `cargo-deny` 0.22.1 and `cargo-vet` 0.10.3 (`cargo install --locked`) |
+| A dependency (`Cargo.toml`, `Cargo.lock`) | `cargo deny check` and `cargo vet --locked` in the changed workspace, at `ci.yml`'s versions. Where `cargo vet` lists unvetted crates, run `cargo vet regenerate exemptions` there and commit `supply-chain/`, which a maintainer reviews. Commit `Cargo.lock`: CI builds `--locked` | `cargo-deny` 0.22.3 and `cargo-vet` 0.10.5 (`cargo install --locked`) |
 | Packaging (`engine/crates/taji/scripts/stage.sh`) | `cargo test -p taji --lib resources`; `stage.sh digest <dir>` prints the digest; `stage.sh check <dir>` exits 1 on a tree missing a licence notice, a `bin/` file's or the Python runtime's, or a mac tree missing `bin/taji-unlock` (`python3 notices_test.py` tests it and `notices.py`, `python3 stage_check_test.py` the Python notices and `stage.sh kernel`, which prints the kernel a stage builds, `taji-open` or the package a composer names); `secret_scan.sh <dir>` exits 1 on a tree holding a secret; `package_gate.sh <dir>` walks the staged kernel | A staged tree, `<dir>` |
 
 ## Gates
@@ -99,6 +99,16 @@ It rewrites `engine/crates/taji/tests/fixtures/wire/*.json`, `schema/wire.json`,
 1. Read `git diff schema/wire.json`: declare every change ([Contributing](../../CONTRIBUTING.md#api-changes)).
 2. `make type-check` catches a client a changed type breaks.
 3. Commit them with it.
+
+## Freeze a release's tools
+
+`every_release_left_its_tools_and_none_was_edited` (`cargo test -p taji --lib made::`) fails, naming the fix, when the version moved and left no tools for later releases to open:
+
+```sh
+cargo test -p taji --lib made::write_this_releases_tools -- --ignored
+```
+
+It copies `engine/crates/taji/tests/fixtures/made/next/` to `made/<version>/`, with its pane's bundle and `SHA256SUMS`, and refuses a folder that exists. Commit it with the version. `next/` is the one folder you edit: a new part of a view, or a new name a written pane may import, is used there in the same change, as is a new form of a sum or of an expected answer ([what the folders hold](../reference/compatibility.md#what-you-made-in-taji)).
 
 ## What CI covers
 

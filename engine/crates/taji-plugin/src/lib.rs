@@ -2116,7 +2116,7 @@ impl ColumnType {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum Unit {
-    /// A price in the item's quote currency.
+    /// A price as the item is quoted: corn's in cents.
     Price,
     /// US dollars.
     Usd,
@@ -2132,12 +2132,40 @@ pub enum Unit {
     Count,
 }
 
+impl Unit {
+    /// Every unit.
+    pub const ALL: [Self; 7] = [
+        Self::Price,
+        Self::Usd,
+        Self::Shares,
+        Self::Contracts,
+        Self::Ratio,
+        Self::Percent,
+        Self::Count,
+    ];
+
+    /// Its word, in a manifest, in a field's metadata and in a sum.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Price => "price",
+            Self::Usd => "usd",
+            Self::Shares => "shares",
+            Self::Contracts => "contracts",
+            Self::Ratio => "ratio",
+            Self::Percent => "percent",
+            Self::Count => "count",
+        }
+    }
+}
+
 /// The columns the kernel serves on every product row, so none is declared.
 pub const KERNELS: [&str; 4] = ["knowable_utc", "recorded", "version", "stated"];
 
 /// The words the kernel reads on a product's read (`get`, a `fetch` body, a
-/// `/ws/market` stream's members), so none is a product's own.
-pub const READ_WORDS: [&str; 38] = [
+/// `/ws/market` stream's members), so none is a product's own. A word added is
+/// a breaking change: a stored plugin with a product's word of that name no longer loads.
+pub const READ_WORDS: [&str; 39] = [
     "symbols",
     "from",
     "to",
@@ -2176,6 +2204,7 @@ pub const READ_WORDS: [&str; 38] = [
     "grid",
     "where",
     "sort_by",
+    "calc",
 ];
 
 impl ProductDecl {
@@ -4697,7 +4726,7 @@ mod tests {
         assert_eq!(
             reserved("/$defs/Product/properties/words/items/properties/name/not/enum"),
             READ_WORDS,
-            "a product's words"
+            "a product's words (a word added is a breaking change, docs/reference/compatibility.md: a stored plugin whose product takes it no longer loads)"
         );
         assert_eq!(
             reserved("/$defs/Column/properties/name/not/enum"),
@@ -6835,6 +6864,10 @@ hint = "a symbol or two"
         }
         let longest = feature(&format!("model = \"{}\"", "é".repeat(1_000)), TS);
         assert!(Manifest::try_parse(&longest).is_ok());
+        for unit in Unit::ALL {
+            let said = serde_json::to_value(unit).unwrap();
+            assert_eq!(said, unit.word(), "its word is what a manifest states");
+        }
         for r#type in ["string", "bool", "date"] {
             refused(
                 &feature(

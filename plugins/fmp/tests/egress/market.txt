@@ -1,0 +1,35 @@
+http GET /stable/news/press-releases?from=2026-12-13&to=2026-12-18&symbols=BRK-B&limit=20
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/news/stock?from=2026-12-13&to=2026-12-18&symbols=BRK-B&limit=20
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/news/stock-latest?from=2026-12-13&to=2026-12-18&limit=20
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/biggest-gainers
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/biggest-losers
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/most-actives
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+
+http GET /stable/company-screener?marketCapMoreThan=1000000000&sector=Consumer+Cyclical&isEtf=false&isActivelyTrading=true&limit=1000
+accept: */*
+accept-encoding: gzip
+apikey: fmp-TEST
+

@@ -91,8 +91,8 @@ const sessionLine = (one: RemoteSession, zone: string) =>
 /** `said` is the last act's refusal, the row's line until the next act. */
 type Shown = { node: RemoteNode; form: LinkForm; zone: string; said: string | null; say: (said: string | null) => void };
 
-/** Remote Control's row; nothing while the build seats no remote form or `read/remote` has not answered. */
-export default function Remote() {
+/** Remote Control's row, by `name`; nothing while the build seats no remote form or `read/remote` has not answered. */
+export default function Remote({ name = "Remote Control" }: { name?: string }) {
   const forms = useNode<FormsNode>("link/forms").data?.forms;
   const form = forms?.find((one) => one.post?.route === "remote/link");
   const read = useNode<RemoteNode>(form ? "remote" : null);
@@ -108,7 +108,7 @@ export default function Remote() {
       <Row
         eid="remote"
         logo={<ProviderLogo provider={form.plugin} />}
-        name="Remote Control"
+        name={name}
         sub={
           <span data-eid="remote.state">
             {alert ? (

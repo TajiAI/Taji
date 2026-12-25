@@ -8,7 +8,7 @@ You need a free FRED API key from the St. Louis Fed.
 
 ## Link
 
-Start `fred` from Connections in the window. It takes the API key, which Taji seals in the vault.
+Start `fred` from Connections in the window, or run `taji link fred`. It takes the API key, which Taji seals in the vault.
 
 ### Linking
 
@@ -40,7 +40,7 @@ Measured 2026-10-26 with a registered key unless a source is named; `plugins/fre
 - Statuses (P, docs/api/fred/errors.html): 400, 404, 423, 429, 500; the body is `{"error_code","error_message"}`. "Up to 120 requests per minute are allowed before being served a 429 error code. Not complying with the throttling can result in a temporary block." The client admits every request against one budget per key, 120 a minute (`plugins/fred/src/lib.rs`): a short budget refuses unsent as `RateLimited`, and a 429 holds the budget 60 s and answers `RateLimited`, never retrying. The page states no concurrency limit (2026-10-31); the hub's gate holds 16 calls at once, a socket bound only.
 - Idle close, 2026-10-31 (keyless GET, idle N s, GET again): the host keeps a connection 420 s and drops it by 600 s. Taji warms every 300 s with the key check above, one request of the 120 a minute.
 - No endpoint carries a release time: `releases/dates` rows hold a date only (`release_last_updated` is when FRED's copy changed).
-- The calendar is FRED's own, so Taji dates a headline release by Yahoo's calendar where Yahoo lists it (`plugins/yahoo/README.md` § Economic) and by FRED's only where it does not; the FOMC decision never by FRED's. rid 101 (FOMC Press Release) is dated every day. rid 27 (New Residential Construction) is dated on days Census does not release it. rid 95 (M3) dates both Census M3 reports. FRED's HTML showed a GDP release at "8:30 am CT"; BEA has 12:30Z.
+- The calendar is FRED's own, so Taji dates a headline release by the calendar source's (FMP's, else Yahoo's: `plugins/fmp/README.md`, `plugins/yahoo/README.md`, each § Economic) where that lists it and by FRED's only where it does not; the FOMC decision never by FRED's. rid 101 (FOMC Press Release) is dated every day. rid 27 (New Residential Construction) is dated on days Census does not release it. rid 95 (M3) dates both Census M3 reports. FRED's HTML showed a GDP release at "8:30 am CT"; BEA has 12:30Z.
 
 #### Terms
 

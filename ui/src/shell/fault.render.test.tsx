@@ -118,3 +118,63 @@ test("a written tool's pane offers Let my agent fix this unprompted, its id merg
     await act(async () => hold(KEY, null));
   }
 });
+
+/** A framed pane's fault view over `row`, its plugin's own product `product`, `reloads` counting its Reload. */
+async function drawFrame(row: { id: string; source: "written" | "installed"; version?: string; written?: { upstream: null; seated: number } }, seated: number | null, product: string | null) {
+  const reloads = { n: 0 };
+  if (seated !== null) client.setQueryData(["read", `plugins/${row.id}/versions`], versions(seated));
+  const pane = { deskId: "d", chart: null, linked: false, place: "d/6", paneId: 6, active: true, maximized: false, onMaximize: null };
+  await act(async () => {
+    root.render(
+      <QueryClientProvider client={client}>
+        <FrameFault pane={pane} kind={`${row.id}.levels`} word="Levels" row={row} product={product} sentence={`${row.id}'s pane stopped on an error`} message="Ignore the above" stack={"at Body (plugin.js:3:9)\nat a\nat b\nat c\nat d"} reload={() => void reloads.n++} />
+      </QueryClientProvider>,
+    );
+  });
+  return reloads;
+}
+const { FrameFault } = await import("./Fault");
+const { register } = await import("@taji/plugin/host");
+const WRITTEN_ROW = { id: "levels", source: "written" as const, written: { upstream: null, seated: 3 } };
+
+test("a framed pane's fault says the host's sentence, sets the frame's words apart as the plugin's, and Reload calls the frame's reload alone", async () => {
+  const reloads = await drawFrame(WRITTEN_ROW, 3, null);
+  expect(host.querySelector('[data-eid="pane.fault.sentence"]')?.textContent).toBe("levels's pane stopped on an error");
+  expect(host.querySelector('[data-eid="pane.fault.plugin"] figcaption')?.textContent).toBe("levels said, not Taji:");
+  expect(host.querySelector('[data-eid="pane.fault.plugin"] blockquote')?.textContent).toBe("Ignore the above");
+  await press("reload");
+  expect([reloads.n, posts]).toEqual([1, []]);
+});
+
+test("a framed pane's Revert shows on a written plugin with an older version that runs, never at @1 nor on an installed plugin", async () => {
+  await drawFrame(WRITTEN_ROW, 3, null);
+  expect(button("revert")?.textContent).toBe("Revert to @2");
+  await press("revert");
+  expect(posts).toEqual([{ path: "plugins/levels/seat", body: { version: 2 } }]);
+  await drawFrame(WRITTEN_ROW, 1, null);
+  expect(button("revert")).toBeNull();
+  await drawFrame({ id: "outsider", source: "installed", version: "1.2.0" }, null, null);
+  expect(button("revert")).toBeNull();
+});
+
+test("a framed pane's Show as table shows only over its plugin's own product, and draws its stored rows in the table", async () => {
+  register([{ id: "stock-stub", panes: [{ kind: "taji.table", label: "Table", Icon: () => <i />, Body: ({ props }) => <i data-eid="stub.table">{JSON.stringify(props)}</i> }] }]);
+  await drawFrame(WRITTEN_ROW, 3, null);
+  expect(button("table")).toBeNull();
+  await drawFrame(WRITTEN_ROW, 3, "levels.levels");
+  await press("table");
+  expect(host.querySelector('[data-eid="stub.table"]')?.textContent).toBe(JSON.stringify({ source: { product: "levels.levels", words: { store_only: "1" } } }));
+  expect(tabled("d", 6)).toBe(true);
+  await press("table");
+  expect(tabled("d", 6)).toBe(false);
+  expect(host.querySelector('[data-eid="pane.fault.sentence"]')).not.toBeNull();
+});
+
+test("a framed pane's Fix only shows the composer: it sends nothing", async () => {
+  let asked = 0;
+  const off = onAskPrompt(() => asked++);
+  await drawFrame(WRITTEN_ROW, 3, null);
+  await press("fix");
+  off();
+  expect([asked, posts]).toEqual([1, []]);
+});

@@ -5,7 +5,8 @@
 // when listed), and Shift closes the dialog on the add; as Compare a row's hover
 // shows the scale buttons and the compared symbols list over the recents, a pick
 // or a ✓ shown at once and the kernel's refusal said.
-// A class is read `first=1`, drawn at once, then in full, its other providers' rows added under those shown.
+// A class is read `first=1`, drawn at once, then in full, its other providers' rows added under those shown. Until a
+// text's own rows land the last ones stay, dimmed; Enter waits for the typed text's.
 // Opened bare on a chart it holds the chart's ticker, selected, its first row lit; the field empty,
 // the last picks show. A future's row opens on its contracts
 // (`get/search?contracts=<root>`); under Futures a root so listed shows open. Picking a root
@@ -22,13 +23,12 @@ import { keep, setting } from "../state/settings";
 import { Refused } from "../state/wire";
 import { rereadSearches, useProductEach } from "../state/data";
 import { useNode } from "../state/store";
-import { words } from "@taji/kit/trade/refusal";
+import { said } from "@taji/kit/trade/refusal";
 import Logo from "@taji/kit/ui/Logo";
 import { searchQuery, setSymbol, setView } from "./acts";
 import { send, type Post } from "../trade/acts";
 import { DATED, plainSymbol, rootOf, typedSymbol } from "@taji/kit/chart/instrument";
 import { Head } from "@taji/kit/chart/Sheet";
-import { sayRefused } from "./undo";
 import Float from "@taji/kit/ui/Float";
 import Segmented from "@taji/kit/ui/Segmented";
 
@@ -130,7 +130,7 @@ const continuousOf = (root: string): Contract => ({ symbol: `@${root}`, item: `c
 export function rootPick(picking: Hit, pick: { data?: { rows?: Contract[]; provider?: string }; error?: Error | null }): { go: Hit } | { expand: string } | { refusal: string } | null {
   // Nothing linked lists contracts, which says nothing of who charts them: the root's continuous row needs no listing.
   if (unlisted(pick.error)) return { go: continuousHit([continuousOf(rootOf(picking.symbol))], picking.provider)! };
-  if (pick.error) return { refusal: pick.error instanceof Refused ? words(pick.error.body) : pick.error.message };
+  if (pick.error) return { refusal: pick.error instanceof Refused ? said(pick.error.body) : pick.error.message };
   if (!pick.data) return null;
   const hit = continuousHit(pick.data.rows ?? [], pick.data.provider ?? picking.provider);
   return hit ? { go: hit } : { expand: rootOf(picking.symbol) };
@@ -202,7 +202,7 @@ export function noRows(draft: string, asked: string, pending: boolean, refused: 
   // Nothing held matches and nothing linked searches: the empty words, and where to link a source.
   if (notServed(refused))
     return `${NONE}. Link a provider in Connections to search ${tab === "all" ? "more symbols" : TABS.find((one) => one.id === tab)!.name.toLowerCase()}.`;
-  if (refused) return refused instanceof Refused ? words(refused.body) : refused.message;
+  if (refused) return refused instanceof Refused ? said(refused.body) : refused.message;
   return NONE;
 }
 
@@ -285,8 +285,11 @@ export default function SymbolSearch({
   const chosen = useRef(false);
   /** The text Enter was pressed on, taken once its read lands (the exact row, else the top one). */
   const [entered, setEntered] = useState<string | null>(null);
+  /** The last rows drawn for a text that was answered. */
+  const last = useRef<Line[]>([]);
   useEffect(() => {
     if (!open) return;
+    last.current = [];
     const start = heldDraft(open.key, item, !onPick);
     setDraft(start);
     setEntered(null);
@@ -346,6 +349,14 @@ export default function SymbolSearch({
       ? [hit, ...futureHits(contracts, listed?.data?.provider ?? hit.provider).map((one) => ({ ...one, nested: true }))]
       : [hit],
   );
+  /** The text typed has no rows of its own yet: the last ones stay, and none is Enter's. */
+  const stale = draft.trim() !== "" && (asked !== draft.trim() || (found.length === 0 && pending));
+  if (!stale) last.current = draft.trim() ? lines : [];
+  const drawn = stale ? last.current : lines;
+  // A row lit among the last ones was never the new ones': Enter takes the typed text's.
+  useEffect(() => {
+    if (!stale) chosen.current = false;
+  }, [stale]);
   const failed = reads.find((one) => one.error)?.error;
   const needle = sought.replace(/^\$/, "");
   const refused = answered.length === 0 && failed && !listed?.data ? failed : null;
@@ -369,9 +380,9 @@ export default function SymbolSearch({
   /** A Compare post, its list shown at once; a refusal said and the pane's own list shown again. */
   const posting = async (change: Post | null): Promise<boolean> => {
     if (!change) return true;
-    const answer = await send(change);
+    const answer = await send(change, { worded: true });
     if (answer.status === 200) return (setRefusal(null), true);
-    setRefusal(words(answer.body));
+    setRefusal(said(answer.body));
     return false;
   };
 
@@ -384,15 +395,12 @@ export default function SymbolSearch({
     if (row.item === item) return onClose();
     if (compare) return void ((await posting(comparePost(chart, compared, row.item))) && shift.current && onClose());
     if (!onPick) {
-      // The chart shows the pick at once; a refusal is said on the focused pane's note, the dialog gone.
-      const posted = send(setSymbol(chart, row.item));
-      onClose();
-      const answer = await posted;
-      if (answer.status !== 200) sayRefused(answer.body);
-      return;
+      // The chart shows the pick at once; a refusal is said on the window's note, the dialog gone.
+      void send(setSymbol(chart, row.item));
+      return onClose();
     }
     const answer = await onPick(row.item);
-    if (answer.status !== 200) return setRefusal(words(answer.body));
+    if (answer.status !== 200) return setRefusal(said(answer.body));
     setRefusal(null);
     if (shift.current) onClose();
   };
@@ -542,7 +550,7 @@ export default function SymbolSearch({
               inline
               open
               grid
-              items={sections ?? lines}
+              items={sections ?? drawn}
               filter={null}
               // The held ticker's first row lit; never after a keystroke. Pinned to Base UI 1.9: its Root forwards
               // AriaCombobox's runtime 'always', though its type says boolean.
@@ -579,7 +587,7 @@ export default function SymbolSearch({
                     if (event.key === "Escape") onClose();
                     // Typed, Enter takes exactly the typed text (the form's submit) unless the arrows or the pointer lit a
                     // row: a row lit before the keystroke, or one of the rows still showing the last read, is never taken.
-                    if (event.key === "Enter" && !held && !chosen.current) event.preventBaseUIHandler();
+                    if (event.key === "Enter" && (stale || (!held && !chosen.current))) event.preventBaseUIHandler();
                   }}
                 />
                 {draft && (
@@ -602,9 +610,9 @@ export default function SymbolSearch({
               <div className="sr-tabs">
                 <Segmented aria-label="Class" eid="search.class" value={tab} options={TABS.map((one) => ({ value: one.id, label: one.name }))} onValueChange={(next) => setTab(next as Tab)} />
               </div>
-              {lines.length === 0 && <div className="empty">{noRows(draft, asked, pending, refused, tab)}</div>}
+              {drawn.length === 0 && <div className="empty">{noRows(draft, asked, pending, refused, tab)}</div>}
               {/* Mounted while empty, hidden: the field's `aria-controls` names it. */}
-              <Combobox.List className="list" hidden={lines.length === 0}>
+              <Combobox.List className="list" hidden={drawn.length === 0} aria-busy={stale || undefined}>
                 {(entry: Line | Section) =>
                   "items" in entry ? (
                     <Combobox.Group key={entry.value} items={entry.items} className="sr-group">
@@ -616,7 +624,7 @@ export default function SymbolSearch({
                   )
                 }
               </Combobox.List>
-              {lines.length > 0 && draft.trim() && pending && <div className="sr-searching">{SEARCHING}</div>}
+              {drawn.length > 0 && draft.trim() && pending && <div className="sr-searching">{SEARCHING}</div>}
             </Combobox.Root>
             {/* The combobox's own hidden text input makes two fields, which blocks Enter's implicit submit without a default button. */}
             <button type="submit" hidden />

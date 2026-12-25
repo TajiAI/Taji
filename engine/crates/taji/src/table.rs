@@ -8,14 +8,14 @@
 //! [`crate::study::runs::Runs`] alone, as a study is, so a kept table
 //! recomputes and a rank study replays its spec as of past instants.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use taji_brokerage::read::Tried;
-use taji_brokerage::reference::{Line, Period, Stat};
+use taji_brokerage::reference::{FundamentalKind, Line, Period, Stat, TAJI};
 use taji_brokerage::{DataProduct, Get, InstrumentClass, ProviderId, Subject};
 use taji_chart_objects::DeskId;
 use taji_indicators::stream::Bar;
@@ -23,6 +23,7 @@ use taji_indicators_host::{Found, IndicatorHost};
 use taji_pane_layout::{ProductColumn, Trigger};
 use taji_plugin::Need;
 use taji_script::Lane;
+use taji_trading::hub::details::sources_of;
 use taji_trading::hub::{HistoryPlane, MAX_LIMIT, newest_end, tail_start};
 use taji_types::{Row, Timeframe};
 
@@ -126,7 +127,7 @@ pub enum Universe {
     },
     /// A hotlist's equities as ranked at the table's instant (`screener?list=`).
     Hotlist { hotlist: String },
-    /// An index's members, today's alone: `assumed` says so.
+    /// An index's or a fund's members, today's alone: `assumed` says so.
     Constituents {
         #[schemars(with = "String")]
         constituents: Subject,
@@ -184,7 +185,7 @@ pub enum After {
 }
 
 /// The latest `fundamentals` row of one line knowable by the table's
-/// instant, of any period.
+/// instant, of any period; a P/E or P/B with none, the one `details` states.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LineColumn {
@@ -225,7 +226,8 @@ pub struct FoldColumn {
     /// The numeric column folded; `count` reads none.
     #[serde(default)]
     pub column: Option<String>,
-    /// `fundamentals`: its rows of this line alone, before `last` is taken.
+    /// `fundamentals`, which needs it: its rows of this line alone, before
+    /// `last` is taken.
     #[serde(default)]
     pub line: Option<String>,
     /// `fundamentals`: its rows of this period alone (`annual`, `quarterly`,
@@ -353,6 +355,10 @@ pub struct Table {
     pub columns: Vec<TableColumn>,
     /// Those `where` kept, in the universe's order; ranked, by score, nulls last.
     pub rows: Vec<TableRow>,
+    /// How many symbols had every figure `where` tests and did not pass it:
+    /// read and left out, not missing.
+    #[serde(default)]
+    pub filtered: usize,
     /// Each symbol a cell or the universe could not be sourced for, and why.
     pub gaps: Vec<Gap>,
     /// Every parameter Taji defaulted.
@@ -360,6 +366,19 @@ pub struct Table {
     /// When it runs again while kept, as its last `layout/keep` said.
     #[serde(default)]
     pub due: Due,
+    /// How far its run has read, `rows` and `gaps` those of the symbols read
+    /// so far; `null` once stored.
+    #[serde(default)]
+    pub reading: Option<Reading>,
+}
+
+/// How far a running table has read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Reading {
+    /// Symbols read so far.
+    pub done: usize,
+    /// Symbols in its universe.
+    pub of: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -413,10 +432,13 @@ pub struct Context<'a> {
     /// What a gap's `would` is judged against.
     pub world: &'a World,
     pub now: i64,
-    /// Told `(id, done, of)` once the universe is read and after each
+    /// Told the table so far once the universe is read and after each
     /// symbol; `false` leaves the rest unread, each a gap.
-    pub progress: &'a run::Progress<'a>,
+    pub progress: &'a Progress<'a>,
 }
+
+/// Told a table as far as it is read.
+pub type Progress<'a> = dyn Fn(&Table, Reading) -> bool + 'a;
 
 impl Table {
     pub(crate) fn store(&self, dir: &Path) -> Result<(), String> {
@@ -535,8 +557,13 @@ fn check(spec: &Spec, at: i64) -> Result<Checked, String> {
                     c.name.clone().unwrap_or_else(|| c.line.clone()),
                     Some(line.unit().word().to_owned()),
                     format!(
-                        "fundamentals' {}: its latest row knowable by computed_utc, of any period.",
-                        c.line
+                        "fundamentals' {}: its latest row knowable by computed_utc, of any period{}.",
+                        c.line,
+                        if in_details(line) {
+                            "; with none, details' own"
+                        } else {
+                            ""
+                        }
                     ),
                 )
             }
@@ -630,8 +657,12 @@ fn fold_column(c: &FoldColumn) -> Result<(String, Option<String>, String), Strin
     if c.last == 0 {
         return Err(format!("fold over {}: last is one row or more", c.product));
     }
-    if let Some(line) = &c.line {
-        Line::of_word(line).ok_or_else(|| format!("no line {line}"))?;
+    match &c.line {
+        Some(line) => drop(Line::of_word(line).ok_or_else(|| format!("no line {line}"))?),
+        None if c.product == DataProduct::Fundamentals.wire() => {
+            return Err("a fold over fundamentals names the line it reads".into());
+        }
+        None => {}
     }
     if let Some(period) = &c.period {
         Period::of_word(period)
@@ -671,6 +702,11 @@ fn fold_column(c: &FoldColumn) -> Result<(String, Option<String>, String), Strin
         Some(column) => format!("{fold}_{column}"),
     });
     Ok((name, unit, how))
+}
+
+/// The words of a `fundamentals` read of `kind`.
+fn kind_words(kind: FundamentalKind) -> BTreeMap<String, String> {
+    BTreeMap::from([("kind".to_owned(), kind.word().to_owned())])
 }
 
 /// A serde word's text: `median_abs`.
@@ -768,7 +804,7 @@ pub fn table(
     served: &dyn Reads,
     lists: &[(String, Vec<Subject>)],
     study: &run::Context,
-    progress: &run::Progress,
+    progress: &Progress,
 ) -> Result<(Table, Vec<String>), String> {
     let Checked {
         timeframe,
@@ -788,15 +824,28 @@ pub fn table(
             _ => None,
         };
     }
-    let (symbols, mut gaps) =
-        universe(&spec.universe, at, served, lists, study.world, &mut assumed)?;
-    let mut going = progress(&id, 0, symbols.len());
-    let mut not_pit: Vec<Vec<String>> = vec![Vec::new(); columns.len()];
-    let mut kept = Vec::new();
+    let (symbols, gaps) = universe(&spec.universe, at, served, lists, study.world, &mut assumed)?;
+    let mut table = Table {
+        id,
+        title: title(&spec.universe, &columns),
+        spec,
+        rank: None,
+        computed_utc: at,
+        columns,
+        rows: Vec::new(),
+        filtered: 0,
+        gaps,
+        assumed,
+        due: Due::Close,
+        reading: None,
+    };
+    let of = symbols.len();
+    let mut going = progress(&table, Reading { done: 0, of });
+    let mut not_pit: Vec<Vec<String>> = vec![Vec::new(); table.columns.len()];
     for (done, symbol) in symbols.iter().enumerate() {
         if !going {
             let unread = Unread::from(run::CANCELLED.to_owned());
-            gaps.push(gap(
+            table.gaps.push(gap(
                 need(DataProduct::Bars, Some(symbol)),
                 Some(symbol),
                 unread,
@@ -813,34 +862,42 @@ pub fn table(
             study,
             bars: None,
             statistics: None,
-            fundamentals: None,
+            fundamentals: BTreeMap::new(),
             gaps: Vec::new(),
         };
-        let cells: Vec<Option<TableCell>> = (spec.columns.iter().zip(&mut not_pit))
+        let cells: Vec<Option<TableCell>> = (table.spec.columns.iter().zip(&mut not_pit))
             .map(|(column, not_pit)| one.cell(column, not_pit))
             .collect();
-        let keep = match &spec.filter {
-            None => true,
-            Some(Where::Trigger { trigger }) => one.fired(trigger),
+        let (keep, judged) = match &table.spec.filter {
+            None => (true, true),
+            Some(Where::Trigger { trigger }) => {
+                let fired = one.fired(trigger);
+                let unread = |gap: &Gap| gap.need.product == DataProduct::Bars.wire();
+                (fired, !one.gaps.iter().any(unread))
+            }
             Some(Where::Columns(tests)) => {
                 let named = |name: &str| {
-                    let at = columns.iter().position(|c| c.name == name)?;
+                    let at = table.columns.iter().position(|c| c.name == name)?;
                     cells[at].as_ref().map(|cell| Cell::Num(cell.value))
                 };
-                !events::passing(vec![()], tests, |_: &(), name: &str| named(name)).is_empty()
+                let judged = tests.keys().all(|name| named(name).is_some());
+                let passed = events::passing(vec![()], tests, |_: &(), name: &str| named(name));
+                (!passed.is_empty(), judged)
             }
         };
-        gaps.extend(one.gaps);
+        table.gaps.extend(one.gaps);
+        table.filtered += usize::from(judged && !keep);
         if keep {
-            kept.push(TableRow {
+            table.rows.push(TableRow {
                 symbol: symbol.to_string(),
                 cells,
             });
         }
-        going = progress(&id, done + 1, symbols.len());
+        let done = done + 1;
+        going = progress(&table, Reading { done, of });
     }
     let mut providers_not_pit: Vec<String> = Vec::new();
-    for (column, providers) in columns.iter_mut().zip(not_pit) {
+    for (column, providers) in table.columns.iter_mut().zip(not_pit) {
         for provider in &providers {
             if !providers_not_pit.contains(provider) {
                 providers_not_pit.push(provider.clone());
@@ -854,18 +911,6 @@ pub fn table(
             column.how = format!("{} {line}", column.how);
         }
     }
-    let table = Table {
-        id,
-        title: title(&spec.universe, &columns),
-        spec,
-        rank: None,
-        computed_utc: at,
-        columns,
-        rows: kept,
-        gaps,
-        assumed,
-        due: Due::Close,
-    };
     Ok((table, providers_not_pit))
 }
 
@@ -964,9 +1009,11 @@ pub(crate) fn planned(id: &str, spec: Spec, rank: Option<Rank>, now: i64) -> Res
         computed_utc: 0,
         columns,
         rows: Vec::new(),
+        filtered: 0,
         gaps: Vec::new(),
         assumed,
         due: Due::Close,
+        reading: None,
     };
     if let Some(rank) = rank {
         ranked(&mut table, rank)?;
@@ -1014,7 +1061,7 @@ fn need(product: DataProduct, symbol: Option<&Subject>) -> Need {
 }
 
 /// The class a universe's equity rows are of: the one a hotlist's screener
-/// is read on and an index's members are.
+/// is read on and an index's or a fund's members are.
 const LISTED: InstrumentClass = InstrumentClass::Equity;
 
 /// What `spec` reads, derived from it so the list cannot disagree with what
@@ -1101,7 +1148,12 @@ fn items(rows: &[Map<String, Value>]) -> Result<Vec<Subject>, String> {
         .collect()
 }
 
-fn gap(need: Need, symbol: Option<&Subject>, Unread { why, tried }: Unread, world: &World) -> Gap {
+fn gap(
+    need: Need,
+    symbol: Option<&Subject>,
+    Unread { why, tried, .. }: Unread,
+    world: &World,
+) -> Gap {
     Gap {
         symbol: symbol.map(ToString::to_string),
         why,
@@ -1210,10 +1262,19 @@ fn universe(
 struct Rec {
     at: i64,
     provider: Option<String>,
+    /// A `details` row's columns, each by who stated it.
+    sources: BTreeMap<String, String>,
     cells: HashMap<String, Option<Cell>>,
 }
 
 impl Rec {
+    /// Who stated `column`.
+    fn stated_by(&self, column: &str) -> Option<String> {
+        (self.sources.get(column))
+            .or(self.provider.as_ref())
+            .cloned()
+    }
+
     fn num(&self, column: &str) -> Option<f64> {
         match self.cells.get(column) {
             Some(Some(Cell::Num(x))) if x.is_finite() => Some(*x),
@@ -1227,6 +1288,12 @@ impl Rec {
             _ => None,
         }
     }
+}
+
+/// The multiples `details` states as the line does: its `dividend_yield` is a
+/// percent, the line's a ratio.
+const fn in_details(line: Line) -> bool {
+    matches!(line, Line::Pe | Line::Pb)
 }
 
 /// The latest of `rows` of `stat` with a figure, its `price` else its `quantity`.
@@ -1272,6 +1339,10 @@ fn records(
             out.push(Rec {
                 at: knowable,
                 provider,
+                sources: match product {
+                    DataProduct::Details => sources_of(&batch.slice(i, 1)).into_iter().collect(),
+                    _ => BTreeMap::new(),
+                },
                 cells: (named.iter())
                     .map(|(name, cells)| ((*name).to_owned(), cells[i].clone()))
                     .collect(),
@@ -1300,7 +1371,8 @@ struct One<'a> {
     study: &'a run::Context<'a>,
     bars: Option<Option<Closed>>,
     statistics: Option<Option<Vec<Rec>>>,
-    fundamentals: Option<Option<Vec<Rec>>>,
+    /// Each kind read, its rows; `None` where refused.
+    fundamentals: BTreeMap<&'static str, Option<Vec<Rec>>>,
     gaps: Vec<Gap>,
 }
 
@@ -1363,7 +1435,11 @@ impl One<'_> {
                     why: format!("answered through {}", card::date(newest)),
                 })
                 .collect();
-            return Err(Unread { why, tried });
+            return Err(Unread {
+                why,
+                tried,
+                unserved: false,
+            });
         }
         Ok(Closed {
             key,
@@ -1383,11 +1459,14 @@ impl One<'_> {
     }
 
     /// `product`'s rows on this symbol knowable by the instant, `names` read.
+    fn read(&self, product: DataProduct, g: &Get, names: &[&str]) -> Result<Vec<Rec>, Unread> {
+        let parts = self.served.rows(g)?;
+        records(&parts, product, names, self.at).map_err(Unread::from)
+    }
+
+    /// [`Self::read`], a refusal a gap.
     fn rows(&mut self, product: DataProduct, g: Get, names: &[&str]) -> Option<Vec<Rec>> {
-        let read = self
-            .served
-            .rows(&g)
-            .and_then(|parts| records(&parts, product, names, self.at).map_err(Unread::from));
+        let read = self.read(product, &g, names);
         read.map_err(|unread| self.gap(product, unread)).ok()
     }
 
@@ -1405,10 +1484,11 @@ impl One<'_> {
         self.statistics.as_ref().and_then(|rows| rows.as_deref())
     }
 
-    fn fundamentals(&mut self) -> Option<&[Rec]> {
-        if self.fundamentals.is_none() {
+    fn fundamentals(&mut self, kind: FundamentalKind) -> Option<&[Rec]> {
+        if !self.fundamentals.contains_key(kind.word()) {
             let g = Get {
                 at: Some(self.at),
+                words: kind_words(kind),
                 ..Get::new(
                     DataProduct::Fundamentals,
                     vec![self.symbol.clone()],
@@ -1416,9 +1496,9 @@ impl One<'_> {
                 )
             };
             let rows = self.rows(DataProduct::Fundamentals, g, &["line", "value"]);
-            self.fundamentals = Some(rows);
+            self.fundamentals.insert(kind.word(), rows);
         }
-        self.fundamentals.as_ref().and_then(|rows| rows.as_deref())
+        self.fundamentals.get(kind.word())?.as_deref()
     }
 
     /// The day of this symbol's coming report, `YYYY-MM-DD`: the latest
@@ -1449,6 +1529,29 @@ impl One<'_> {
                 None
             }
         }
+    }
+
+    /// `line` as the latest `details` row knowable by the instant states it;
+    /// where no source serves one, the line's own gap says what is missing.
+    fn detail(&mut self, line: &str) -> Option<TableCell> {
+        if !Line::of_word(line).is_some_and(in_details) {
+            return None;
+        }
+        let g = Get {
+            at: Some(self.at),
+            ..Get::new(DataProduct::Details, vec![self.symbol.clone()], self.at)
+        };
+        let rows = match self.read(DataProduct::Details, &g, &[line]) {
+            Err(unread) if unread.unserved => return None,
+            read => read.map_err(|unread| self.gap(DataProduct::Details, unread)),
+        };
+        (rows.ok()?.iter().rev()).find_map(|rec| {
+            Some(TableCell {
+                value: rec.num(line)?,
+                provider: rec.stated_by(line),
+                at_utc: rec.at,
+            })
+        })
     }
 
     /// The `statistics` rows knowable by the instant with `implied_move`
@@ -1487,7 +1590,8 @@ impl One<'_> {
                 self.missing(found, DataProduct::Statistics, &c.statistic)
             }
             Column::Line(c) => {
-                let found = (self.fundamentals()?.iter().rev())
+                let kind = Line::of_word(&c.line)?.kind();
+                let found = (self.fundamentals(kind)?.iter().rev())
                     .filter(|rec| rec.text("line") == Some(c.line.as_str()))
                     .find_map(|rec| Some((rec.num("value")?, rec)))
                     .map(|(value, rec)| TableCell {
@@ -1495,10 +1599,11 @@ impl One<'_> {
                         provider: rec.provider.clone(),
                         at_utc: rec.at,
                     });
-                note_not_pit(
-                    not_pit,
-                    found.iter().filter_map(|cell| cell.provider.as_ref()),
-                );
+                if let Some(cell) = &found {
+                    let read = sources(self.fundamentals(kind).unwrap_or_default());
+                    note_not_pit(not_pit, [&cell.provider], &read);
+                }
+                let found = found.or_else(|| self.detail(&c.line));
                 self.missing(found, DataProduct::Fundamentals, &c.line)
             }
             Column::Plot(c) => {
@@ -1584,6 +1689,9 @@ impl One<'_> {
             from: takes.contains(&"from").then_some(0),
             limit: takes.contains(&"limit").then_some(MAX_LIMIT),
             at: Some(self.at),
+            words: (c.line.as_deref().and_then(Line::of_word))
+                .map(|line| kind_words(line.kind()))
+                .unwrap_or_default(),
             ..Get::new(product, vec![self.symbol.clone()], self.at)
         };
         let mut names: Vec<&str> = c.filter.keys().map(String::as_str).collect();
@@ -1593,25 +1701,25 @@ impl One<'_> {
         names.sort_unstable();
         names.dedup();
         let mut rows = self.rows(product, g, &names)?;
+        let read = sources(&rows);
         if let Some(line) = &c.line {
             rows.retain(|rec| rec.text("line") == Some(line.as_str()));
         }
         if let Some(period) = &c.period {
             rows.retain(|rec| rec.text("period") == Some(period.as_str()));
         }
-        let Some(latest) = rows.last().map(|rec| (rec.at, rec.provider.clone())) else {
+        let figure = c.column.as_deref().unwrap_or_default();
+        let Some(latest) = rows.last().map(|rec| (rec.at, rec.stated_by(figure))) else {
             return self.missing(None, product, c.line.as_deref().unwrap_or("any"));
         };
         let last = rows.split_off(rows.len().saturating_sub(c.last));
         if product == DataProduct::Fundamentals {
-            note_not_pit(not_pit, last.iter().filter_map(|rec| rec.provider.as_ref()));
+            note_not_pit(not_pit, last.iter().map(|rec| &rec.provider), &read);
         }
         let passing = events::passing(last, &c.filter, |rec, name| {
             rec.cells.get(name).cloned().flatten()
         });
-        let values: Vec<f64> = (passing.iter())
-            .filter_map(|rec| rec.num(c.column.as_deref().unwrap_or_default()))
-            .collect();
+        let values: Vec<f64> = (passing.iter()).filter_map(|rec| rec.num(figure)).collect();
         let value = match c.fold {
             Fold::Count => Some(passing.len() as f64),
             Fold::Last => values.last().copied(),
@@ -1657,11 +1765,28 @@ impl One<'_> {
     }
 }
 
-/// Each of `providers` other than EDGAR, added once to `not_pit`.
-fn note_not_pit<'a>(not_pit: &mut Vec<String>, providers: impl Iterator<Item = &'a String>) {
-    for provider in providers {
-        if provider != POINT_IN_TIME && !not_pit.contains(provider) {
+/// Every provider named on `rows`.
+fn sources(rows: &[Rec]) -> BTreeSet<String> {
+    rows.iter().filter_map(|rec| rec.provider.clone()).collect()
+}
+
+/// Each provider of the figures `used` other than EDGAR, added once to
+/// `not_pit`: for one Taji worked out, every provider of the rows it `read`.
+fn note_not_pit<'a>(
+    not_pit: &mut Vec<String>,
+    used: impl IntoIterator<Item = &'a Option<String>>,
+    read: &BTreeSet<String>,
+) {
+    let mut add = |provider: &String| {
+        if provider != POINT_IN_TIME && provider != TAJI && !not_pit.contains(provider) {
             not_pit.push(provider.clone());
+        }
+    };
+    for provider in used.into_iter().flatten() {
+        if provider == TAJI {
+            read.iter().for_each(&mut add);
+        } else {
+            add(provider);
         }
     }
 }
@@ -1927,8 +2052,7 @@ mod tests {
     use serde_json::json;
     use taji_brokerage::read::{BarsMeta, bars_part_batch};
     use taji_brokerage::reference::{
-        FundamentalKind, Period, Unit, constituents, details, earnings, fundamentals, screener,
-        statistics,
+        Source as Stated, Unit, constituents, details, earnings, fundamentals, screener, statistics,
     };
     use taji_brokerage::{Answer, Miss, Part, Policy, ProviderId, ReadError, Rows, Source};
     use taji_indicators::defs;
@@ -2017,6 +2141,7 @@ mod tests {
             _: i64,
         ) -> Result<Result<Answer, Miss>, ReadError> {
             self.asked.lock().unwrap().push(g.clone());
+            taji_trading::hub::products::fundamental_kind(g)?;
             let keys: Vec<Option<Subject>> = match g.symbols.as_slice() {
                 [] => vec![None],
                 symbols => symbols.iter().cloned().map(Some).collect(),
@@ -2093,7 +2218,7 @@ mod tests {
                 lists,
                 world: &World::default(),
                 now: at + 30 * 86_400,
-                progress: &|_: &str, _: usize, _: usize| true,
+                progress: &|_, _| true,
             },
         )
     }
@@ -2226,9 +2351,11 @@ mod tests {
 
     /// A line is its latest row knowable by the table's instant (C4): before a
     /// row is, it fills nothing and is a gap. One not from EDGAR is named not
-    /// point-in-time.
+    /// point-in-time. With no row stating it, the line is `details`' own: a
+    /// free install's P/E is a provider's beside the company's profile, not a
+    /// filing's line.
     #[test]
-    fn a_line_is_its_latest_row_knowable_by_the_instant_and_one_not_from_edgar_is_named() {
+    fn a_line_is_its_latest_row_by_the_instant_or_details_own_and_one_not_from_edgar_is_named() {
         let plane = Planted::default();
         let plane = lines(
             plane,
@@ -2267,6 +2394,49 @@ mod tests {
             roe.how
         );
         assert!(table.gaps.is_empty(), "{:?}", table.gaps);
+
+        let stated = |item: &str, knowable: i64| {
+            details::to_batch(&[details::Row {
+                symbol: item.split(':').next_back().unwrap().into(),
+                item: item.into(),
+                knowable_utc: knowable,
+                pe: dec(24.5),
+                sources: vec![Stated {
+                    column: "pe".into(),
+                    provider: "yahoo".into(),
+                }],
+                ..Default::default()
+            }])
+            .unwrap()
+        };
+        let filed = fundamentals::Row {
+            line: Some(Line::Pe),
+            unit: Some(Unit::Ratio),
+            ..line("equity:SIMC", day(10), 19.0, "massive")
+        };
+        let mut plane = lines(plane, "equity:SIMC", &[filed]);
+        for (item, knowable) in [
+            ("equity:SIMC", day(20)),
+            ("equity:SIMD", day(20)),
+            ("equity:SIME", at() + 60),
+        ] {
+            plane = plane.rows(DataProduct::Details, item, stated(item, knowable));
+        }
+        let table = computed(
+            &plane,
+            json!({"universe": {"list": ["equity:SIMC", "equity:SIMD", "equity:SIME"]},
+                   "columns": [{"line": "pe"}]}),
+        );
+        assert_eq!(
+            column(&table, 0),
+            [
+                ("equity:SIMC".into(), Some((19.0, Some("massive".into())))),
+                ("equity:SIMD".into(), Some((24.5, Some("yahoo".into())))),
+                ("equity:SIME".into(), None),
+            ]
+        );
+        let how = &table.columns[0].how;
+        assert!(how.contains("; with none, details' own."), "{how}");
 
         let knowable = day(20) + 15 * 3_600;
         let plane = lines(
@@ -2314,7 +2484,7 @@ mod tests {
                 lists: &[],
                 world: &World::default(),
                 now: at() + 30 * 86_400,
-                progress: &|_: &str, _: usize, _: usize| true,
+                progress: &|_, _| true,
             },
         )
         .expect("computes")
@@ -2462,7 +2632,7 @@ mod tests {
                 lists: &[],
                 world: &world,
                 now: at() + 30 * 86_400,
-                progress: &|_: &str, _: usize, _: usize| true,
+                progress: &|_, _| true,
             },
         )
         .expect("computes");
@@ -2793,20 +2963,23 @@ mod tests {
         assert!(why.contains("its events name none"), "{why}");
     }
 
-    /// A trigger a `where` does not read is refused with that trigger's fault;
-    /// a member beside `trigger` is refused by name.
+    /// `filtered` counts the rows left out, a gap not among them. A trigger a
+    /// `where` does not read is refused with that trigger's fault; a member
+    /// beside `trigger` is refused by name.
     #[test]
     fn a_where_keeps_the_rows_its_tests_or_its_trigger_pass_and_answers_its_own_error() {
+        // SIMC's bars are not served: a gap, never one the filter left out.
         let plane = Planted::default()
             .bars("equity:SIMA", bars(40, 100.0))
             .bars("equity:SIMB", bars(40, 50.0));
-        let universe = json!({"list": ["equity:SIMA", "equity:SIMB"]});
+        let universe = json!({"list": ["equity:SIMA", "equity:SIMB", "equity:SIMC"]});
         let tested = computed(
             &plane,
             json!({"universe": universe, "columns": ["last"], "where": {"last": {"above": 100}}}),
         );
         let kept: Vec<&str> = tested.rows.iter().map(|r| r.symbol.as_str()).collect();
         assert_eq!(kept, ["equity:SIMA"]);
+        assert_eq!(tested.filtered, 1);
         let trigger =
             json!({"symbol": "equity:SIMA", "when": "above", "price": 100, "session": "regular"});
         let fired = computed(
@@ -2815,6 +2988,7 @@ mod tests {
         );
         let kept: Vec<&str> = fired.rows.iter().map(|r| r.symbol.as_str()).collect();
         assert_eq!(kept, ["equity:SIMA"]);
+        assert_eq!(fired.filtered, 1);
         let dir = tempfile::tempdir().unwrap();
         let unknown =
             json!({"universe": universe, "columns": ["last"], "where": {"pe": {"above": 1}}});
@@ -2869,6 +3043,11 @@ mod tests {
                 DataProduct::Constituents,
                 "index:SIMX",
                 constituents::to_batch(&[member("SIMC"), member("SIMA")]).unwrap(),
+            )
+            .rows(
+                DataProduct::Constituents,
+                "equity:SIMF",
+                constituents::to_batch(&[member("SIMB")]).unwrap(),
             );
         let lists = [
             ("Main".to_owned(), vec![crate::it("equity:SIMA")]),
@@ -2892,6 +3071,8 @@ mod tests {
         let (hot, table) = rows_of(json!({"hotlist": "volume_gainers"}));
         assert_eq!(hot, ["equity:SIMB", "equity:SIMA"]);
         assert_eq!(table.title, "Hotlist volume_gainers");
+        let (members, _) = rows_of(json!({"constituents": "equity:SIMF"}));
+        assert_eq!(members, ["equity:SIMB"], "a fund's");
         let (members, table) = rows_of(json!({"constituents": "index:SIMX"}));
         assert!(table.gaps.is_empty(), "{:?}", table.gaps);
         assert_eq!(members, ["equity:SIMC", "equity:SIMA"]);
@@ -2908,7 +3089,7 @@ mod tests {
             .filter(|g| g.at != Some(at()))
             .map(|g| g.product)
             .collect();
-        assert_eq!(unpinned, [DataProduct::Constituents]);
+        assert_eq!(unpinned, [DataProduct::Constituents; 2]);
         let missing = on(
             &plane,
             json!({"universe": {"watchlist": "Nope"}, "columns": []}),
@@ -2917,7 +3098,7 @@ mod tests {
             dir.path(),
         );
         assert_eq!(missing.unwrap_err(), "no watchlist Nope on this desk");
-        // A hotlist or an index served empty is a gap naming the read.
+        // A hotlist, an index or a fund served empty is a gap naming the read.
         for (universe, why) in [
             (
                 json!({"hotlist": "volume_gainers"}),
@@ -2925,6 +3106,10 @@ mod tests {
             ),
             (
                 json!({"constituents": "index:SIMY"}),
+                "constituents served no symbol",
+            ),
+            (
+                json!({"constituents": "equity:SIMG"}),
                 "constituents served no symbol",
             ),
         ] {
@@ -3071,6 +3256,11 @@ mod tests {
                 Planted::default(),
                 json!({"universe": {"constituents": "index:SIMX"}, "columns": []}),
             ),
+            (
+                "fund constituents",
+                Planted::default(),
+                json!({"universe": {"constituents": "equity:SIMF"}, "columns": []}),
+            ),
         ] {
             let dir = tempfile::tempdir().unwrap();
             on(&plane, table.clone(), at(), &[], dir.path()).expect("computes");
@@ -3105,11 +3295,36 @@ mod tests {
         }
     }
 
-    /// Bars that stop sessions before the last the calendar closes by the
-    /// instant (a live edge refused) are no `last`: a stale close is null,
+    /// A plane of no rows, a `details` read refused as `0` says.
+    struct Unprofiled(fn(&Get) -> ReadError);
+
+    #[async_trait::async_trait]
+    impl HistoryPlane for Unprofiled {
+        async fn get(
+            &self,
+            g: &Get,
+            _: &Policy,
+            _: i64,
+        ) -> Result<Result<Answer, Miss>, ReadError> {
+            match g.product {
+                DataProduct::Details => Err(self.0(g)),
+                product => Ok(Ok(Answer {
+                    product,
+                    parts: Vec::new(),
+                    missing: Vec::new(),
+                })),
+            }
+        }
+    }
+
+    /// A refused member read is no row, its gap naming the index or the fund.
+    /// A line's gap is the line's alone where `details` states it for now
+    /// alone (a replayed year's P/E), and the profile's too where its vendor
+    /// failed. Bars that stop sessions before the last the calendar closes by
+    /// the instant (a live edge refused) are no `last`: a stale close is null,
     /// its gap naming the provider and the day it answered through.
     #[test]
-    fn a_refused_read_or_a_stale_close_is_a_null_cell_and_a_gap_naming_the_providers_tried() {
+    fn a_refused_read_or_a_stale_close_is_no_row_or_a_null_cell_and_a_gap_naming_who_was_tried() {
         let table = computed(
             &Refusing,
             json!({"universe": {"list": ["equity:SIMA", "equity:SIMB"]},
@@ -3131,6 +3346,42 @@ mod tests {
                 (Some("equity:SIMB"), vec![provider()])
             ]
         );
+
+        for asked in ["index:$SIMX", "equity:SIMF"] {
+            let table = computed(
+                &Refusing,
+                json!({"universe": {"constituents": asked}, "columns": []}),
+            );
+            assert!(table.rows.is_empty(), "{asked}");
+            let [gap] = table.gaps.as_slice() else {
+                panic!("{asked}: {:?}", table.gaps);
+            };
+            assert_eq!(gap.symbol.as_deref(), Some(asked));
+            assert_eq!(gap.need.product, "constituents", "{asked}");
+            assert_eq!(gap.tried[0].provider, provider(), "{:?}", gap.tried);
+        }
+
+        let needs = |refused| {
+            let spec = json!({"universe": {"list": ["equity:SIMA"]}, "columns": [{"line": "pe"}]});
+            let gaps = computed(&Unprofiled(refused), spec).gaps;
+            (gaps.into_iter())
+                .map(|gap| gap.need.product)
+                .collect::<Vec<_>>()
+        };
+        let unserved = |g: &Get| ReadError::NotServed {
+            product: g.product,
+            class: None,
+            skipped: Vec::new(),
+            reason: "details is now-only on yahoo".into(),
+            tried: Vec::new(),
+        };
+        let failed = |g: &Get| ReadError::Vendor {
+            provider: provider(),
+            reason: g.product.wire().into(),
+            tried: Vec::new(),
+        };
+        assert_eq!(needs(unserved), ["fundamentals"], "now-only");
+        assert_eq!(needs(failed), ["details", "fundamentals"], "failed");
 
         let plane = (Planted::default())
             .bars("equity:SIMA", bars(25, 100.0))
@@ -3188,9 +3439,11 @@ mod tests {
                 row("equity:S3", 3.0, Some(20.0)),
                 row("equity:S4", 4.0, None),
             ],
+            filtered: 0,
             gaps: Vec::new(),
             assumed: Vec::new(),
             due: Due::Close,
+            reading: None,
         }
     }
 

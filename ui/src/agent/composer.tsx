@@ -6,16 +6,16 @@ import { Menu } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
 import { ComposerPrimitive, SimpleImageAttachmentAdapter, useAui, useAuiState, type Attachment, type CompleteAttachment, type DirectiveFormatter, type TriggerAdapter, type TriggerItem } from "@assistant-ui/react";
 import { Camera, ChevronRight, LayoutGrid, Link2, Paperclip, Plus, Reply, X, Zap } from "lucide-react";
-import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PropsWithChildren } from "react";
+import { createContext, Fragment, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PropsWithChildren } from "react";
 import { ComposerAttachments } from "@/components/assistant-ui/elements/attachment.aui";
 import { MessageQueue } from "@/components/assistant-ui/elements/message-queue";
 import Float from "@taji/kit/ui/Float";
-import { MenuPop } from "@taji/kit/ui/Pop";
+import { MenuPop, PopoverTrigger } from "@taji/kit/ui/Pop";
 import { useLayer } from "@taji/kit/ui/Sheet";
 import { symbolsWord, textOf } from "@taji/kit/state/item";
 import type { LayoutNode } from "@taji/kit/shell/layout";
 import { intervalWord } from "@taji/kit/chart/interval";
-import { getProduct, items as slotItems, read, searchQuery, say, setSymbol, useNode, verb, type Item, type LinkNode, type Pane } from "@taji/plugin";
+import { getProduct, items as slotItems, read, sayRefused, searchQuery, setSymbol, useNode, type Item, type LinkNode, type Pane } from "@taji/plugin";
 import { openView, send } from "@taji/plugin/window";
 import { bindShell, panes, useRegistry } from "@taji/plugin/host";
 import { said as sentence } from "@taji/kit/trade/refusal";
@@ -30,7 +30,7 @@ import { VoiceLayer, VoiceNotice, VoiceToggle } from "./VoiceLayer";
 import VoiceCard from "./VoiceCard";
 import { VoiceBar, VoiceDock } from "./VoiceBar";
 import { tokens, type Command, type Option, type Picture, type Queued, type Usage } from "./transcript";
-import { ModelPicker, ModePicker, modeRows, nextMode, type Config, type Sets } from "./Options";
+import { ModelPicker, ModePicker, modeRows, nextMode, switches, type Config, type Sets } from "./Options";
 import type { ChatState, Chip, Offer } from "./Chat";
 import { chatsOf, type Chat } from "./chats";
 import FlowCard from "./FlowCard";
@@ -88,7 +88,7 @@ const OWN: { name: Own; description: string }[] = [
 ];
 
 /** The config option `/fast` toggles: the model's fast switch, where the agent offers one. */
-const fastOf = (config: Config) => config.find((one) => one.category === "model_config" && one.id.startsWith("fast"));
+const fastOf = (config: Config) => switches(config).find((one) => one.id.startsWith("fast"));
 /** The sets `/fast` and `/plan` take; null where the agent offers no such option. */
 export function ownSets(name: "fast" | "plan", config: Config): Sets | null {
   if (name === "plan") return modeRows(config).rows.find((row) => row.value === "plan")?.sets ?? null;
@@ -199,7 +199,7 @@ export async function perform(command: Run, at: At): Promise<string | null> {
   const found = await getProduct<{ rows?: { item?: string | null }[] }>("search", searchQuery(arg));
   const item = found.rows?.find((row) => row.item)?.item;
   if (!item) return `No symbol matches "${arg}".`;
-  const answer = await send(setSymbol(chart, item));
+  const answer = await send(setSymbol(chart, item), { worded: true });
   return answer.status === 200 ? null : sentence(answer.body);
 }
 
@@ -349,8 +349,12 @@ export const Waiting = createContext<{ queue: Queued[]; remove: (id: string) => 
 export function QueueRows() {
   const { queue, remove } = useContext(Waiting);
   if (!queue.length) return null;
-  return <MessageQueue className="cp-queue" data-eid="agent.queue" queued={queue.map((one) => ({ id: one.id, text: one.text || (one.images?.length === 1 ? "An image" : `${one.images?.length ?? 0} images`) }))} onCancel={remove} />;
+  return <MessageQueue className="cp-queue" data-eid="agent.queue" queued={queue.map((one) => ({ id: one.id, text: one.text || (one.images?.length === 1 ? "An image" : `${one.images?.length ?? 0} images`), pending: one.pending }))} onCancel={remove} />;
 }
+
+/** Stop pressed, and the turn not ended yet: the composer's Stop says so until it has. */
+const Stopping = createContext(false);
+export const useStopping = () => useContext(Stopping);
 
 /** Prefix a reply's quote as a markdown blockquote above the user's message. */
 export function quoted(body: string, quote?: { text: string } | null): string {
@@ -390,12 +394,12 @@ function Ring({ usage }: { usage: Usage }) {
   const around = 2 * Math.PI * r;
   return (
     <Popover.Root>
-      <Popover.Trigger className="cp-ring" data-eid="agent.usage" data-near={share >= NEAR_FULL} aria-label={`Context ${pct} used`} openOnHover delay={150}>
+      <PopoverTrigger className="cp-ring" data-eid="agent.usage" data-near={share >= NEAR_FULL} aria-label={`Context ${pct} used`} openOnHover delay={150}>
         <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
           <circle className="cp-ring-track" cx="8" cy="8" r={r} />
           <circle className="cp-ring-fill" cx="8" cy="8" r={r} strokeDasharray={`${share * around} ${around}`} transform="rotate(-90 8 8)" />
         </svg>
-      </Popover.Trigger>
+      </PopoverTrigger>
       <Popover.Portal container={useLayer()}>
         <Popover.Positioner className="presets-layer" side="top" align="end" sideOffset={6}>
           <Popover.Popup className="cp-usage" render={(props) => <Float {...props} />} data-eid="agent.usage.card">
@@ -605,6 +609,39 @@ export const useMention = () => useContext(Mentions).mention;
 /** A chip that carries its own `text`: a stock pane's, a table row's and a chart selection's paths are no routes (M3 decision 11), so Send inlines this and reads nothing. */
 export const chipOf = (path: string, name: string, text: string): Chip => ({ uri: `taji://${path}`, path, name, text });
 
+/** A plugin as the host names it on what it drafts (A3): a written one's seated `<id>@N`, an installed one's `<id>@<version>`, its bare id without a row. */
+export const stampOf = (id: string, row: Pick<PluginRow, "source" | "version" | "written"> | undefined): string => {
+  const version = row?.source === "written" ? row.written?.seated : row?.version;
+  return version === undefined || version === null ? id : `${id}@${version}`;
+};
+/** Words a plugin wrote, as A5 stamps them: never Taji's. */
+export const untrusted = (id: string) => `plugin; source=${id}`;
+
+/** What an ask chip carries, typed for its face: a plugin's is stamped by the host (`{provenance, from, rows}`), Taji's own panes' is the rows alone. */
+export function askKind(chip: Pick<Chip, "path" | "text">): string | undefined {
+  const plugin = /^plugin\/([^/]+)\/ask\/\d+$/.exec(chip.path)?.[1];
+  if (!plugin) return undefined;
+  let rows: unknown;
+  try {
+    const held = JSON.parse(chip.text ?? "null") as unknown;
+    rows = plugin === "taji" ? held : (held as { rows?: unknown } | null)?.rows;
+  } catch {
+    return undefined;
+  }
+  return Array.isArray(rows) ? `${rows.length} ${rows.length === 1 ? "row" : "rows"}` : rows !== null && typeof rows === "object" ? "row" : "value";
+}
+
+/** Fix on a framed pane's fault: the pane and the plugin as the host stamps them (A3), and the frame's words stamped as its plugin's (A5), its health
+ *  holding where in its source the kernel placed them. A chip on the draft alone: the trader sends it. */
+export function faultMention(desk: string, pane: { paneId: number; kind: string }, word: string, plugin: string, stamp: string, said: { message: string; stack: string }): Chip {
+  const stack = said.stack.split("\n").slice(0, 4).join("\n").slice(0, 1024);
+  return chipOf(
+    `desk/${desk}/layout/panes/${pane.paneId}`,
+    `${word} · ${stamp}`,
+    JSON.stringify({ kind: pane.kind, plugin: stamp, health: `plugins/${plugin}/health`, fault: { provenance: untrusted(plugin), message: said.message, stack } }),
+  );
+}
+
 /** What a pane head's Ask mentions of `pane`: a chart its view, a stock pane (`taji.*`) its kind, title and props, any other the layout;
  *  each with the written plugin version it shows (`<id>@N`), and a faulted one's sentence, so Fix needs no more words. */
 export function paneMention(desk: string, pane: Pick<LayoutNode["panes"][number], "paneId" | "kind" | "symbol" | "timeframe" | "props" | "title" | "origin" | "state" | "sentence">, word: string): Chip {
@@ -670,7 +707,7 @@ export function ComposerChips() {
         <div className="cp-mention-chips">
           <ComposerAttachments />
           {chips.map((chip) => (
-            <MentionChip key={chip.uri} name={chip.name} onRemove={() => remove(chip.uri)} />
+            <MentionChip key={chip.uri} name={chip.name} kind={askKind(chip)} onRemove={() => remove(chip.uri)} />
           ))}
         </div>
       )}
@@ -719,9 +756,9 @@ export function ComposerTriggers() {
   );
 }
 
-/** The composer's six contexts off the desk's chat, around `<Chat>`'s children, the voice's (`VoiceLayer`) innermost. `agentPage`: this page is the Agent's
+/** The composer's contexts off the desk's chat, around `<Chat>`'s children, the voice's (`VoiceLayer`) innermost. `agentPage`: this page is the Agent's
  *  own OS window, which has no chart pixels to attach. `chat` is `<Chat>`'s state, handed down because this module is `Chat.tsx`'s. */
-export function ComposerLayer({ chat: state, agentPage, children }: PropsWithChildren<{ chat: ChatState; agentPage: boolean }>) {
+export const ComposerLayer = memo(function ComposerLayer({ chat: state, agentPage, children }: PropsWithChildren<{ chat: ChatState; agentPage: boolean }>) {
   const { deskId, phase, chat, config, chips, setChips, mention, noImages, items, layout, choose, refusal, clearRefusal, setOptions, unqueue, runtime, offers, runOffer, reading } = state;
   const deskPath = deskId && phase.at === "live" ? `desk/${deskId}` : null;
   const watchlist = useNode<{ rows: { symbol: string; class: string; section?: string }[] }>(deskPath && `${deskPath}/watchlist`).data;
@@ -750,22 +787,25 @@ export function ComposerLayer({ chat: state, agentPage, children }: PropsWithChi
 
   // `@taji/plugin`'s `mention` and `ask`: a pane that brings its own words puts them on this draft, the composer shown as Ask shows it.
   // An ask's text is the draft only when the draft is empty: never over what the trader typed; its chip is numbered after the draft's own,
-  // so a second ask's rows are a second chip. Over the mention cap or total it adds nothing and answers full.
-  const mentioned = useRef({ mention, runtime, chips });
-  mentioned.current = { mention, runtime, chips };
+  // so a second ask's rows are a second chip. Over the mention cap or total it adds nothing and answers full. A plugin's chip is named and
+  // stamped here off its row, whatever the frame sent: `<id>@N` (A3) and `plugin; source=<id>` (A5) around its rows.
+  const plugins = useNode<PluginRow[]>("plugins").data;
+  const mentioned = useRef({ mention, runtime, chips, plugins });
+  mentioned.current = { mention, runtime, chips, plugins };
   useEffect(
     () =>
       bindShell({
         mention: (path, name, text) => (mentioned.current.mention(chipOf(path, name, text)), askPrompt()),
         ask(id, text, rows) {
-          const { mention, runtime, chips } = mentioned.current;
+          const { mention, runtime, chips, plugins } = mentioned.current;
           const base = `plugin/${id}/ask/`;
           const held = chips.reduce((most, chip) => (chip.path.startsWith(base) ? Math.max(most, Number(chip.path.slice(base.length)) || 0) : most), 0);
           if (rows !== null) {
-            const chip = chipOf(`${base}${held + 1}`, `${id} · ask`, rows);
+            const stamp = id === "taji" ? id : stampOf(id, plugins?.find((row) => row.id === id));
+            const chip = chipOf(`${base}${held + 1}`, `${stamp} · ask`, id === "taji" ? rows : `{"provenance":${JSON.stringify(untrusted(id))},"from":${JSON.stringify(stamp)},"rows":${rows}}`);
             const bytes = (words: string) => new TextEncoder().encode(words).length;
             if (chips.length >= MENTIONS_MAX) return mention(chip), "full";
-            if (chips.reduce((sum, one) => sum + bytes(one.text ?? ""), bytes(rows)) > MENTIONS_TOTAL) return say("The mentions are over 64 KiB together"), "full";
+            if (chips.reduce((sum, one) => sum + bytes(one.text ?? ""), bytes(chip.text!)) > MENTIONS_TOTAL) return sayRefused("The mentions are over 64 KiB together"), "full";
             mention(chip);
           }
           const composer = runtime.thread.composer;
@@ -779,7 +819,6 @@ export function ComposerLayer({ chat: state, agentPage, children }: PropsWithChi
   );
 
   // A pane the `/open` and `/split` rows complete over is the gallery's: the registry, and each plugin row's name.
-  const plugins = useNode<PluginRow[]>("plugins").data;
   useRegistry();
   const latest = useRef({ choose, unqueue, setOptions });
   latest.current = { choose, unqueue, setOptions };
@@ -823,7 +862,7 @@ export function ComposerLayer({ chat: state, agentPage, children }: PropsWithChi
   const broker = useNode<LinkNode>("link").data?.accounts.some((row) => row.brokerage !== "sim") ?? false;
   const connected = useConnectedApp();
   const starting = {
-    shown: deskChats?.length === 0 && chat.items.length === 0 && state.agents !== null,
+    shown: deskChats?.length === 0 && chat.empty && state.agents !== null,
     agent: connected != null,
     broker,
     // As typed and sent with Enter: a question with no chat open starts one (`Chat.tsx` `ask`).
@@ -842,10 +881,12 @@ export function ComposerLayer({ chat: state, agentPage, children }: PropsWithChi
               <Starting.Provider value={starting}>
                 <Open.Provider value={state.session}>
                   <Beside.Provider value={beside}>
-                    <VoiceLayer desk={deskId}>
-                      {children}
-                      <VoiceDock />
-                    </VoiceLayer>
+                    <Stopping.Provider value={state.stopping}>
+                      <VoiceLayer desk={deskId}>
+                        {children}
+                        <VoiceDock />
+                      </VoiceLayer>
+                    </Stopping.Provider>
                   </Beside.Provider>
                 </Open.Provider>
               </Starting.Provider>
@@ -855,7 +896,7 @@ export function ComposerLayer({ chat: state, agentPage, children }: PropsWithChi
       </Slash.Provider>
     </Mentions.Provider>
   );
-}
+});
 
 /** Zed's card keys: ⌘Y allow, ⌘⌥Y always, ⌘⌥Z reject (Ctrl off a Mac), by the letter the layout puts on the key
  *  (`letterOf`), never its QWERTY place: on QWERTZ that place is Z, the undo key. A letter only guessed is declined, and
@@ -874,12 +915,12 @@ export function keyed(
 }
 
 const CARD = '[data-slot="tool-fallback-approval"]';
-/** The conversation panel's keys, off its chat. Claude Code's Esc stops the turn; Zed's ⇧Esc zooms the panel. Not from
+/** The conversation panel's keys, off its chat. Claude Code's Esc stops the turn, as Stop does; Zed's ⇧Esc zooms the panel. Not from
  *  inside an open menu or dialog, which take Esc. Zed's card keys answer the card focus is in, else the only waiting
  *  card (two waiting and focus in neither, none), from inside the panel only: the window's ⌘Y is the chart's redo. A
  *  key presses the card's own button, so it shares the kit's lock (one answer per card) and its error under the card. */
 export const panelKeys =
-  ({ chat, session, config, setOptions, runtime }: ChatState) =>
+  ({ chat, stop, config, setOptions, runtime }: ChatState) =>
   (event: KeyboardEvent<HTMLElement>) => {
     const kind = keyed(event.nativeEvent);
     if (kind) {
@@ -906,7 +947,7 @@ export const panelKeys =
       return;
     }
     if (event.key !== "Escape" || (event.target as Element).closest('[role="menu"],[role="dialog"]')) return;
-    if (!event.shiftKey && chat.busy) void verb("agent/cancel", { session });
+    if (!event.shiftKey && chat.busy) void stop();
     else return;
     event.preventDefault();
   };

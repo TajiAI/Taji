@@ -297,3 +297,20 @@ test("a spread's legs each disclose their figures under their best bid and ask o
   expect(figures(stats[1]!)["Implied volatility"]).toBe("—");
   expect(figures(stats[1]!).Delta).toBe("—");
 });
+
+test("a spread's ticket names who quoted its legs, live or late, and Taji for a figure it worked out", () => {
+  const legs: SpreadLeg[] = [LEGS[0]!, { instrument: "option:AAPL261218C00190000", side: "Sell", ratio: 1 }];
+  const drawn = (feed: string | null, computed: string[]) => {
+    const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
+    const preview = { venue: null, fill: null, net: { mid: "1.10" }, natural: "1.20", payoff: null, contract: null, warnings: [], feed, greeks: { provider: "one", legs: [{ contract: "AAPL261218C00180000", computed }], net: {} } };
+    client.setQueryData(["read", "trading/acct/ticket"], { staged: true, rev: "r1", can_send: true, route: { error: "", reason: "" }, preview });
+    return renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <LegTicket row={ROW} stage="paper" draft={{ ...DRAFT, legs }} legs={legs} rowOf={() => undefined} onDrop={() => {}} />
+      </QueryClientProvider>,
+    );
+  };
+  expect(drawn("opra", ["breakeven"])).toMatch(/data-eid="options\.ticket\.source"[^>]*>one<\/span>/);
+  expect(drawn("opra", ["delta"])).toMatch(/data-eid="options\.ticket\.source"[^>]*>one and Taji<\/span>/);
+  expect(drawn("delayed", [])).toContain('data-tip="Delayed data from one"');
+});

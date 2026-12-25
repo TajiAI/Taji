@@ -173,7 +173,7 @@ test("a book stating no figure: one line in place of the five dashed tiles", () 
 
 test("no account in the stage: one line pointing at Connections; refused, the kernel's words; pending, no figure", () => {
   expect(shown({ [bookPath("live")]: { ...LIVE, accounts: [], positions: [], placed: [] } })).toContain("No live account yet");
-  expect(shown({ [bookPath("live")]: new Refused("trading/book", 500, { error: "io", reason: "book unreadable" }) })).toContain("500 · io: book unreadable");
+  expect(shown({ [bookPath("live")]: new Refused("trading/book", 500, { error: "io", reason: "book unreadable" }) })).toContain("Book unreadable");
   const pending = shown({});
   expect(pending).toContain('data-eid="accounts.head"');
   expect(pending).not.toContain("accounts.totals");

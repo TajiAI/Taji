@@ -65,7 +65,7 @@ windows-sys = { version = "0.101", features = ["Win32_System_SystemInformation"]
 taji-plugin = { path = "../taji-plugin", features = ["vendor", "test-support"] }
 # `tests/process.rs` runs `taji_sdk::serve` as a child.
 taji-sdk = { path = "../../../packages/taji-rs" }
-jsonschema = { version = "0.66", default-features = false }
+jsonschema = { version = "0.67", default-features = false }
 tempfile.workspace = true
 # `testing`: the hang guard and its polls.
 taji-types = { workspace = true, features = ["testing"] }

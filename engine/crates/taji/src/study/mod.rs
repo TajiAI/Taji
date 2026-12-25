@@ -23,6 +23,7 @@ pub mod near;
 pub mod path;
 pub mod run;
 pub mod runs;
+pub mod shelf;
 pub mod stat;
 
 use schemars::JsonSchema;
@@ -385,8 +386,8 @@ pub enum Each {
 pub enum Threshold {
     /// A fraction: 0.02 is 2%.
     Figure(f64),
-    /// A column of the event's own row, a fraction; the base rate takes the
-    /// events' mean.
+    /// A column of the event's own row, a fraction; the base rate takes
+    /// the mean of its symbol's events.
     Column {
         /// The row's column.
         column: String,
@@ -666,7 +667,8 @@ pub struct Outcome {
     pub against: f64,
     /// `exceeds`: the size the return must pass, as given, or a row's
     /// annualised column scaled to the bars this outcome spans. A base bar
-    /// under a threshold from each event's row is judged at the events' mean.
+    /// under a threshold from each event's row is judged at the
+    /// mean of its symbol's events.
     pub threshold: f64,
     /// `touches`: price traded through the level within the horizon, or
     /// under `closes` closed past it.
@@ -674,7 +676,7 @@ pub struct Outcome {
     /// `touches`: the lowest and highest price reached from the measure's
     /// first close through the horizon, under `closes` the lowest and highest
     /// close, which a base bar under a level column is judged on at the
-    /// events' mean level.
+    /// mean level of its symbol's events.
     pub reach: [f64; 2],
     /// `touches`: the level tested, the event's own under a level column.
     pub level: f64,
@@ -696,7 +698,7 @@ pub enum Hit {
     Excursion,
     /// Price traded through `level` within the horizon, in most of the
     /// period's events. Its base rate is the same test at every session open,
-    /// at the events' mean level under a level column.
+    /// at the mean level of its symbol's events under a level column.
     Touches {
         level: Level,
         /// `below`/`above`: a hit is a close from entry through the horizon

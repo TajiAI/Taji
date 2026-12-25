@@ -9,6 +9,8 @@
 //! [`Runs::due`] once a close passes its last compute, and
 //! [`Runs::refresh`] runs it again under its id. A tool a desk is built
 //! with is stored as a run not yet begun and computed by [`Runs::first`].
+//! What a desk layout read says of its studies and tables is held in memory
+//! ([`Runs::shelf`]).
 //! Each run's progress and end frame its read's path.
 
 use std::cell::{Cell, RefCell};
@@ -34,13 +36,14 @@ use taji_types::Timeframe;
 
 use super::card::{Card, FORMAT};
 use super::run::{self, Carried, Context, Lineage};
+use super::shelf::{self, Shelf};
 use super::stat::Assumed;
 use super::{Horizon, Measure, Spec, feature, near, path};
 use crate::data::SubscriptionKey;
 use crate::desks_dir::{STUDIES, TABLES};
 use crate::playbooks::Playing;
 use crate::plugin::readiness::World;
-use crate::table::{self, Table};
+use crate::table::{self, Reading, Table};
 use crate::watches::Unread;
 use crate::wire::answers::Refusal;
 use crate::wire::ws::Stamper;
@@ -105,7 +108,7 @@ pub enum RunState {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct Studies(pub Vec<StudyRun>);
 
-/// A table as its run reads it; the table itself, once stored, at
+/// A table as its run reads it; the table itself, as far as it is read, at
 /// `GET /read/desk/<id>/tables/<table>`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct TableRun {
@@ -165,6 +168,9 @@ pub struct Runs {
     kept: Arc<Mutex<HashMap<String, Current>>>,
     /// Each kept view's file that did not read, warned of once.
     unread: Arc<Mutex<HashSet<PathBuf>>>,
+    /// What a layout read says of each desk's stored studies and tables, by
+    /// its directory; empty until it is first read ([`Self::shelf`]).
+    shelves: Arc<Mutex<HashMap<PathBuf, Slot>>>,
     /// The stored tables an alert reads, each dropped as it is computed again.
     reach: crate::reach::Reach,
     /// Where each run's progress and end are framed; `None` frames nothing.
@@ -183,6 +189,7 @@ impl Default for Runs {
             playbooks: Arc::default(),
             kept: Arc::default(),
             unread: Arc::default(),
+            shelves: Arc::default(),
             reach: crate::reach::Reach::default(),
             changes: None,
             // A test waits for the run, however slow the machine.
@@ -266,6 +273,10 @@ struct Current {
     again: bool,
 }
 
+/// One desk's shelf, `None` until it is read; held while it is, so a write
+/// meanwhile lands on what was read before it.
+type Slot = Arc<Mutex<Option<Arc<Shelf>>>>;
+
 /// Each playbook run since Taji started, by id, with its desk.
 type Playbooks = HashMap<String, (DeskId, Arc<Mutex<Playing>>)>;
 
@@ -279,6 +290,10 @@ struct Held {
 struct HeldTable {
     desk: DeskId,
     run: TableRun,
+    /// The table so far, while it runs.
+    read: Option<Table>,
+    /// What a Keep asked before it was first stored.
+    due: Option<Due>,
     cancel: bool,
 }
 
@@ -316,6 +331,55 @@ impl Runs {
 
     fn kept(&self) -> MutexGuard<'_, HashMap<String, Current>> {
         self.kept.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn shelves(&self) -> MutexGuard<'_, HashMap<PathBuf, Slot>> {
+        self.shelves.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What the studies and tables stored under `dir`, a desk's directory,
+    /// say: read off disk once, then as each run stores one.
+    #[must_use]
+    pub fn shelf(&self, dir: &Path) -> Arc<Shelf> {
+        let slot = self.shelves().entry(dir.to_owned()).or_default().clone();
+        let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        (slot.get_or_insert_with(|| Arc::new(Shelf::load(dir)))).clone()
+    }
+
+    /// [`Self::shelf`] of each of `dirs` in turn, on a thread of its own.
+    pub fn shelve(&self, dirs: Vec<PathBuf>) {
+        let runs = self.clone();
+        std::thread::Builder::new()
+            .name("taji-shelves".into())
+            .spawn(move || {
+                for dir in dirs {
+                    let _ = runs.shelf(&dir);
+                }
+            })
+            .expect("spawn the shelves' read");
+    }
+
+    /// Drops the shelf of `dir`, deleted with its desk.
+    pub fn unshelve(&self, dir: &Path) {
+        self.shelves().remove(dir);
+    }
+
+    /// `put` on the shelf of `dir`, where it was read.
+    fn reshelve(&self, dir: &Path, put: impl FnOnce(&mut Shelf)) {
+        let Some(slot) = self.shelves().get(dir).cloned() else {
+            return;
+        };
+        let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(shelf) = slot.as_mut() {
+            put(Arc::make_mut(shelf));
+        }
+    }
+
+    /// The study `id` just written under `dir`, on its shelf before a frame
+    /// says it moved.
+    fn restudied(&self, dir: &Path, id: &str) {
+        let read = shelf::study(dir, id);
+        self.reshelve(dir, |shelf| shelf.put_study(id, read));
     }
 
     /// `changed desk/<desk>/<what>/<id>`, where runs are framed.
@@ -382,30 +446,25 @@ impl Runs {
         compute: impl FnOnce(&table::Context) -> Result<Table, String>,
     ) -> Result<Table, String> {
         let (id, going) = (RefCell::new(None), Cell::new(true));
-        let progress = |tid: &str, done: usize, of: usize| {
-            let mut held = self.tables();
+        let progress = |table: &Table, reading: Reading| {
+            let read = Table {
+                reading: Some(reading),
+                ..table.clone()
+            };
             if id.borrow().is_none() {
-                *id.borrow_mut() = Some(tid.to_owned());
-                started(tid);
-                let run = TableRun {
-                    id: tid.to_owned(),
-                    state: RunState::Running,
-                    done,
-                    of,
-                    reason: None,
-                };
-                held.insert(
-                    tid.to_owned(),
-                    HeldTable {
-                        desk: setup.desk,
-                        run,
-                        cancel: false,
-                    },
-                );
+                *id.borrow_mut() = Some(table.id.clone());
+                self.begun(setup, &read, reading);
+                // Its view opens on the loop, which reads the runs: no lock of theirs is held here.
+                started(&table.id);
             }
-            let held = held.get_mut(tid).expect("held from its first progress");
-            held.run.done = done;
-            going.set(!held.cancel);
+            {
+                let mut held = self.tables();
+                let held = (held.get_mut(&table.id)).expect("held from its first progress");
+                held.run.done = reading.done;
+                held.read = Some(read);
+                going.set(!held.cancel);
+            }
+            self.changed(setup.desk, "tables", &table.id);
             going.get()
         };
         let cx = table::Context {
@@ -425,20 +484,63 @@ impl Runs {
         };
         // Stored and framed under the runs' lock: a read its frame wakes finds the run ended.
         let mut held = self.tables();
+        let held = held.get_mut(&id).expect("held from its first progress");
+        held.read = None;
         let computed = computed.and_then(|mut table| {
+            table.due = held.due.unwrap_or(table.due);
             self.store(setup.desk, &setup.dir, &mut table)
                 .map(|()| table)
         });
-        let run = &mut held.get_mut(&id).expect("held from its first progress").run;
+        let run = &mut held.run;
         match &computed {
             Ok(_) if going.get() => run.state = RunState::Done,
             Ok(_) => run.state = RunState::Cancelled,
             Err(why) => {
                 run.state = RunState::Failed;
                 run.reason = Some(why.clone());
+                self.changed(setup.desk, "tables", &id);
             }
         }
         computed
+    }
+
+    /// `table`, its universe just read, held running on `setup`'s desk, and
+    /// on its shelf where it was never stored: a pane on it has its title.
+    fn begun(&self, setup: &Setup, table: &Table, Reading { done, of }: Reading) {
+        let _ = self.shelf(&setup.dir);
+        self.reshelve(&setup.dir, |shelf| {
+            if shelf.table(&table.id).is_none() {
+                shelf.put_table(table);
+            }
+        });
+        let run = TableRun {
+            id: table.id.clone(),
+            state: RunState::Running,
+            done,
+            of,
+            reason: None,
+        };
+        let held = HeldTable {
+            desk: setup.desk,
+            run,
+            read: Some(table.clone()),
+            due: None,
+            cancel: false,
+        };
+        self.tables().insert(table.id.clone(), held);
+    }
+
+    /// `desk`'s table `id`: as stored under `dir`, else, while its first run
+    /// reads, as far as it is read.
+    #[must_use]
+    pub fn read_table(&self, desk: DeskId, dir: &Path, id: uuid::Uuid) -> Option<Table> {
+        // Held first: a run that ends in between is stored by then.
+        let read = {
+            let held = self.tables();
+            (held.get(&id.to_string()).filter(|held| held.desk == desk))
+                .and_then(|held| held.read.clone())
+        };
+        stored(dir, id).or(read)
     }
 
     /// `table` stored on `desk` under `dir`, the copy [`Self::reach`] holds
@@ -454,6 +556,7 @@ impl Runs {
             table.due = was.due;
         }
         table.store(dir)?;
+        self.reshelve(dir, |shelf| shelf.put_table(table));
         self.reach.computed(desk, &table.id);
         self.changed(desk, "tables", &table.id);
         self.verdict_moved(desk);
@@ -641,6 +744,7 @@ impl Runs {
             (Err(why), Some(id)) => self.end(&setup.dir, &id, Err(why), began),
             (Err(why), None) => return Err(why),
         };
+        self.restudied(&setup.dir, &ended.id);
         self.changed(setup.desk, "studies", &ended.id);
         self.verdict_moved(setup.desk);
         Ok(ended)
@@ -701,6 +805,7 @@ impl Runs {
         if let Some(held) = self.lock().get_mut(id) {
             held.run = kept.clone();
         }
+        self.restudied(&setup.dir, id);
         self.changed(setup.desk, "studies", id);
         self.verdict_moved(setup.desk);
         Ok(kept)
@@ -736,10 +841,12 @@ impl Runs {
                 self.changed(desk, "studies", id);
             }
             Kept::Table(id) => {
-                let _held = self.tables();
+                let mut held = self.tables();
                 let path = dir.join(TABLES).join(format!("{id}.json"));
                 if path.is_file() {
                     stamp(&path, None, due)?;
+                } else if let Some(held) = held.get_mut(id).filter(|held| held.desk == desk) {
+                    held.due = Some(due);
                 }
                 self.changed(desk, "tables", id);
             }
@@ -1004,14 +1111,21 @@ pub fn studies(dir: &Path) -> Vec<(i64, StudyRun)> {
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
         .filter_map(|path| {
-            let read = read_stored::<serde_json::Value>(&path).and_then(|body| {
-                let at = body["at_utc"].as_i64().ok_or("no at_utc")?;
-                Ok((at, stored_run(body)?))
-            });
-            read.map_err(|e| log::warn!("runs: skipping {} ({e})", path.display()))
+            (read_stored(&path).and_then(ran))
+                .map_err(|e| log::warn!("runs: skipping {} ({e})", path.display()))
                 .ok()
         })
         .collect()
+}
+
+/// When the study stored as `body` last ran, UTC seconds, and the study as
+/// [`stored_run`] reads it.
+///
+/// # Errors
+/// A body that is no study.
+pub(super) fn ran(body: serde_json::Value) -> Result<(i64, StudyRun), String> {
+    let at = body["at_utc"].as_i64().ok_or("no at_utc")?;
+    Ok((at, stored_run(body)?))
 }
 
 /// The spec of the study `id` stored under `dir`. One that does not read is
@@ -1032,7 +1146,7 @@ pub fn spec(dir: &Path, id: &str) -> Option<Spec> {
 pub struct StoredSpec(pub Result<Spec, Refusal>);
 
 impl StoredSpec {
-    fn of(body: serde_json::Value) -> Self {
+    pub(super) fn of(body: serde_json::Value) -> Self {
         Self(serde_json::from_value(body).map_err(|_| unread()))
     }
 }
@@ -1218,7 +1332,7 @@ fn stamp(path: &Path, kept: Option<i64>, due: Due) -> Result<(), String> {
 
 /// A study or table stored by an earlier run of Taji, as it ended; one that
 /// does not read is logged and skipped.
-fn stored_file<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+pub(super) fn stored_file<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
     read_stored(path)
         .map_err(|e| log::warn!("runs: skipping {} ({e})", path.display()))
         .ok()
@@ -1777,8 +1891,18 @@ mod tests {
         assert_eq!(variants, [2, 3, 4]);
     }
 
-    /// A plane whose every read waits on its gate, then is refused.
-    struct Gated(Mutex<mpsc::Receiver<()>>);
+    /// A plane whose every read tells `reading`, waits on its gate, then is refused.
+    struct Gated {
+        gate: Mutex<mpsc::Receiver<()>>,
+        reading: mpsc::Sender<()>,
+    }
+
+    /// A [`Gated`] plane, what opens it a read at a time, and what hears each begin.
+    fn gated() -> (Arc<Gated>, mpsc::Sender<()>, mpsc::Receiver<()>) {
+        let ((open, gate), (reading, begun)) = (mpsc::channel(), mpsc::channel());
+        let gate = Mutex::new(gate);
+        (Arc::new(Gated { gate, reading }), open, begun)
+    }
 
     #[async_trait::async_trait]
     impl HistoryPlane for Gated {
@@ -1789,7 +1913,8 @@ mod tests {
             _: i64,
         ) -> Result<Result<taji_brokerage::Answer, taji_brokerage::Miss>, taji_brokerage::ReadError>
         {
-            let _ = (self.0.lock().unwrap()).recv_timeout(HANG);
+            let _ = self.reading.send(());
+            let _ = (self.gate.lock().unwrap()).recv_timeout(HANG);
             Err(taji_brokerage::ReadError::Vendor {
                 tried: Vec::new(),
                 provider: taji_alpaca::provider(),
@@ -1801,14 +1926,14 @@ mod tests {
     #[test]
     fn a_table_counts_its_symbols_and_a_cancel_leaves_the_rest_unread() {
         let (desk, dir) = (DeskId::new(), tempfile::tempdir().unwrap());
-        let (open, gate) = mpsc::channel::<()>();
+        let (plane, open, begun) = gated();
         let mut setup = setup(
             desk,
             dir.path(),
             1_765_000_000,
             Box::new(|_: &SubscriptionKey, _, _| Ok(Vec::new().into())),
         );
-        setup.hub = Arc::new(Gated(Mutex::new(gate)));
+        setup.hub = plane;
         let spec: table::Spec = serde_json::from_value(json!({
             "universe": {"list": ["equity:SIMA", "equity:SIMB"]},
             "columns": ["last"],
@@ -1821,6 +1946,8 @@ mod tests {
             running.table(&setup, &Lane::start(), spec, &told)
         });
         let id = heard.recv_timeout(HANG).expect("started");
+        // Cancelled before its first read begins, a table reads none.
+        begun.recv_timeout(HANG).expect("the first read");
         let run = runs.cancel_table(desk, &id).expect("running");
         assert_eq!((run.state, run.done, run.of), (RunState::Running, 0, 2));
         open.send(()).expect("the first read waits");
@@ -1835,6 +1962,70 @@ mod tests {
         assert_eq!(stored(dir.path(), id.parse().unwrap()), Some(table));
         let again = runs.cancel_table(desk, &id).expect_err("ended");
         assert_eq!(again.status, 409);
+    }
+
+    /// While it runs a table reads as far as it is read, each symbol framed; a
+    /// Keep before it is stored holds once it is.
+    #[test]
+    fn a_running_table_reads_its_rows_so_far() {
+        let (desks, _) = crate::tree::tests::stack_with_pane("equity:SIMA");
+        let row = desks.active().expect("a Desk");
+        let (desk, dir) = (row.id, tempfile::tempdir().unwrap());
+        let (plane, open, _begun) = gated();
+        let mut setup = setup(
+            desk,
+            dir.path(),
+            1_765_000_000,
+            Box::new(|_: &SubscriptionKey, _, _| Ok(Vec::new().into())),
+        );
+        setup.hub = plane;
+        let spec: table::Spec = serde_json::from_value(json!({
+            "universe": {"list": ["equity:SIMA", "equity:SIMB", "equity:SIMC"]},
+            "columns": ["last"],
+        }))
+        .expect("a table spec");
+        let changes = Stamper::booted();
+        let mut frames = changes.subscribe();
+        let (runs, (told, heard)) = (Runs::framing(changes), mpsc::channel());
+        let tree = crate::tree::Tree::from_desk(row)
+            .with_studies(runs.clone())
+            .with_path(Some(dir.path().to_path_buf()));
+        let running = runs.clone();
+        let computing = std::thread::spawn(move || {
+            let told = |id: &str| drop(told.send(id.to_owned()));
+            running.table(&setup, &Lane::start(), spec, &told)
+        });
+        let id = heard.recv_timeout(HANG).expect("started");
+        let path = format!("desk/{desk}/tables/{id}");
+        let read = || tree.read(&path).expect("read as it runs");
+        let symbols = |table: &Value| -> Vec<Value> {
+            let rows = table["rows"].as_array().expect("rows").iter();
+            rows.map(|row| row["symbol"].clone()).collect()
+        };
+        assert_eq!(read()["reading"], json!({"done": 0, "of": 3}));
+        let title = (runs.shelf(dir.path()).table(&id)).and_then(|held| held.title.clone());
+        assert_eq!(title.as_deref(), Some("3 symbols: Last"));
+        let kept = Kept::Table(id.clone());
+        runs.keep(desk, dir.path(), &kept, 1_765_000_000, Due::PreOpen)
+            .expect("kept as it runs");
+        for done in 1..=2 {
+            open.send(()).expect("the read waits");
+            until("the symbol is read", || {
+                read()["reading"]["done"] == json!(done)
+            });
+            let so_far = &["equity:SIMA", "equity:SIMB"][..done];
+            assert_eq!(symbols(&read()), so_far);
+        }
+        open.send(()).expect("the last read waits");
+        let table = computing.join().unwrap().expect("computed");
+        let whole = read();
+        assert_eq!(whole["reading"], Value::Null);
+        assert_eq!(whole["due"], "pre_open");
+        assert_eq!(symbols(&whole).len(), 3);
+        assert_eq!(whole, crate::wire::to_wire(table));
+        // Its start, the Keep, each symbol, its store.
+        let framed = drained(&mut frames).into_iter().filter(|at| *at == path);
+        assert_eq!(framed.count(), 6);
     }
 
     /// A table computed for the first time frames the layout, badge and
@@ -2052,11 +2243,19 @@ mod tests {
         assert_eq!(read.refused, Some(older()));
     }
 
+    /// The shelf `runs` hold of `dir` is what its files say.
+    fn shelved(runs: &Runs, dir: &Path) {
+        assert_eq!(
+            format!("{:?}", runs.shelf(dir)),
+            format!("{:?}", Shelf::load(dir))
+        );
+    }
+
     /// A study's end frames what it moved: the layout, badge and catalog,
     /// once each after its last `studies` frame. Kept and run again with
     /// every read failing (offline), it keeps the card it had and frames them
     /// again, says when and why the run again measured nothing, and is due
-    /// again at the next close.
+    /// again at the next close. The desk's shelf follows each write.
     #[test]
     fn a_study_end_frames_what_it_moved_and_a_run_again_that_measures_nothing_restores_its_card() {
         let (desk, dir) = (DeskId::new(), tempfile::tempdir().unwrap());
@@ -2070,6 +2269,7 @@ mod tests {
         let changes = Stamper::booted();
         let mut frames = changes.subscribe();
         let runs = Runs::framing(changes);
+        shelved(&runs, dir.path());
         let good = bars.clone();
         let first = (runs.study(
             &setup(
@@ -2087,6 +2287,8 @@ mod tests {
         .expect("runs");
         let card = first.card.clone().expect("a card");
         assert_eq!(card.symbols, ["equity:SIMA"]);
+        assert!(runs.shelf(dir.path()).study(&first.id).is_some());
+        shelved(&runs, dir.path());
         let verdict: Vec<String> = ["layout", "badge", "catalog"]
             .iter()
             .map(|what| format!("desk/{desk}/{what}"))
@@ -2110,6 +2312,7 @@ mod tests {
             Err(Unread {
                 why: "offline".into(),
                 tried: Vec::new(),
+                unserved: false,
             })
         };
         runs.refresh(
@@ -2129,6 +2332,7 @@ mod tests {
                 "{reason}"
             );
         }
+        shelved(&runs, dir.path());
         let paths = drained(&mut frames);
         for what in &verdict {
             let n = paths.iter().filter(|p| *p == what).count();
@@ -2209,6 +2413,7 @@ mod tests {
                         crate::stock_panes::TABLE.into(),
                     ),
                     props,
+                    unread: None,
                 })
             });
             grid.set_workspace_layout(taji_pane_layout::Tree::single(1))
@@ -2345,7 +2550,8 @@ mod tests {
     }
 
     /// A playbook's rank step stores its table again: the held copy an alert
-    /// reads is dropped with it, so a rank alert reads the ranked cell.
+    /// reads is dropped with it, so a rank alert reads the ranked cell, and the
+    /// desk's shelf holds the table ranked.
     #[test]
     fn a_playbooks_rank_drops_the_table_an_alert_holds() {
         let (desk, dir) = (DeskId::new(), tempfile::tempdir().unwrap());
@@ -2370,9 +2576,11 @@ mod tests {
             crate::reach::cell(&held, crate::reach::RANK, "equity:AAPL").map(|cell| cell.value)
         };
         assert_eq!(rank_of(&runs), None, "unranked as computed");
+        shelved(&runs, dir.path());
         let by = serde_json::from_value(json!({"of": "t", "weights": {"gap": 1}})).unwrap();
         runs.rank(desk, dir.path(), &mut table, by).expect("ranks");
         assert_eq!(rank_of(&runs), Some(1.0));
+        shelved(&runs, dir.path());
     }
 
     /// A plane serving [`daily`]'s bars for every symbol.
@@ -2487,14 +2695,14 @@ mod tests {
         let changes = Stamper::booted();
         let mut frames = changes.subscribe();
         let runs = Runs::framing(changes);
-        let (open, gate) = mpsc::channel::<()>();
+        let (plane, open, _begun) = gated();
         let mut setup = setup(
             desk,
             dir.path(),
             now,
             Box::new(|_: &SubscriptionKey, _, _| Ok(Vec::new().into())),
         );
-        setup.hub = Arc::new(Gated(Mutex::new(gate)));
+        setup.hub = plane;
         runs.first(setup, views.to_vec());
         until("the table runs", || {
             runs.table_run(desk, &t)

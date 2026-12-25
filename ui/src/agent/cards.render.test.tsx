@@ -1,15 +1,25 @@
 import { answered, press, registerDom, until } from "@taji/kit/test/dom";
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import type { LayoutNode } from "@taji/kit/shell/layout";
 
 registerDom("http://localhost/app/");
+// The clock a button that just changed holds its press by, moved by hand.
+let clock = 0;
+spyOn(performance, "now").mockImplementation(() => clock);
+globalThis.ResizeObserver = class {
+  observe() {}
+  disconnect() {}
+  unobserve() {}
+} as unknown as typeof ResizeObserver;
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { QueryClientProvider } = await import("@tanstack/react-query");
 const { queryClient: client } = await import("@taji/plugin/window");
 const host = await import("@taji/plugin/host");
-host.register([{ id: "cards-stub", panes: [{ kind: "chain", label: "Option chain", Icon: () => <svg data-icon="chain" />, Body: () => null }] }]);
+host.register([{ id: "cards-stub", panes: [{ kind: "chain", label: "Option chain", Icon: () => <svg data-icon="chain" />, Body: () => null }, { kind: "taji.view", label: "View", Icon: () => <svg data-icon="view" />, Body: ({ place }) => <p data-eid="view.body">{place}</p> }] }]);
 const { PaneCard } = await import("./cards");
+const { default: Answers } = await import("../shell/Answers");
+const { useNode } = await import("@taji/plugin");
 
 const DESK = "d";
 const LAYOUT: LayoutNode = {
@@ -30,6 +40,12 @@ let mount: HTMLElement;
 let root: ReturnType<typeof createRoot>;
 
 const FIRST = { id: 1, name: "Layout 1", active: true, symbol: null, timeframe: null, panes: [1, 7] };
+
+/** The desk's answers over the canvas, beside the card. */
+function Beside() {
+  const node = useNode<LayoutNode>(`desk/${DESK}/layout`).data;
+  return node?.answers ? <Answers deskId={DESK} node={node} canvas={{ w: 1200, h: 800 }} right={1200} /> : null;
+}
 
 /** The kernel's refusals by verb path, each taken once. */
 const refusals = new Map<string, unknown>();
@@ -55,6 +71,7 @@ async function draw(call: string, posted: typeof ADD, layout = LAYOUT, rows = [a
     root.render(
       <QueryClientProvider client={client}>
         <PaneCard deskId={DESK} call={call} posted={posted} />
+        <Beside />
       </QueryClientProvider>,
     ),
   );
@@ -99,7 +116,7 @@ test("a refused Show says the kernel's words on its card", async () => {
   refusals.set(`desk/${DESK}/layout/focus_pane`, { error: "gone", reason: "That pane is no longer on the desk." });
   const at = await draw("t1", ADD);
   await show(at, 1);
-  expect(at.querySelector('[data-eid="agent.pane.said"]')!.textContent).toBe("409 · gone: That pane is no longer on the desk.");
+  expect(at.querySelector('[data-eid="agent.pane.said"]')!.textContent).toBe("That pane is no longer on the desk.");
 });
 
 test("a tool call no acted row names draws no card", async () => {
@@ -116,6 +133,23 @@ test("a pane on the desk's second layout has Show, which picks that layout, then
     [`desk/${DESK}/layouts/pick`, { id: 2 }],
     [`desk/${DESK}/layout/focus_pane`, { pane_id: 7 }],
   ]);
+});
+
+test("a view draws in its open answer alone, in the card once that is collapsed, and Pop out opens it again", async () => {
+  const answer = { pane_id: 7, kind: "taji.view", props: {}, title: "What it is worth", chat: null, at_utc: 1, last_focus_utc: 1, lease: null };
+  const held = { ...LAYOUT, panes: [LAYOUT.panes[0]!], answers: [answer], shown: 7 } as LayoutNode;
+  const add = { ...ADD, body: { kind: "taji.view" } } as unknown as typeof ADD;
+  const at = await draw("t1", add, held, [acted("t1")], [{ ...FIRST, panes: [1] }]);
+  const drawn = () => [...at.querySelectorAll('[data-eid="view.body"]')].map((body) => body.textContent);
+  const card = () => at.querySelector('[data-eid="agent.pane.card"]')!.textContent;
+  expect([drawn(), card()]).toEqual([["d/7"], "What it is worthShow"]);
+  clock += 500;
+  await press(at.querySelector('[data-eid="answer.collapse"]')!);
+  expect([drawn(), card()]).toEqual([["d/7/card"], "What it is worthKeepPop out"]);
+  held.answers = [{ ...answer, last_focus_utc: 2 }] as LayoutNode["answers"];
+  await show(at, 1);
+  expect(posts[0]!.body).toEqual({ pane_id: 7 });
+  expect([drawn(), card()]).toEqual([["d/7"], "What it is worthShow"]);
 });
 
 test("a pane no layout holds says Closed in place of Show", async () => {

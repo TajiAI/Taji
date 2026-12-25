@@ -1497,7 +1497,8 @@
                     "min_size",
                     "grid",
                     "where",
-                    "sort_by"
+                    "sort_by",
+                    "calc"
                   ]
                 }
               }
@@ -2319,7 +2320,7 @@
       ]
     },
     "ReadAsk": {
-      "description": "A read call's body: one item's ask of a product. Every key is always present.",
+      "description": "A read call's body: one item's ask of a product. Every key but bodies is always present.",
       "type": "object",
       "properties": {
         "source": {
@@ -2362,6 +2363,13 @@
         },
         "words": {
           "description": "The product's other words, as asked.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "bodies": {
+          "description": "Recorded vendor response bodies, keyed by file name; sent by the expected-answer check alone, absent in live reads.",
           "type": "object",
           "additionalProperties": {
             "type": "string"
@@ -2980,7 +2988,7 @@
       "additionalProperties": false
     },
     "EarningsRow": {
-      "description": "An earnings row: one report of the asked equity, as the vendor states it. The kernel adds item, name, primary, provider, revenue_estimate_provider, revenue_actual_provider, eps_surprise, eps_surprise_pct, revenue_surprise and revenue_surprise_pct; a row stating any of them is refused.",
+      "description": "An earnings row: one report of the asked equity, as the vendor states it. The kernel adds item, name, primary, provider, revenue_estimate_provider and revenue_actual_provider; a row stating any of them is refused. It works out each surprise a row leaves out.",
       "type": "object",
       "properties": {
         "symbol": {
@@ -3060,6 +3068,38 @@
         },
         "revenue_actual": {
           "description": "A decimal string, in whole US dollars: the reported revenue; null until reported.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "eps_surprise": {
+          "description": "A decimal string: actual less estimate EPS; absent or null where the vendor states none, and the kernel works it out.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "eps_surprise_pct": {
+          "description": "A decimal string: that over the estimate's magnitude, in percent (`5` is 5%); absent or null where the vendor states none, and the kernel works it out.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "revenue_surprise": {
+          "description": "A decimal string: actual less estimate revenue, in US dollars; absent or null where the vendor states none, and the kernel works it out.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+        },
+        "revenue_surprise_pct": {
+          "description": "A decimal string: that over the estimate's magnitude, in percent; absent or null where the vendor states none, and the kernel works it out.",
           "type": [
             "string",
             "null"
@@ -5540,7 +5580,7 @@
       ]
     },
     "FrameAsk": {
-      "description": "A message a framed half sends on its /ws/market: get, one read of product with query as GET /get/<product> takes it, or stream, a subscription, each answered under its id; unsubscribe ends one. A get or stream of a product neither its own [[products]] nor [grants] reads names, or one carrying refresh, is answered FrameRefusal and never sent.",
+      "description": "A message a framed half sends on its /ws/market: get, one read of product with query as GET /get/<product> takes it, or stream, a subscription, each answered under its id; unsubscribe ends one. A stream of a product neither its own [[products]] nor [grants] reads names, or one carrying refresh, is answered FrameRefusal and never sent; a get of one, itself or under a sum, the kernel refuses the same way.",
       "oneOf": [
         {
           "type": "object",
@@ -5618,10 +5658,7 @@
           "type": "object",
           "properties": {
             "error": {
-              "enum": [
-                "grant",
-                "scope"
-              ]
+              "const": "scope"
             },
             "reason": {
               "type": "string"
@@ -5641,6 +5678,233 @@
         "error"
       ],
       "additionalProperties": false
+    },
+    "By": {
+      "description": "Who vouches for an expected answer.",
+      "enum": [
+        "trader",
+        "hand",
+        "last"
+      ],
+      "type": "string"
+    },
+    "ExpectedBar": {
+      "description": "One bar of an indicator's expected answer: `[time, open, high, low, close, volume]`, its time the open in UTC seconds.",
+      "maxItems": 6,
+      "minItems": 6,
+      "prefixItems": [
+        {
+          "type": "integer"
+        },
+        {
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        {
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        {
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        {
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        {
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number"
+          ]
+        }
+      ],
+      "type": "array"
+    },
+    "ExpectedValue": {
+      "additionalProperties": false,
+      "description": "One bar's expected value in an indicator's expected answer.",
+      "properties": {
+        "at": {
+          "description": "The bar's open, UTC seconds; for a daily or longer bar, any time on its UTC date.",
+          "type": "integer"
+        },
+        "value": {
+          "description": "Expected value: text (`\"1.50\"`), whose last digit is kept, or a whole number; `null` for na.",
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "at"
+      ],
+      "type": "object"
+    },
+    "IndicatorAnswer": {
+      "additionalProperties": false,
+      "description": "One expected-answer case for a written indicator, an item of `expected` in its `<N>.expected.json`.",
+      "properties": {
+        "bars": {
+          "description": "Synthetic bars to run the indicator on.",
+          "items": {
+            "$ref": "#/$defs/ExpectedBar"
+          },
+          "type": "array"
+        },
+        "by": {
+          "$ref": "#/$defs/By",
+          "description": "Provenance of the expected answer."
+        },
+        "name": {
+          "description": "Case name, `[a-z0-9-]{1,64}`.",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": true,
+          "default": {},
+          "description": "Parameters passed to the indicator.",
+          "type": "object"
+        },
+        "plot": {
+          "default": null,
+          "description": "Plot name; unset selects the indicator's only plot.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "said": {
+          "description": "One line of 1 to 200 characters explaining where the answer came from.",
+          "type": "string"
+        },
+        "symbol": {
+          "description": "The item, `kind:key`.",
+          "type": "string"
+        },
+        "timeframe": {
+          "description": "Bar interval word (`15m`, `D`).",
+          "type": "string"
+        },
+        "tol": {
+          "default": null,
+          "description": "Explicit numeric tolerance; unset uses half a unit of the finest fractional digit.",
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number",
+            "null"
+          ]
+        },
+        "values": {
+          "description": "Expected plot values at named bar opens.",
+          "items": {
+            "$ref": "#/$defs/ExpectedValue"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "symbol",
+        "timeframe",
+        "bars",
+        "by",
+        "said",
+        "values"
+      ],
+      "type": "object"
+    },
+    "PluginAnswer": {
+      "additionalProperties": false,
+      "description": "One plugin case's `expected/<case>/answer.json`.",
+      "properties": {
+        "by": {
+          "$ref": "#/$defs/By",
+          "description": "Provenance of the expected answer."
+        },
+        "from": {
+          "default": null,
+          "description": "UTC seconds, inclusive; null is open.",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "product": {
+          "description": "Bare `[[products]]` name, so a fork keeps it.",
+          "type": "string"
+        },
+        "rows": {
+          "description": "Expected rows; unnamed rows and columns are not judged. A figure is text (`\"1.50\"`), whose last digit is kept, or a whole number; an instant is an integer.",
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "said": {
+          "description": "One line of 1 to 200 characters explaining where the answer came from.",
+          "type": "string"
+        },
+        "symbol": {
+          "default": null,
+          "description": "The item, `kind:key`; absent or null where the read names no item.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to": {
+          "default": null,
+          "description": "UTC seconds, exclusive; null is open.",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tol": {
+          "default": null,
+          "description": "Explicit numeric tolerance; unset uses half a unit of the finest fractional digit in that column.",
+          "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+          "type": [
+            "string",
+            "number",
+            "null"
+          ]
+        },
+        "words": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "The product's other query words.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "product",
+        "by",
+        "said",
+        "rows"
+      ],
+      "type": "object"
     },
     "StrategyAction": {
       "enum": [
@@ -7336,6 +7600,21 @@
           "type": "string"
         },
         {
+          "const": "estimates",
+          "description": "Analysts' consensus as it stands: one row per symbol, period and line.",
+          "type": "string"
+        },
+        {
+          "const": "ratings",
+          "description": "Analysts' rating and price target changes: one row per firm's action.",
+          "type": "string"
+        },
+        {
+          "const": "transcripts",
+          "description": "A company's earnings calls: one row per call, or, of the `call` named,\none per speaker's turn.",
+          "type": "string"
+        },
+        {
           "const": "search",
           "description": "Symbols and roots by text, else (no `search` word) the tradable\nmembers of a symbol list or of whole exchanges in listing order, or a\nfuture root's dated contracts: one row per member.",
           "type": "string"
@@ -7387,7 +7666,7 @@
         },
         {
           "const": "constituents",
-          "description": "An index's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
+          "description": "An index's or a fund's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
           "type": "string"
         },
         {

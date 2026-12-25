@@ -211,7 +211,7 @@ You see the binding's node, whose last segment is its id, and `seq`, the number 
 ```json file="examples/first-plugin/bind.json"
 {
   "node": "desk/01a241ad-34c0-75ea-b767-427c00000002/chart/1/indicators/01a241ad-34c0-7dfe-af99-50df00000004",
-  "seq": 1796398200000025
+  "seq": 1796398200000033
 }
 ```
 

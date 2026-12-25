@@ -78,6 +78,30 @@ impl Transform {
     }
 }
 
+/// What a calendar's figure states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Measure {
+    /// A percent.
+    Percent,
+    /// How many, in ones: `8.863 M` is 8863000.
+    Count,
+    /// A level in ones, its source not saying whether it counts or is money.
+    Level,
+}
+
+impl Measure {
+    /// Its word on a row.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Percent => "percent",
+            Self::Count => "count",
+            Self::Level => "level",
+        }
+    }
+}
+
 /// One row of the economic calendar, its figures its source's text.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Event {
@@ -87,7 +111,7 @@ pub struct Event {
     pub country: String,
     /// When it is released, UTC seconds.
     pub time: i64,
-    /// The period it states: `Oct`, `Q3`, `N/A`.
+    /// The period it states: `Oct`, `Q3`, `Oct/10` (the week to that day), `N/A`.
     pub period: Option<String>,
     /// The released value.
     pub actual: Option<String>,
@@ -97,6 +121,27 @@ pub struct Event {
     pub prior: Option<String>,
     /// The previous release's value as revised.
     pub revised_from: Option<String>,
+    /// What its figures state, where its source says.
+    #[serde(default)]
+    pub measure: Option<Measure>,
+}
+
+impl Event {
+    /// Its figures, each stated as so many times `ones`, in ones.
+    #[must_use]
+    pub fn counted(mut self, ones: Decimal) -> Self {
+        for figure in [
+            &mut self.actual,
+            &mut self.estimate,
+            &mut self.prior,
+            &mut self.revised_from,
+        ] {
+            let stated: Option<Decimal> = figure.as_ref().and_then(|text| text.parse().ok());
+            *figure = stated.map(|stated| (stated * ones).normalize().to_string());
+        }
+        self.measure = Some(Measure::Count);
+        self
+    }
 }
 
 /// One observation date to its value at each vintage; `None` is a value the
@@ -124,6 +169,18 @@ pub fn events_ask(first: NaiveDate, last: NaiveDate, countries: &[String]) -> Un
         (COUNTRIES, countries.join(",")),
     ]
     .into())
+}
+
+/// What [`events_ask`] asked; `None` for any other ask.
+#[must_use]
+pub fn events_asked(ask: &Unit) -> Option<(NaiveDate, NaiveDate, Vec<String>)> {
+    let word = |key: &str| ask.words.get(key).map(String::as_str);
+    let (first, last) = word(CALENDAR)?.split_once(',')?;
+    let countries = (word(COUNTRIES).unwrap_or_default().split(','))
+        .filter(|country| !country.is_empty())
+        .map(String::from)
+        .collect();
+    Some((first.parse().ok()?, last.parse().ok()?, countries))
 }
 
 /// The ask for the releases dated `first` through `last`.
@@ -171,6 +228,7 @@ pub fn event_row(event: &Event) -> Value {
         "estimate": event.estimate,
         "prior": event.prior,
         "revised_from": event.revised_from,
+        "measure": event.measure.map(Measure::word),
     })
 }
 
@@ -219,6 +277,7 @@ fn event(row: &Value) -> Option<Event> {
         estimate: text("estimate"),
         prior: text("prior"),
         revised_from: text("revised_from"),
+        measure: serde_json::from_value(row["measure"].clone()).ok()?,
     })
 }
 

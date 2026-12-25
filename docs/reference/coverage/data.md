@@ -22,6 +22,8 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | insider_trades | — / — / — | — / — / — | — / — / — | — / — / — | offered / — / — | — / — / — | — / — / — | — / — / — |
 | holdings | — / — / — | — / — / — | — / — / — | — / — / — | offered / — / — | — / — / — | — / — / — | — / — / — |
 | political_trades | — / — / — | — / — / — | — / — / — | sent / — / — | — / — / — | — / — / — | — / — / — | — / — / — |
+| estimates | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | sent / — / — |
+| ratings | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | — / — / — | sent / — / — |
 | search | sent / — / — | sent / — / — | — / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — | sent / — / — |
 | statistics | sent / — / — | sent / — / — | sent / — / — | sent / sent / — | sent / — / — | sent / — / — | — / — / — | — / — / — |
 | imbalance | — / — / — | — / — / — | sent / — / — | — / — / — | — / sent / — | — / sent / — | — / — / — | — / — / — |
@@ -63,6 +65,9 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | last | filled | filled | — | filled | — | filled | filled | filled |
 | last_conditions | filled | — | — | — | — | — | — | — |
 | volume | — | — | — | filled | — | — | — | — |
+| prev_close | — | filled | — | filled | — | — | filled | filled |
+| change | — | — | — | — | — | — | filled | filled |
+| change_pct | — | — | — | — | — | — | filled | filled |
 
 ## equity depth fields
 
@@ -135,8 +140,12 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | fiscal_period | filled | filled | — |
 | eps_estimate | filled | filled | filled |
 | eps_actual | filled | filled | filled |
+| eps_surprise | — | filled | — |
+| eps_surprise_pct | — | filled | filled |
 | revenue_estimate | — | filled | filled |
 | revenue_actual | — | filled | — |
+| revenue_surprise | — | filled | — |
+| revenue_surprise_pct | — | filled | — |
 | verified | filled | filled | — |
 | call_utc | filled | — | — |
 | call_url | filled | — | — |
@@ -169,6 +178,27 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | amount_min | filled |
 | amount_max | filled |
 | source | filled |
+
+## equity estimates fields
+
+| Field | yahoo |
+|---|---|
+| low | filled |
+| mean | filled |
+| high | filled |
+| analysts | filled |
+| unit | filled |
+
+## equity ratings fields
+
+| Field | yahoo |
+|---|---|
+| date | filled |
+| action | filled |
+| grade_from | filled |
+| grade_to | filled |
+| target_from | filled |
+| target_to | filled |
 
 ## equity search fields
 
@@ -334,15 +364,18 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 
 ## index quotes fields
 
-| Field | tradestation | robinhood-agentic | massive | ibkr | schwab |
-|---|---|---|---|---|---|
-| bid | filled | — | — | — | — |
-| ask | filled | — | — | — | — |
-| bid_size | filled | — | — | — | — |
-| ask_size | filled | — | — | — | — |
-| delayed | filled | — | filled | filled | filled |
-| halted | filled | — | — | — | — |
-| last | filled | filled | filled | filled | filled |
+| Field | tradestation | robinhood-agentic | massive | ibkr | schwab | yahoo |
+|---|---|---|---|---|---|---|
+| bid | filled | — | — | — | — | — |
+| ask | filled | — | — | — | — | — |
+| bid_size | filled | — | — | — | — | — |
+| ask_size | filled | — | — | — | — | — |
+| delayed | filled | — | filled | filled | filled | filled |
+| halted | filled | — | — | — | — | — |
+| last | filled | filled | filled | filled | filled | filled |
+| prev_close | filled | — | filled | — | filled | filled |
+| change | filled | — | filled | — | filled | filled |
+| change_pct | — | — | filled | — | filled | filled |
 
 ## index screener fields
 
@@ -450,6 +483,8 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | delayed | filled | — | filled | filled | filled |
 | halted | filled | — | — | — | filled |
 | last | filled | — | filled | filled | filled |
+| prev_close | filled | — | — | — | filled |
+| change | filled | — | — | — | filled |
 
 ## future depth fields
 
@@ -588,6 +623,9 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | halted | — | filled | — | — | — | — | filled | — |
 | last | filled | filled | — | — | filled | filled | filled | filled |
 | last_conditions | filled | — | — | — | — | — | — | — |
+| prev_close | — | filled | — | filled | filled | — | filled | — |
+| change | — | filled | — | — | filled | — | filled | — |
+| change_pct | — | — | — | — | filled | — | filled | — |
 
 ## option depth fields
 
@@ -741,6 +779,9 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | ask_size | filled | — | — | filled | filled | — |
 | delayed | filled | filled | — | filled | filled | filled |
 | last | filled | filled | — | filled | filled | filled |
+| prev_close | — | filled | — | filled | — | — |
+| change | — | filled | — | filled | — | — |
+| change_pct | — | — | — | filled | — | — |
 
 ## crypto depth fields
 
@@ -852,6 +893,8 @@ A cell is `<history> / <live> / <realtime>`, each `sent` (Taji reads it), `offer
 | delayed | filled | filled | filled |
 | halted | filled | — | filled |
 | last | filled | filled | filled |
+| prev_close | filled | — | filled |
+| change | filled | — | filled |
 
 ## future_option chains fields
 

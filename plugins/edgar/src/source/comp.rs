@@ -7,6 +7,7 @@ use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use taji_plugin::vendor::brokerage::reference::{executive_comp, knowable};
 use taji_plugin::vendor::brokerage::traits::Raw;
+use taji_plugin::vendor::filings::person;
 
 use super::Edgar;
 use super::filings::{indexed, knowable_at};
@@ -107,44 +108,6 @@ fn index_accepted(f: &crate::Filing) -> Option<i64> {
         .map(|at| at.timestamp())
 }
 
-/// The words that open an executive's title in a summary compensation table's
-/// name cell.
-const TITLE_WORDS: &str = "Executive Senior Vice President Chairman Chair Chief CEO CFO COO \
-    General Former Corporate Group Director Managing Principal Treasurer Secretary Controller EVP \
-    SVP Co-Founder Founder Interim Head Global";
-
-/// The person and their title off a name cell edgartools splits wherever the
-/// filing wraps it (`Sam B. Example Executive Vice` / `President and CEO
-/// Microsoft Commercial`): the name up to its first title word, each word's
-/// footnote mark (`Sample5`) dropped, the rest of the cell before `title`;
-/// `None` for a cell that opens with a title word, which names no one (MSFT's
-/// 2022 proxy, `Executive Vice`, its name in the row before).
-fn person(name: &str, title: Option<&str>) -> Option<(String, Option<String>)> {
-    let words: Vec<&str> = name
-        .split_whitespace()
-        .map(|w| w.trim_end_matches(|c: char| c.is_ascii_digit() || "*†‡§".contains(c)))
-        .filter(|w| !w.is_empty())
-        .collect();
-    let cut = words
-        .iter()
-        .position(|w| {
-            TITLE_WORDS
-                .split_whitespace()
-                .any(|t| t == w.trim_end_matches(','))
-        })
-        .unwrap_or(words.len());
-    if cut == 0 {
-        return None;
-    }
-    let rest = words[cut..].join(" ");
-    let title = match (rest.is_empty(), title) {
-        (true, title) => title.map(str::to_string),
-        (false, Some(title)) => Some(format!("{rest} {title}")),
-        (false, None) => Some(rest),
-    };
-    Some((words[..cut].join(" "), title))
-}
-
 /// The `executive_comp` rows `raw` (a [`read`] body) holds, each knowable at
 /// its header's acceptance, else the index's, else the end of its filing
 /// date, else `first_seen`. A row names the [`person`], none no row. A figure
@@ -229,8 +192,8 @@ mod tests {
 
     /// A row of Sam Example in its 2024 and 2025 proxies, the
     /// cell split two ways, and a footnote mark on a name: each row names the
-    /// person, the title the rest of the cell, the cell kept as filed; a cell
-    /// naming no one is no row.
+    /// person, the title the rest of the cell, none where no title is stated, the
+    /// cell kept as filed; a cell naming no one is no row.
     #[test]
     fn a_row_names_the_person_however_the_cell_splits() {
         let pay = |accession: &str, name: &str, title: &str| {
@@ -243,6 +206,9 @@ mod tests {
             pay("a-23", "Chris D. Sample5 Executive Vice", "President, Business Development"),
             pay("a-26", "Pat Example", "Chief Executive Officer"),
             pay("a-22", "Executive Vice", "President, Business Development"),
+            pay("a-27", "Pat Q. Example Chief Executive Officer", ""),
+            pay("a-28", "Pat Example5", ""),
+            pay("a-29", "Executive Vice", ""),
         ]});
         let rows = comp_rows(&raw, 1);
         let named: Vec<(&str, Option<&str>)> = rows
@@ -265,6 +231,8 @@ mod tests {
                     Some("Executive Vice President, Business Development")
                 ),
                 ("Pat Example", Some("Chief Executive Officer")),
+                ("Pat Q. Example", Some("Chief Executive Officer")),
+                ("Pat Example", None),
             ]
         );
     }

@@ -10,8 +10,8 @@ import {
   useIsMarkdownCodeBlock,
 } from "@assistant-ui/react-markdown";
 import remarkGfm from "remark-gfm";
-import { type FC, memo, useMemo, useRef } from "react";
-import type { TextMessagePartProps } from "@assistant-ui/react";
+import { type FC, memo, type PropsWithChildren, useDeferredValue, useMemo, useRef, useState } from "react";
+import { INTERNAL, TextMessagePartProvider, type TextMessagePartProps, useMessagePartText } from "@assistant-ui/react";
 import { CheckIcon, CopyIcon } from "lucide-react";
 
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
@@ -39,6 +39,65 @@ const useShallowStable = <T extends Record<string, unknown> | undefined>(
   return ref.current;
 };
 
+const { useSmooth, useSmoothStatus, withSmoothContextProvider } = INTERNAL;
+
+/** Taji: a line whose meaning reaches back over the blocks before it: a link's or footnote's definition, HTML. */
+const REACHES = /^[\s>*+\-\d.)]*(\[[^\]]+\]:|<[!?/a-z])/i;
+const ITEM = /^ {0,3}([-*+]|\d{1,9}[.)])(\s|$)/;
+
+/** Taji: markdown's top-level blocks, cut at a blank line outside a fence and a list, so an earlier one never changes as
+ *  the text grows. One block where a line reaches back; where in doubt two blocks stay one, which draws the same. */
+export function blocksOf(text: string): string[] {
+  const blocks: string[] = [];
+  let block: string[] = [];
+  let fence = "";
+  let list = false;
+  let blank = false;
+  for (const line of text.split("\n")) {
+    if (!fence && REACHES.test(line)) return [text];
+    if (blank && !fence && /^\S/.test(line) && !(list && ITEM.test(line))) {
+      blocks.push(block.join("\n"));
+      block = [];
+      list = false;
+    }
+    blank = !line.trim();
+    if (!fence && ITEM.test(line)) list = true;
+    const [, indent, mark, rest] = /^(\s*)(`{3,}|~{3,})(.*)$/.exec(line) ?? [];
+    if (mark && (list || indent!.length < 4)) {
+      if (!fence) fence = mark;
+      else if (mark.startsWith(fence) && !rest!.trim()) fence = "";
+    }
+    block.push(line);
+  }
+  return [...blocks, block.join("\n")];
+}
+
+const PLUGINS = [remarkGfm];
+const Bare: FC<PropsWithChildren> = ({ children }) => children;
+
+type Drawing = Pick<MarkdownTextPrimitiveProps, "components" | "componentsByLanguage">;
+
+/** Taji: one block, parsed again only when its own text moves. */
+const Block = memo(({ text, ...drawing }: Drawing & { text: string }) => (
+  <TextMessagePartProvider text={text}>
+    <MarkdownTextPrimitive remarkPlugins={PLUGINS} containerComponent={Bare} smooth={false} {...drawing} />
+  </TextMessagePartProvider>
+));
+
+/** Taji: a text mounted whole is one block; one seen streaming is cut, only its last block parsed as it grows. */
+const Blocks: FC<Drawing> = (drawing) => {
+  const part = useMessagePartText();
+  const [streamed] = useState(part.status.type === "running");
+  const text = useDeferredValue(useSmooth(part, true).text);
+  return (streamed ? blocksOf(text) : [text]).map((block, at) => <Block key={at} text={block} {...drawing} />);
+};
+
+const MarkdownBody = withSmoothContextProvider((drawing: Drawing) => (
+  <div data-status={useSmoothStatus().type} className="tw:aui-md">
+    <Blocks {...drawing} />
+  </div>
+));
+
 const MarkdownTextImpl: FC<MarkdownTextProps> = ({
   components,
   componentsByLanguage,
@@ -54,13 +113,7 @@ const MarkdownTextImpl: FC<MarkdownTextProps> = ({
   }, [stableComponents]);
 
   return (
-    <MarkdownTextPrimitive
-      remarkPlugins={[remarkGfm]}
-      className="tw:aui-md"
-      components={markdownComponents}
-      componentsByLanguage={stableComponentsByLanguage}
-      defer
-    />
+    <MarkdownBody components={markdownComponents} componentsByLanguage={stableComponentsByLanguage} />
   );
 };
 

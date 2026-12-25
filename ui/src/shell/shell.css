@@ -70,9 +70,14 @@ button.ph-reach{display:flex;min-height:24px;align-items:center;gap:var(--sp-2);
 .ph-reach-said{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .ph-reach>.glass-ui-select__icon{flex:none;display:flex}
 button.ph-reach:is(:hover,[data-popup-open]){color:var(--ink)}
-.pv-menu{max-width:420px}
+.pv-menu{max-width:420px;max-height:var(--available-height)}
+.pv-menu>.glass-pane__content{overflow-y:auto}
 .pv{white-space:nowrap}
-.pv-note{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--ink-2)}
+.pv:has(.pv-moved){align-items:flex-start;padding-block:var(--sp-6)}
+.pv-said{flex:1 1 auto;min-width:0}
+.pv-said>span{display:block;color:var(--ink-2)}
+.pv-note{overflow:hidden;text-overflow:ellipsis}
+.pv-moved{white-space:normal;overflow-wrap:anywhere}
 .pv-at{flex:none;color:var(--ink-2);font-size:var(--fs-dense)}
 /* A version that did not compile dims by its ink, not opacity, so its reason stays at secondary ink. */
 .tb-item.pv[data-disabled]{opacity:1;color:var(--ink-3)}
@@ -94,6 +99,7 @@ button.ph-reach:is(:hover,[data-popup-open]){color:var(--ink)}
 .lk-pick[data-on]{background:var(--surface-3)}
 .ch-link[data-idle] .ch-link-emoji{opacity:.45}
 .ph-said{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--over)}
+.ph-said[data-plain]{color:var(--ink-2)}
 .ph-x{position:relative;isolation:isolate;display:grid;place-items:center;flex:none;width:var(--row);height:var(--row);margin:-1px;color:var(--ink-3)}
 .ph-x::before{content:"";position:absolute;inset:1px;z-index:-1;border-radius:50%}
 .ph-x:hover,.ph-x[data-popup-open]{color:var(--ink)}
@@ -122,6 +128,7 @@ button.ph-reach:is(:hover,[data-popup-open]){color:var(--ink)}
 .pane-state>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .pane-state[data-fill]{top:var(--pane-head);bottom:0;height:auto;flex-direction:column;justify-content:center;gap:var(--sp-12);white-space:normal;text-align:center;line-height:normal;border-bottom:0;background:none}
 .pane-state[data-fill]>span{overflow:visible}
+.pane-state[data-fill]>.pane-state-why{overflow:hidden;color:var(--ink-3)}
 .grid .pane:is([data-state="no_data"],[data-state="checking"],[data-state="waiting"],[data-state="stale"])>:is(.pane-body,.chart){top:calc(var(--pane-head) + var(--pane-state,26px))}
 .pane-fault-said{display:flex;flex-direction:column;align-items:center;gap:var(--sp-8)}
 .pane-fault-acts{display:flex;flex-wrap:wrap;justify-content:center;gap:var(--sp-8)}

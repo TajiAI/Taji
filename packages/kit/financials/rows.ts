@@ -20,8 +20,8 @@ export type Line = { name: string; values: (number | null)[]; unit?: Unit; color
 /** Periods label the columns (`2025`, `Q3 '26`), `ends` their period-end line (`Dec 2025`), `dates` their period end
  *  (`2025-12-31`), `accessions` the filing that first reported each where the rows name one; `margin` the net margin in
  *  percent, one per period then the last column's (the kernel's `net_margin` line); `currency` the money rows' code
- *  (`JPY`), absent where none is money. */
-export type Table = { periods: string[]; ends?: string[]; dates?: string[]; accessions?: (string | null)[]; last?: string; lines: Line[]; margin?: (number | null)[]; currency?: string };
+ *  (`JPY`), absent where none is money, null where a money row states none. */
+export type Table = { periods: string[]; ends?: string[]; dates?: string[]; opens?: number; accessions?: (string | null)[]; last?: string; lines: Line[]; margin?: (number | null)[]; currency?: string | null };
 
 /** `vintaged` where the rows carry the kernel's `restated` (every vintage a filing source keeps), so As first reported can show. */
 export type Pair = { annual: Table; quarterly: Table; vintaged: boolean };
@@ -29,8 +29,7 @@ export type Pair = { annual: Table; quarterly: Table; vintaged: boolean };
 /** Which vintage of each period's line a statement shows. */
 export type Basis = "latest" | "first";
 
-/** `income` the served income statement, `target` the kernel's 1 year price target and its upside (the two from one row); null where the answer holds none. */
-export type Financials = { income: Pair | null; target: Target | null };
+/** The analysts' mean 1 year price target and the kernel's upside to it. */
 export type Target = { price: number; upside: number };
 
 /** A `get/fundamentals` row: one line of one period, `value` and `growth_pct` the kernel's decimals as text. */
@@ -179,7 +178,8 @@ const CASH_FLOW: Spec[] = [
 export type StatementKind = "income" | "balance" | "cash_flow";
 const STATEMENTS: Record<StatementKind, Spec[]> = { income: INCOME, balance: BALANCE, cash_flow: CASH_FLOW };
 
-const MONTH = new Intl.DateTimeFormat("en-US", { month: "short", year: "numeric", timeZone: "UTC" });
+/** A period end's month: `Dec 2025`. */
+export const MONTH = new Intl.DateTimeFormat("en-US", { month: "short", year: "numeric", timeZone: "UTC" });
 
 /** A line's oldest-known and newest-known rows in one period. */
 type Vintages = { first: Row; latest: Row };
@@ -309,22 +309,27 @@ export function statisticsOf(answer: unknown): Table | null {
   return lines.length ? { periods: [], last: "Current", lines, ...(currency ? { currency } : {}) } : null;
 }
 
+/** The newest-known `analyst` row of `line`; of several known at once the first, as the kernel picks the target its
+ *  upside is off: a provider states the mean before the firms' own dated targets. */
+export function analystOf(answer: unknown, line: string): { value: number; known: number } | null {
+  let newest: { value: number; known: number } | null = null;
+  for (const row of rowsOf(answer) ?? []) {
+    const value = num(row.value);
+    if (row.kind === "analyst" && row.line === line && value !== null && (!newest || newest.known < row.knowable_utc)) newest = { value, known: row.knowable_utc };
+  }
+  return newest;
+}
+
 /** The newest-known `analyst` `target_price` and the `target_upside` the kernel figured off that same target (one
  *  `knowable_utc`); null unless the answer holds both. */
 export function targetOf(answer: unknown): Target | null {
-  const newest = (line: string) =>
-    (rowsOf(answer) ?? [])
-      .filter((row) => row.kind === "analyst" && row.line === line && num(row.value) !== null)
-      .sort((a, b) => a.knowable_utc - b.knowable_utc)
-      .at(-1);
-  const [price, upside] = [newest("target_price"), newest("target_upside")];
-  if (!price || !upside || price.knowable_utc !== upside.knowable_utc) return null;
-  return { price: num(price.value)!, upside: num(upside.value)! };
+  const [price, upside] = [analystOf(answer, "target_price"), analystOf(answer, "target_upside")];
+  return price && upside && price.known === upside.known ? { price: price.value, upside: upside.value } : null;
 }
 
 /** The newest-settled `short_interest` row's shares and the `days_to_cover` line of that row's `period_end_date`
- *  (null where none); null unless the answer holds a row with shares. */
-export type ShortInterest = { shares: number; days: number | null };
+ *  (null where none), each with its row's provider; null unless the answer holds a row with shares. */
+export type ShortInterest = { shares: number; days: number | null; by: string | null; daysBy: string | null };
 export function shortInterestOf(answer: unknown): ShortInterest | null {
   const rows = rowsOf(answer) ?? [];
   const row = rows
@@ -336,11 +341,8 @@ export function shortInterestOf(answer: unknown): ShortInterest | null {
     .filter((one) => one.kind === "short_interest" && one.line === "days_to_cover" && one.period_end_date === row.period_end_date && num(one.value) !== null)
     .sort((a, b) => a.knowable_utc - b.knowable_utc)
     .at(-1);
-  return { shares: num(row.value)!, days: days ? num(days.value) : null };
+  return { shares: num(row.value)!, days: days ? num(days.value) : null, by: row.provider ?? null, daysBy: days?.provider ?? null };
 }
-
-/** What the Financials shows off a `get/fundamentals` answer. */
-export const financialsOf = (answer: unknown): Financials => ({ income: statementOf(answer, "income"), target: targetOf(answer) });
 
 /** A change in percent, signed as a growth line: `+6.70%`, `−2.20%`. */
 export function signedPct(n: number | null): string {
@@ -348,6 +350,8 @@ export function signedPct(n: number | null): string {
   return `${n > 0 ? "+" : ""}${figure(n, "pct")}`;
 }
 
-export const TABS = ["Overview", "Statements", "Statistics", "Dividends", "Earnings", "Segments", "Executives"] as const;
+export const TABS = ["Overview", "Statements", "Statistics", "Dividends", "Earnings", "Forecast", "Segments", "Executives"] as const;
+/** A fund's, which files no statements. */
+export const FUND_TABS = ["Holdings", "Dividends"] as const;
 
-export type Tab = (typeof TABS)[number];
+export type Tab = (typeof TABS)[number] | (typeof FUND_TABS)[number];

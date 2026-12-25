@@ -8,7 +8,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { type AccountRow, type LinkNode, bookPath, markNote, positionOf, useNode, type BookFill, type BookNode, type Stage } from "@taji/plugin";
 import { cancelOrder, closePosition, refuse, type Post, bookRows, send } from "@taji/plugin/window";
 import OrderConfirm from "@taji/kit/trade/Confirm";
-import { said, words } from "@taji/kit/trade/refusal";
+import { said } from "@taji/kit/trade/refusal";
 import { AccountFace, AccountShort, accountName, type Named } from "@taji/kit/book/AccountFace";
 import { cancelConfirm, exitConfirm, orderAt, positionName, price, qty, withdrawnLines, type Asking } from "@taji/kit/book/rows";
 import { order, orderList } from "@taji/kit/book/trades";
@@ -95,8 +95,8 @@ export default function SymbolScope({
     setClosing(true);
     try {
       for (const leg of asked.legs) {
-        const answer = await send(closePosition(leg.account, leg.symbol, asked.stage === "live", leg.net));
-        if (answer.status === 0 || answer.status >= 300) refuse({ account: leg.account, line: `Flatten ${positionName(asked.symbol)}`, words: answer.status === 0 ? said(answer.body) : words(answer.body) });
+        const answer = await send(closePosition(leg.account, leg.symbol, asked.stage === "live", leg.net), { worded: true });
+        if (answer.status === 0 || answer.status >= 300) refuse({ account: leg.account, line: `Flatten ${positionName(asked.symbol)}`, words: said(answer.body) });
       }
     } finally {
       setClosing(false);

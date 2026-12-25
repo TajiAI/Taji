@@ -9,6 +9,7 @@ import { Tabs } from "@base-ui/react/tabs";
 import { Info, Pencil, Plus, X } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 import Float from "../ui/Float";
+import { PopoverTrigger } from "../ui/Pop";
 import Segmented from "../ui/Segmented";
 import { Dropdown } from "../ui/Select";
 import "./sheet.css";
@@ -350,14 +351,14 @@ export function Swatch({
 }) {
   return (
     <Popover.Root>
-      <Popover.Trigger className={line || lined ? "sh-swatch lined" : "sh-swatch"} aria-label={label} data-tip={label}>
+      <PopoverTrigger className={line || lined ? "sh-swatch lined" : "sh-swatch"} aria-label={label} data-tip={label}>
         {!onChange ? null : opacity !== undefined && opacity < 1 ? (
           <i className="sh-chip" data-alpha style={{ ["--chip" as string]: `color-mix(in srgb, ${color} ${opacity * 100}%, transparent)` }} />
         ) : (
           <i className="sh-chip" style={{ background: color }} />
         )}
         {(line || lined) && <i className="sh-dash" data-style={line ?? "solid"} style={{ color, borderTopWidth: thickness }} />}
-      </Popover.Trigger>
+      </PopoverTrigger>
       <Popover.Portal>
         <Popover.Positioner className="presets-layer over-sheet" side="bottom" align="start" sideOffset={4}>
           <Popover.Popup className="pk" render={(props) => <Float {...props} />} data-eid="sheet.picker">

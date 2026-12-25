@@ -1,4 +1,4 @@
-; Taji's Windows installer: the Forge win32 package laid verbatim, per user and
+; Taji's Windows installer: packager's win32 package laid verbatim, per user and
 ; with no administrator, at %LOCALAPPDATA%\Programs\Taji (Taji.exe, Electron's
 ; DLLs, locales\, resources\{app.asar,bin,skills,digest,python,plugins,the notices,commit}), a Start menu
 ; entry and an uninstaller in Settings > Apps. `package.sh windows` compiles it

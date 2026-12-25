@@ -11,6 +11,10 @@
 .ox-chain{flex:1;min-height:0;display:flex;flex-direction:column}
 .ox-filters{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-8);padding:12px 20px 0;margin-bottom:0}
 .ox-quote{color:var(--ink-2);font-size:var(--fs-body)}
+/* who served the chain over when it stood: two 14px lines, a select's height, so the head keeps its one row */
+.ox-from{display:flex;flex-direction:column;align-items:flex-start;line-height:14px}
+.ox-from:empty{display:none}
+.ox-chain>.source-mark{flex:none;padding:8px 20px 0}
 .ox-asof{color:var(--ink-3);font-size:var(--fs-dense)}
 .ox-said{margin:0;padding:12px 20px;color:var(--ink-2)}
 /* the head's option statistics (strip.tsx): label and figure pairs, wrapping as the pane narrows, the source at the end;
@@ -53,7 +57,8 @@
 .ox-dim{color:var(--ink-3)}
 .ox-dte{display:inline-flex;align-items:center;height:20px;padding:0 6px;border-radius:var(--r-chip);font-size:var(--fs-micro);font-weight:600;white-space:nowrap}
 .ox-rows{padding-bottom:15px}
-.ox-row{height:40px}
+/* a row out of view is neither laid out nor painted; its height is fixed, so none shifts */
+.ox-row{height:40px;content-visibility:auto}
 /* a side is its scrolled cells and its Bid and Ask: shaded in the money, lit hovered or staged; the strike never */
 .ox-row[data-itm="call"] :is(.ox-sx.call,.ox-q.call),.ox-row[data-itm="put"] :is(.ox-sx.put,.ox-q.put){background:var(--ox-shade)}
 .ox-row[data-lit~="call"] :is(.ox-sx.call,.ox-q.call),.ox-row[data-lit~="put"] :is(.ox-sx.put,.ox-q.put){background:var(--surface-2)}

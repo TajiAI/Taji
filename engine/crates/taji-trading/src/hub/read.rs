@@ -1356,10 +1356,11 @@ fn joins_quotes(ask: &Unit) -> bool {
 /// [`native_part`], a `trades` span's prints sided against `quotes` too
 /// ([`taji_brokerage::side::class_span`]).
 fn sided_part(ask: &Unit, body: Value, quotes: &[QuoteTick]) -> Part {
+    let provider = body["provider"].as_str().and_then(ProviderId::from_wire);
     let mut part = Part {
         symbol: ask.asked.clone(),
         class: Some(ask.class),
-        provider: body["provider"].as_str().and_then(ProviderId::from_wire),
+        provider,
         source: if body["source"] == "cache" {
             Source::Store
         } else {
@@ -1370,7 +1371,11 @@ fn sided_part(ask: &Unit, body: Value, quotes: &[QuoteTick]) -> Part {
         count: 1,
         clamped: body["clamped"] == true,
         rows: Rows::Native(Vec::new()),
-        error: None,
+        error: (provider.zip(body["error"].as_str())).map(|(provider, why)| ReadError::Vendor {
+            tried: Vec::new(),
+            provider,
+            reason: why.to_string(),
+        }),
         cost_usd: None,
         segments: serde_json::from_value(body["segments"].clone()).unwrap_or_default(),
         tried: serde_json::from_value(body["tried"].clone()).unwrap_or_default(),
@@ -2414,7 +2419,7 @@ fn first_refusal(found: &[Result<Part, ReadError>]) -> Option<ReadError> {
     })
 }
 
-/// The key a bars part's batch states its [`empty_hours`] under, as
+/// The key a bars part's batch states its [`empty_bars`] under, as
 /// [`stated_gaps`] reads them: absent where it has none.
 const GAPS: &str = "gaps";
 
@@ -2440,16 +2445,16 @@ pub(super) fn with_gaps(
 }
 
 /// The in-session spans of `[lo, hi)` no `tf` bar of `rows` holds, neighbours
-/// one, of an item whose every session hour prints: an equity's `regular` and
-/// an index's. Any other's empty hour is a quiet one.
-fn empty_hours(
+/// one, of an item whose every session bar prints: an equity's days and
+/// `regular` hours, and an index's. Any other's empty bar is a quiet one.
+fn empty_bars(
     (symbol, class, session): super::On<'_>,
     tf: Timeframe,
     rows: &[OHLCV],
     (lo, hi): (i64, i64),
 ) -> Vec<Value> {
     let prints = match class {
-        InstrumentClass::Equity => session == EquitySession::Regular,
+        InstrumentClass::Equity => tf == Timeframe::Daily || session == EquitySession::Regular,
         InstrumentClass::Index => true,
         _ => false,
     };
@@ -2471,14 +2476,27 @@ fn empty_hours(
         .collect()
 }
 
+/// The session days no bar of `rows`, `on`'s daily ones, holds between the
+/// first and the last, or the bar at `next` a page's `limit` cut: a day before
+/// the first may be one before the listing, one after the last a halt's or a
+/// delisting's.
+pub(super) fn between(on: super::On<'_>, rows: &[OHLCV], next: Option<i64>) -> Vec<Value> {
+    let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
+        return Vec::new();
+    };
+    let span = (first.time, next.unwrap_or(last.time));
+    empty_bars(on, Timeframe::Daily, rows, span)
+}
+
 /// `found` as `symbol`'s part, under `span.cut` its bar still forming at
 /// `now` dropped and `through_utc` no later than `now`, then cut at `limit`
 /// (a tail's newest):
 /// `source` the store's unless a vendor was asked, `provider` the series' own
 /// else `provider`, `cost_usd` what the fetch booked, and a rate limit that
-/// cut the span its partial answer. Its [`GAPS`] are looked for from its
-/// `from`, a tail's first bar, to its end: a cut page's last bar's, else no
-/// later than its provider had out at its fetch.
+/// cut the span its partial answer. A daily read's [`GAPS`] are looked for
+/// [`between`] its bars; an hour read's from its `from`, a tail's first bar, to
+/// its end: a cut page's last bar's, else no later than its provider had out at
+/// its fetch.
 ///
 /// # Errors
 /// A bar no bars column carries ([`unpriced`]): never a dropped row or a 0.
@@ -2540,6 +2558,7 @@ fn bars_part(
         (Some(_), Some(limit)) => closed.len().saturating_sub(limit),
         _ => 0,
     };
+    let next = limit.and_then(|limit| Some(closed.get(skip + limit)?.time));
     let rows: Vec<OHLCV> = closed
         .into_iter()
         .skip(skip)
@@ -2571,11 +2590,13 @@ fn bars_part(
     let batch = bars_part_batch(&bars_meta, &rows, &knowable)
         .map_err(|reason| unpriced(provider, reason))?;
     let interval = Interval::of_item(span.timeframe, asked);
-    let batch = if interval.is_hours() {
-        let on = (symbol.as_str(), class, span.ask.session_for(class));
+    let on = (symbol.as_str(), class, span.ask.session_for(class));
+    let batch = if span.timeframe == Timeframe::Daily {
+        with_gaps(batch, between(on, &rows, next))
+    } else if interval.is_hours() {
         let first = match span.tail {
-            Some(_) => rows.first().map(|bar| bar.time),
             None => Some(span.from),
+            Some(_) => rows.first().map(|bar| bar.time),
         };
         let last = if clamped || error.is_some() {
             through_utc
@@ -2586,7 +2607,7 @@ fn bars_part(
                     .min(now)
             })
         };
-        let gaps = (first.zip(last)).map(|held| empty_hours(on, span.timeframe, &rows, held));
+        let gaps = (first.zip(last)).map(|held| empty_bars(on, span.timeframe, &rows, held));
         with_gaps(batch, gaps.unwrap_or_default())
     } else {
         batch
@@ -3287,6 +3308,32 @@ mod tests {
     use super::*;
     use InstrumentClass::{Crypto, Equity};
 
+    /// The vendor's refusal of the rest of a span rides beside the rows held:
+    /// without it the part reads as whole.
+    #[test]
+    fn a_native_parts_error_is_its_bodys() {
+        let asked = Unit {
+            product: DataProduct::News,
+            class: Equity,
+            asked: Some("equity:AAPL".parse().expect("an item")),
+            from: Some(NOW - 60),
+            to: Some(NOW),
+            limit: None,
+            words: BTreeMap::new(),
+            refresh: false,
+        };
+        let alpaca = taji_alpaca::provider();
+        let body = json!({ "provider": alpaca.wire(), "rows": [], "error": "alpaca: 429" });
+        let part = native_part(&asked, body);
+        assert!(
+            matches!(&part.error, Some(ReadError::Vendor { provider, reason, .. })
+                if *provider == alpaca && reason == "alpaca: 429"),
+            "{:?}",
+            part.error
+        );
+        assert!(native_part(&asked, json!({ "rows": [] })).error.is_none());
+    }
+
     /// A walk no provider answered refuses on the wire as its first failure,
     /// `tried` naming every provider and why.
     #[test]
@@ -3512,6 +3559,7 @@ mod tests {
                     let (_, trade) = row(s, class, provider, NOW);
                     let quote = taji_brokerage::QuoteTick {
                         volume: None,
+                        day: None,
                         symbol: s.clone(),
                         class,
                         provider,
@@ -4310,6 +4358,7 @@ mod tests {
                 .map(|second| {
                     let tick = QuoteTick {
                         volume: None,
+                        day: None,
                         symbol: "AAPL".into(),
                         class: Equity,
                         provider,
@@ -4392,6 +4441,7 @@ mod tests {
                 let at = received(second);
                 let tick = QuoteTick {
                     volume: None,
+                    day: None,
                     symbol: "AAPL".into(),
                     class: Equity,
                     provider,

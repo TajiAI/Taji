@@ -2,7 +2,7 @@
 // window's realm may, `host.ts` the shell's; `kit/index.ts` is Taji's parts for a frame. No name is in two, and nothing
 // `index.ts` or `kit/index.ts` reaches pulls in a window module.
 import { expect, test } from "bun:test";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { definePlugin, pages, register, type Commands, type FrameCommands, type FramePlugin, type Page, type Plugin, type Slots } from "./plugin";
 
@@ -54,28 +54,28 @@ const INDEX = [
     "BookAccount", "BookFill", "BookLeg", "BookNode", "BookPlaced", "BookPosition", "BookStop", "BookTotals", "Candidate", "ChainBody",
     "ChainQuery", "ChainRow", "ChevronDown", "CommandAt", "Commands", "Coverage", "DEFAULT_ZONE", "DIVIDENDS", "DayQuote", "DelayedChip", "DetailsRow",
     "DockProps", "Dot", "DownProvider", "DraftVerb", "Draw", "Expiry", "Fill", "FrameCommands", "FramePlugin", "FundamentalRow", "Header", "INDICATIVE", "IconAct",
-    "Item", "Items", "LINKS", "Limit", "LimitsNode", "Link", "LinkNode", "Login", "Logo", "MarkNote", "MenuAt", "Node", "ONE_CLICK_TIP",
-    "Page", "Pane", "PaneProps", "Patch", "Plugin", "PnlUnit", "PositionRow", "PositionTotals", "Positions", "Product", "QUOTED", "Quote",
-    "RefreshCw", "Refused", "Row", "RowProduct", "RowsBody", "STAGE_LOADING", "SearchRow", "Segment", "Slots", "Stage", "StyleWords",
-    "StyledNode", "StyledRow", "TickWords", "Ticks", "ToolbarProps", "TradingSettings", "Unserved", "Updown", "Versions", "View", "ViewPatch", "act",
-    "asOfIn", "ask", "bookAccountOf", "bookPath", "classOf", "clockIn", "compactNumber", "decimalNumber", "definePlugin", "draft", "fieldPatch",
-    "getProduct", "getRows", "invalidate", "itemOf", "items", "keep", "keepPane", "keepPaneOwn", "lastSeq", "markNote", "marksNote",
+    "Item", "Items", "LINKS", "Late", "Limit", "LimitsNode", "Link", "LinkNode", "Login", "Logo", "MarkNote", "MenuAt", "Node", "ONE_CLICK_TIP",
+    "Page", "Pane", "PaneProps", "PaneSource", "Patch", "Plugin", "PnlUnit", "PositionRow", "PositionTotals", "Positions", "Product", "QUOTED", "Quote",
+    "RefreshCw", "Refused", "Row", "RowProduct", "RowsBody", "STAGE_LOADING", "SearchRow", "Segment", "Slots", "SourceMark", "SourceRefused", "Stage", "StyleWords",
+    "StyledNode", "StyledRow", "TAJI", "TickWords", "Ticks", "ToolbarProps", "TradingSettings", "Unserved", "Updown", "Versions", "View", "ViewPatch", "act",
+    "asOfIn", "ask", "bookAccountOf", "bookPath", "classOf", "clockIn", "compactNumber", "decimalNumber", "definePlugin", "detailsOf", "draft", "fieldPatch",
+    "getProduct", "getRows", "invalidate", "itemOf", "items", "keep", "keepPane", "keepPaneOwn", "lastSeq", "late", "latestRow", "markNote", "marksNote",
     "mention", "onFrame", "onSettings", "paneKey", "paneSetting", "pickSymbol", "positionOf", "positionsRefusalOf",
-    "providerName", "read", "refusalLine", "rereadChain", "rereadSearches", "rereadWhere", "rowsBodyOf", "rowsFromArrow", "run", "runsBefore", "say",
-    "schedule", "searchQuery", "seatAt", "seatSaid", "setChartSymbol", "setSymbol", "setView", "setting", "settled", "subscribeBars", "switchDesk", "textOf",
+    "providerName", "read", "refusalLine", "rereadChain", "rereadSearches", "rereadWhere", "rowKeys", "rowsBodyOf", "rowsFromArrow", "run", "runsBefore", "say", "sayRefused",
+    "schedule", "searchQuery", "seatAt", "seatSaid", "setChartSymbol", "setPaneProps", "setSymbol", "setView", "setting", "settled", "subscribeBars", "switchDesk", "textOf",
     "trackTerms", "tradingSettings", "unservedWords", "useBars", "useBarsEach", "useBarsPick", "useBook", "useChain", "useChainEach", "useChartBars",
-    "useConnection", "useDayQuote", "useDisplayTz", "useNode", "useNodes", "useOverlay", "usePaneShown", "usePaneState", "usePickedAccount", "usePositions",
+    "useConnection", "useDayQuote", "useDetails", "useDisplayTz", "useNode", "useNodes", "useOverlay", "usePaneShown", "usePaneState", "usePickedAccount", "usePin", "usePinnedNode", "usePositions",
     "useProduct", "useProductEach", "useQuote", "useQuotes", "useRows", "useRowsEach", "useScrollRegion", "useStage", "useStageFailure",
-    "useStyledBars", "useTicks", "useTicksEach", "useTradingSettings", "verb", "verbOnLeave", "wallParts", "wallUtc", "wantsWebGL",
+    "useStyledBars", "useTape", "useTicks", "useTicksEach", "useTradingSettings", "verb", "verbOnLeave", "wallParts", "wallUtc", "wantsWebGL",
     "whenSeen", "written",
 ];
 
 const WINDOW = [
     "Answer", "BookStrip", "Draft", "Halt", "HeldAsk", "LIMITS", "PLACE_BUDGET_MS", "Place", "Post", "Refusal", "Slot", "Stats", "SymbolSearch", "TRADING", "Track", "TrackChip", "UNPOSTED",
     "Undoable", "approvalPost", "asOneClick", "bookRows", "cancelOrder", "chooseBook", "closePosition", "displayTzPost", "draftPost",
-    "flipped", "heldAsk", "heldWhy", "hold", "inflight", "keepTrading", "legTicketDrawn", "linePost", "liveClient", "markDomDraft",
+    "flipped", "heldAsk", "heldWhy", "hold", "inflight", "keepTrading", "kernelNow", "legTicketDrawn", "linePost", "liveClient", "markDomDraft",
     "markSending", "market", "offered", "oneClickOff", "openLink", "openPane", "openView", "placeDraft", "pressSend", "previewTrading",
-    "queryClient", "refuse", "resumeTrading", "reversePosition", "routeBook", "rowsState", "sayLine", "sayNote", "sayRefused", "send", "sendDraft", "setDisplayTz", "setStage",
+    "queryClient", "refuse", "resumeTrading", "reversePosition", "routeBook", "rowsState", "sayLine", "sayNote", "send", "sendDraft", "setDisplayTz", "setStage",
     "sideHeld", "stageBook", "stageOrder", "stageState", "stopSending", "trackKey", "trade", "undoChart", "unlockAgain", "useBookAccount",
     "useBookPick", "useHalted", "useRouted", "useSending", "useUndoNote",
 ];
@@ -104,12 +104,15 @@ test("chart/index.tsx exports exactly Chart, treemap, stepped, PlotTokens and Un
   expect(WINDOW_MODULES.filter((file) => reached.has(file))).toEqual([]);
 });
 
-// `@taji/plugin/kit`, a frame's as `index.ts` is: the kit parts, Base UI namespaces and icons Taji's option pane uses.
+// `@taji/plugin/kit`, a frame's as `index.ts` is: the kit's parts, the view and trading parts, Base UI namespaces and icons.
 const KIT = [
-    "ArrowDown", "ArrowUp", "Atm", "Calendar", "Camera", "Check", "ChevronLeft", "ChevronRight", "CircleHelp", "Columns", "Dialog", "DraftNode",
-    "Dropdown", "Eye", "EyeOff", "Float", "Info", "KernelInstrument", "Maximize2", "Menu", "Meta", "Minus", "NOT_YET", "Net", "Option", "Pencil",
-    "Plus", "Popover", "RotateCcw", "Said", "SaidValue", "Segmented", "SegmentedOption", "Settings", "SlidersHorizontal", "Sort", "SpreadLeg",
-    "SurfaceAnswer", "Switch", "TabBar", "TabItem", "Table", "Tabs", "Trash2", "VolumeRow", "X", "enter", "occOption", "percent", "runs",
+    "ArrowDown", "ArrowUp", "AskAgent", "Atm", "Binding", "Calendar", "Camera", "Candles", "Card", "CardProps", "Check", "ChevronLeft", "ChevronRight", "Choice",
+    "CircleHelp", "Column", "Columns", "Dialog", "Do", "DraftNode", "DraftOrder", "Dropdown", "Each", "Eye", "EyeOff", "Figure", "Float", "Format",
+    "Grid", "GridProps", "Histogram", "Info", "KernelInstrument", "LevelTable", "Levels", "Lines", "Listing", "Live", "Maximize2", "Menu", "Meta",
+    "Minus", "NOT_YET", "Net", "NumberInput", "NumberInputProps", "Option", "Payoff", "Pencil", "Plus", "Popover", "Profile", "RotateCcw", "Said",
+    "SaidValue", "Section", "SectionProps", "Segmented", "SegmentedOption", "Settings", "Show", "Slider", "SliderProps", "SlidersHorizontal", "Smile",
+    "Sort", "Source", "SpreadLeg", "Stack", "StackProps", "Stat", "StatProps", "SurfaceAnswer", "Switch", "SymbolInput", "TabBar", "TabItem", "Table", "Tabs",
+    "TakeawayRow", "TakeawayRowProps", "Tick", "Tone", "Trash2", "VolumeRow", "Words", "X", "axisTicks", "enter", "occOption", "percent", "printed", "runs",
     "sortLine", "spell", "surfacePath", "useSaid", "useScoped",
 ];
 
@@ -118,6 +121,18 @@ test("kit/index.ts exports exactly the listed names, carries the sheet and reach
   expect(readFileSync(at("kit/index.ts"), "utf8")).toMatch(/^import "@taji\/kit\/chart\/sheet\.css";$/m);
   const reached = closure("kit/index.ts");
   expect(WINDOW_MODULES.filter((file) => reached.has(file))).toEqual([]);
+});
+
+// A name `made/next/pane` leaves out is one no later release is held to.
+test("the next pane imports every name a written pane may", () => {
+  const ui = at("../../engine/crates/taji/tests/fixtures/made/next/pane/ui");
+  const text = readdirSync(ui).map((file) => readFileSync(join(ui, file), "utf8")).join("\n");
+  for (const [name, entry] of [["plugin", "@taji/plugin"], ["kit", "@taji/plugin/kit"], ["chart", "@taji/plugin/chart"]]) {
+    const may = [...readFileSync(at(`pane/${name}.d.ts`), "utf8").matchAll(/^export (?:type|function|const|class) (\w+)/gm)].map((m) => m[1]!);
+    const imported = [...text.matchAll(/^import (?:type )?\{([^}]*)\} from "([^"]+)"/gm)].filter((m) => m[2] === entry).flatMap((m) => m[1]!.split(",").map((one) => one.trim()));
+    expect(may.length).toBeGreaterThan(0);
+    expect([entry, may.filter((one) => !imported.includes(one))]).toEqual([entry, []]);
+  }
 });
 
 test("index.ts, window.ts and kit/index.ts re-export by name alone: no `export *`, no declaration of their own", () => {

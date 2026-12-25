@@ -190,6 +190,21 @@
                           "type": "string"
                         },
                         {
+                          "const": "estimates",
+                          "description": "Analysts' consensus as it stands: one row per symbol, period and line.",
+                          "type": "string"
+                        },
+                        {
+                          "const": "ratings",
+                          "description": "Analysts' rating and price target changes: one row per firm's action.",
+                          "type": "string"
+                        },
+                        {
+                          "const": "transcripts",
+                          "description": "A company's earnings calls: one row per call, or, of the `call` named,\none per speaker's turn.",
+                          "type": "string"
+                        },
+                        {
                           "const": "search",
                           "description": "Symbols and roots by text, else (no `search` word) the tradable\nmembers of a symbol list or of whole exchanges in listing order, or a\nfuture root's dated contracts: one row per member.",
                           "type": "string"
@@ -241,7 +256,7 @@
                         },
                         {
                           "const": "constituents",
-                          "description": "An index's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
+                          "description": "An index's or a fund's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
                           "type": "string"
                         },
                         {
@@ -724,6 +739,21 @@
                   "type": "string"
                 },
                 {
+                  "const": "estimates",
+                  "description": "Analysts' consensus as it stands: one row per symbol, period and line.",
+                  "type": "string"
+                },
+                {
+                  "const": "ratings",
+                  "description": "Analysts' rating and price target changes: one row per firm's action.",
+                  "type": "string"
+                },
+                {
+                  "const": "transcripts",
+                  "description": "A company's earnings calls: one row per call, or, of the `call` named,\none per speaker's turn.",
+                  "type": "string"
+                },
+                {
                   "const": "search",
                   "description": "Symbols and roots by text, else (no `search` word) the tradable\nmembers of a symbol list or of whole exchanges in listing order, or a\nfuture root's dated contracts: one row per member.",
                   "type": "string"
@@ -775,7 +805,7 @@
                 },
                 {
                   "const": "constituents",
-                  "description": "An index's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
+                  "description": "An index's or a fund's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
                   "type": "string"
                 },
                 {
@@ -1049,6 +1079,21 @@
                               "type": "string"
                             },
                             {
+                              "const": "estimates",
+                              "description": "Analysts' consensus as it stands: one row per symbol, period and line.",
+                              "type": "string"
+                            },
+                            {
+                              "const": "ratings",
+                              "description": "Analysts' rating and price target changes: one row per firm's action.",
+                              "type": "string"
+                            },
+                            {
+                              "const": "transcripts",
+                              "description": "A company's earnings calls: one row per call, or, of the `call` named,\none per speaker's turn.",
+                              "type": "string"
+                            },
+                            {
                               "const": "search",
                               "description": "Symbols and roots by text, else (no `search` word) the tradable\nmembers of a symbol list or of whole exchanges in listing order, or a\nfuture root's dated contracts: one row per member.",
                               "type": "string"
@@ -1100,7 +1145,7 @@
                             },
                             {
                               "const": "constituents",
-                              "description": "An index's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
+                              "description": "An index's or a fund's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
                               "type": "string"
                             },
                             {
@@ -1745,6 +1790,21 @@
             "type": "string"
           },
           {
+            "const": "estimates",
+            "description": "Analysts' consensus as it stands: one row per symbol, period and line.",
+            "type": "string"
+          },
+          {
+            "const": "ratings",
+            "description": "Analysts' rating and price target changes: one row per firm's action.",
+            "type": "string"
+          },
+          {
+            "const": "transcripts",
+            "description": "A company's earnings calls: one row per call, or, of the `call` named,\none per speaker's turn.",
+            "type": "string"
+          },
+          {
             "const": "search",
             "description": "Symbols and roots by text, else (no `search` word) the tradable\nmembers of a symbol list or of whole exchanges in listing order, or a\nfuture root's dated contracts: one row per member.",
             "type": "string"
@@ -1796,7 +1856,7 @@
           },
           {
             "const": "constituents",
-            "description": "An index's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
+            "description": "An index's or a fund's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
             "type": "string"
           },
           {
@@ -2005,6 +2065,21 @@
                 "type": "string"
               },
               {
+                "const": "estimates",
+                "description": "Analysts' consensus as it stands: one row per symbol, period and line.",
+                "type": "string"
+              },
+              {
+                "const": "ratings",
+                "description": "Analysts' rating and price target changes: one row per firm's action.",
+                "type": "string"
+              },
+              {
+                "const": "transcripts",
+                "description": "A company's earnings calls: one row per call, or, of the `call` named,\none per speaker's turn.",
+                "type": "string"
+              },
+              {
                 "const": "search",
                 "description": "Symbols and roots by text, else (no `search` word) the tradable\nmembers of a symbol list or of whole exchanges in listing order, or a\nfuture root's dated contracts: one row per member.",
                 "type": "string"
@@ -2056,7 +2131,7 @@
               },
               {
                 "const": "constituents",
-                "description": "An index's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
+                "description": "An index's or a fund's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
                 "type": "string"
               },
               {
@@ -2681,6 +2756,41 @@
             ],
             "type": "string"
           },
+          "day": {
+            "default": null,
+            "description": "The day's figures the vendor states beside it; null where it states none.",
+            "properties": {
+              "change": {
+                "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+                "type": [
+                  "string",
+                  "number",
+                  "null"
+                ]
+              },
+              "change_pct": {
+                "description": "`change` in percent of `prev_close`.",
+                "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+                "type": [
+                  "string",
+                  "number",
+                  "null"
+                ]
+              },
+              "prev_close": {
+                "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$",
+                "type": [
+                  "string",
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "delayed": {
             "description": "Whether the vendor says the tick is delayed; null where it does not say.",
             "type": [
@@ -2935,6 +3045,21 @@
                 "type": "string"
               },
               {
+                "const": "estimates",
+                "description": "Analysts' consensus as it stands: one row per symbol, period and line.",
+                "type": "string"
+              },
+              {
+                "const": "ratings",
+                "description": "Analysts' rating and price target changes: one row per firm's action.",
+                "type": "string"
+              },
+              {
+                "const": "transcripts",
+                "description": "A company's earnings calls: one row per call, or, of the `call` named,\none per speaker's turn.",
+                "type": "string"
+              },
+              {
                 "const": "search",
                 "description": "Symbols and roots by text, else (no `search` word) the tradable\nmembers of a symbol list or of whole exchanges in listing order, or a\nfuture root's dated contracts: one row per member.",
                 "type": "string"
@@ -2986,7 +3111,7 @@
               },
               {
                 "const": "constituents",
-                "description": "An index's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
+                "description": "An index's or a fund's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
                 "type": "string"
               },
               {
@@ -3097,6 +3222,21 @@
                 "type": "string"
               },
               {
+                "const": "estimates",
+                "description": "Analysts' consensus as it stands: one row per symbol, period and line.",
+                "type": "string"
+              },
+              {
+                "const": "ratings",
+                "description": "Analysts' rating and price target changes: one row per firm's action.",
+                "type": "string"
+              },
+              {
+                "const": "transcripts",
+                "description": "A company's earnings calls: one row per call, or, of the `call` named,\none per speaker's turn.",
+                "type": "string"
+              },
+              {
                 "const": "search",
                 "description": "Symbols and roots by text, else (no `search` word) the tradable\nmembers of a symbol list or of whole exchanges in listing order, or a\nfuture root's dated contracts: one row per member.",
                 "type": "string"
@@ -3148,7 +3288,7 @@
               },
               {
                 "const": "constituents",
-                "description": "An index's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
+                "description": "An index's or a fund's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
                 "type": "string"
               },
               {
@@ -3391,6 +3531,21 @@
                         "type": "string"
                       },
                       {
+                        "const": "estimates",
+                        "description": "Analysts' consensus as it stands: one row per symbol, period and line.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "ratings",
+                        "description": "Analysts' rating and price target changes: one row per firm's action.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "transcripts",
+                        "description": "A company's earnings calls: one row per call, or, of the `call` named,\none per speaker's turn.",
+                        "type": "string"
+                      },
+                      {
                         "const": "search",
                         "description": "Symbols and roots by text, else (no `search` word) the tradable\nmembers of a symbol list or of whole exchanges in listing order, or a\nfuture root's dated contracts: one row per member.",
                         "type": "string"
@@ -3442,7 +3597,7 @@
                       },
                       {
                         "const": "constituents",
-                        "description": "An index's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
+                        "description": "An index's or a fund's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
                         "type": "string"
                       },
                       {
@@ -3929,6 +4084,21 @@
                 "type": "string"
               },
               {
+                "const": "estimates",
+                "description": "Analysts' consensus as it stands: one row per symbol, period and line.",
+                "type": "string"
+              },
+              {
+                "const": "ratings",
+                "description": "Analysts' rating and price target changes: one row per firm's action.",
+                "type": "string"
+              },
+              {
+                "const": "transcripts",
+                "description": "A company's earnings calls: one row per call, or, of the `call` named,\none per speaker's turn.",
+                "type": "string"
+              },
+              {
                 "const": "search",
                 "description": "Symbols and roots by text, else (no `search` word) the tradable\nmembers of a symbol list or of whole exchanges in listing order, or a\nfuture root's dated contracts: one row per member.",
                 "type": "string"
@@ -3980,7 +4150,7 @@
               },
               {
                 "const": "constituents",
-                "description": "An index's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
+                "description": "An index's or a fund's members and their weights: one row per member, the day's\nfigures joined on by the kernel.",
                 "type": "string"
               },
               {

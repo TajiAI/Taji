@@ -11,4 +11,5 @@
 .toast-text{margin:0;font-size:var(--fs-table-2);line-height:1.4;color:var(--ink-2)}
 .toast-x{display:flex;flex:none;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:50%;
   background:var(--wash);color:inherit;cursor:pointer}
+@media (pointer:coarse){.toast-x{width:44px;height:44px}}
 .toast-x:focus-visible{outline:1.5px solid var(--focus-ring);outline-offset:0}

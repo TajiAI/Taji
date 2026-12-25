@@ -2,9 +2,9 @@
 // (M3 decision 10): the lead and each horizon as "x of n" beside the base rate on the same n, paths and the moves'
 // bins from the kernel's quantiles, what moves the odds, the most similar days and today
 // against them, the cases singly under the floor or where the card leads with each event, then gaps, what was assumed, the lease's layers and the fixed line.
-// A `part` shows one of those figures alone; a product's row the kernel marks `delayed` (one derived off a late read) its D. Linked to a chart, a many-symbol card draws the kernel's rows of the chart's
+// The table a study was run over stands above its card, drawn before the study is read. A `part` shows one of those figures alone; a product's row the kernel marks `delayed` (one derived off a late read) its D. Linked to a chart, a many-symbol card draws the kernel's rows of the chart's
 // symbol. The window words nothing with trading meaning of its own (0001).
-import { DelayedChip, Refused, useDisplayTz, useNode, useProduct, type PaneProps, type Product } from "@taji/plugin";
+import { DelayedChip, latestRow, Refused, useDisplayTz, useNode, useProduct, type PaneProps, type Product } from "@taji/plugin";
 import type { Answer, LayoutNode } from "@taji/kit/shell/layout";
 import { named } from "@taji/kit/link/forms";
 import { textOf } from "@taji/kit/state/item";
@@ -13,12 +13,14 @@ import type { Period, Spec, StudyCard, StudyRow, StudyRun } from "@taji/kit/stat
 import { asOfIn } from "@taji/kit/state/time";
 import Table, { type Columns } from "@taji/kit/table/Table";
 import { said } from "@taji/kit/trade/refusal";
+import { useState } from "react";
 import Caveats from "./Caveats";
 import DistributionFigure, { baseWord, between, counted } from "./Distribution";
 import { Like, Similar, levelWord } from "./Near";
 import Odds, { pill, sameHorizon } from "./Odds";
 import PathsFigure, { bars, day, pct } from "./Paths";
 import Source from "./Source";
+import { StockRows, type TableProps } from "./Table";
 import "./card.css";
 
 const PARTS = ["head", "distribution", "near", "today", "splits"] as const;
@@ -54,12 +56,21 @@ export default function Card({ deskId, paneId, props, chart, linked }: PaneProps
       ) : "indicator" in card ? (
         <Source deskId={deskId} indicator={card.indicator} />
       ) : "study" in card ? (
-        <Study deskId={deskId} paneId={paneId} id={card.study} part={card.part} chart={linked ? chart : null} />
+        <>
+          {card.table && !card.part && <Over key={card.table} deskId={deskId} paneId={paneId} table={card.table} chart={chart} />}
+          <Study deskId={deskId} paneId={paneId} id={card.study} part={card.part} chart={linked ? chart : null} />
+        </>
       ) : (
         <Latest {...card} />
       )}
     </div>
   );
+}
+
+/** The stored table a study was run over, as its own pane draws it; a sort is this look's alone, the pane's props being the card's. */
+function Over({ deskId, paneId, table, chart }: { deskId: string; paneId: number; table: string; chart: string | null }) {
+  const [props, setProps] = useState<TableProps>({ source: { table }, columns: [], sort: null });
+  return <StockRows deskId={deskId} paneId={paneId} chart={chart} props={props} onProps={setProps} />;
 }
 
 /** `card` as drawn while its link group's chart shows `symbol`: that symbol's rows, count since Keep and splits, where
@@ -256,7 +267,7 @@ function StudyView({ run, deskId, paneId, part }: { run: StudyRun & { card: Stud
         dense
         columns={horizonColumns(card.bar)}
         rows={card.rows}
-        rowKey={(row, i) => `${i}`}
+        rowKey={(_, i) => `${i}`}
         empty="No horizon measured"
         label="Horizons"
         after={(row) => (
@@ -335,7 +346,7 @@ function Leased({ deskId, paneId, symbol, timeframe }: { deskId: string; paneId:
 /** A cell as served: a number to at most four places, a null empty, never zero. */
 const cellText = (value: unknown) => (value === null || value === undefined ? "" : typeof value === "number" ? value.toLocaleString("en-US", { maximumFractionDigits: 4 }) : String(value));
 
-/** A product's last row served, `columns` of it, each value's source and time on focus. */
+/** A product's latest row, `columns` of it, each value's source and time on focus. */
 function Latest({ product, words, columns }: ProductProps) {
   const zone = useDisplayTz();
   const answer = useProduct<RowsBody>(product as Product, new URLSearchParams(words).toString());
@@ -352,7 +363,7 @@ function Latest({ product, words, columns }: ProductProps) {
       </p>
     );
   const { rows, provider, computed_by, model } = answer.data;
-  const row = rows.at(-1);
+  const row = latestRow(rows, { product, words });
   if (!row)
     return (
       <p className="stock-empty" data-eid="stock.card.empty">

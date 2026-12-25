@@ -25,7 +25,7 @@ import { AccountAt, AccountFace, accountName, Partial } from "@taji/kit/book/Acc
 import SymbolScope from "./SymbolScope";
 import { MarkChip } from "@taji/kit/book/mark";
 import OrderConfirm from "@taji/kit/trade/Confirm";
-import { said, words } from "@taji/kit/trade/refusal";
+import { said } from "@taji/kit/trade/refusal";
 import Logo from "@taji/kit/ui/Logo";
 import Said, { useSaid } from "@taji/kit/ui/Said";
 import { sortLine } from "@taji/kit/ui/sortLine";
@@ -96,10 +96,9 @@ function sorted<T>(rows: T[], cols: Col<T>[], sort: Sort): T[] {
 
 /** The panel's acts: a 2xx is heard as notices, a refusal in the kernel's words, a lost answer as unknown. */
 async function act(account: string, line: string, post: Post) {
-  const answer = await send(post);
+  const answer = await send(post, { worded: true });
   if (answer.status !== 0 && answer.status < 300) return;
-  const reason = (answer.body as { reason?: unknown } | null)?.reason;
-  refuse({ account, line, words: typeof reason === "string" ? reason : words(answer.body) });
+  refuse({ account, line, words: said(answer.body) });
 }
 
 function Chip({ symbol, cls, on }: { symbol: string; cls: string; on: boolean }) {
@@ -252,7 +251,7 @@ export default function Trading({ chart, place }: { chart: string | null; place:
   // The ticket opens on the draft its account's book shows.
   const stageDraft = async (acct: AccountRow, post: Post) => {
     const answer = await verb(post.path, post.body);
-    if (answer.status >= 300) return refuse({ account: acct.id, line: "Ticket", words: words(answer.body) });
+    if (answer.status >= 300) return refuse({ account: acct.id, line: "Ticket", words: said(answer.body) });
     chooseBook(acct.id, stage);
   };
   const modify = (o: Owned<Order>) => {

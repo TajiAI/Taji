@@ -7,8 +7,8 @@
 // Compact (`compact.ts`) it is the phone's arrangement (`Phone.tsx`): no left bar, toolbar, dock or composer; one pane in
 // front under a header and the pane strip, over the bar with the agent's orb; in theatre (its Maximize) and on its side,
 // the front pane alone under the orb's chip. There the conversation is the sheet's, open while it would float.
-import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties } from "react";
-import { say, useConnection, useNode, useStage, type LinkNode, type View, run } from "@taji/plugin";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { late, say, sayRefused, useConnection, useNode, useStage, type LinkNode, type View, run } from "@taji/plugin";
 import { sayLine, undoChart, useBookAccount, stageState } from "@taji/plugin/window";
 import { DIGIT } from "@taji/kit/chart/interval";
 import { TICKET } from "@taji/kit/trade/ticket";
@@ -43,6 +43,7 @@ import Announce from "./Announce";
 import type { components } from "@taji/wire";
 import LeftBar, { useBar } from "./LeftBar";
 import type { DeskRow } from "@taji/kit/shell/layout";
+import Opening from "./Opening";
 import Tip from "@taji/kit/shell/Tip";
 import Toolbar from "./Toolbar";
 import ShortcutSheet, { toggleShortcuts } from "./ShortcutSheet";
@@ -51,10 +52,13 @@ import { reachLine, useLink } from "@taji/kit/state/link";
 import { Bar as PhoneBar, Chats, frontChartOf, frontOf, Header, holdsScreen, LoneChip, More, Positions, Strip, Theatre, Title, useTheatre } from "./Phone";
 import { useWakeLock } from "./wakeLock";
 import { showTab, useTab, type Tab } from "./tab";
+import { useWarm } from "./warm";
 
 // Loaded when first shown: the first load stays without the page.
-const Connections = lazy(() => import("../connections/Page"));
-const Settings = lazy(() => import("../settings/Page"));
+const Connections = late(() => import("../connections/Page"));
+const Settings = late(() => import("../settings/Page"));
+/** By their row's word; the phone's Remote Control row opens Connections. */
+const PAGES = { connections: Connections.load, remote: Connections.load, settings: Settings.load };
 
 /** The stage under a page: out of the flow at the card's own size, so no pane resizes. */
 const UNDER: CSSProperties = { position: "absolute", inset: 0, visibility: "hidden" };
@@ -149,6 +153,7 @@ export default function Frame({
   const enabled = desk && active !== null;
   // While the view is undecided, the frame holds nothing of a desk.
   const bare = undecided;
+  useWarm(PAGES, !bare && (active === null || layout.data !== undefined || layout.error !== null));
   const named = desk ? active?.name : ({ connections: "Connections", settings: "Settings", accounts: "Accounts", catalog: "Catalog" } as Record<string, string>)[view];
   useEffect(() => {
     document.title = named ? `${named} · Taji` : "Taji";
@@ -248,11 +253,11 @@ export default function Frame({
   /** `openKind` or `showKind` on the desk on screen, a refusal said in the host's note. */
   const onKind = (open: typeof openKind) => (kind: string) => {
     const { deskId, layout } = now.current;
-    if (deskId) void open(deskId, kind, layout).then((line) => line && say(line));
+    if (deskId) void open(deskId, kind, layout).then((line) => line && sayRefused(line));
   };
   /** A page's entry that opens a pane: the dock's toggle on a desk's own view, else the pane shown, never closed on the way in from another view. */
   const onPane = (kind: string) => {
-    if (active) void (view === "desk" ? openKind : showKind)(active.id, kind, layout.data).then((line) => line && say(line));
+    if (active) void (view === "desk" ? openKind : showKind)(active.id, kind, layout.data).then((line) => line && sayRefused(line));
   };
   useEffect(() => bindShell({ openPane: onKind(showKind), openView: (next) => now.current.onView(next) }), []);
   useEffect(
@@ -277,7 +282,7 @@ export default function Frame({
           const { view, deskId, layout } = now.current;
           const target = writtenTarget(view, deskId, layout);
           if (target && "ambiguous" in target) say("Focus a custom indicator's row to revert it");
-          else if (target) void revertBase(target.base).then(sayLine);
+          else if (target) void revertBase(target.base).then(({ line, seated }) => sayLine(line, seated));
         },
         versions: () => {
           const { view, deskId, layout } = now.current;
@@ -303,14 +308,14 @@ export default function Frame({
         closePane: () => {
           const { deskId, layout } = now.current;
           const pane = layout && focusedPaneOf(layout.layout);
-          if (deskId && pane != null) void closePaneAct(deskId, pane).then(refusedLine).then((line) => line && say(line));
+          if (deskId && pane != null) void closePaneAct(deskId, pane).then(refusedLine).then((line) => line && sayRefused(line));
         },
         splitRight: () => {
           const { deskId, layout } = now.current;
           const pane = layout && focusedPaneOf(layout.layout);
-          if (deskId && layout && pane != null) void splitRightAct(deskId, layout, pane).then((line) => line && say(line));
+          if (deskId && layout && pane != null) void splitRightAct(deskId, layout, pane).then((line) => line && sayRefused(line));
         },
-        newLayout: () => now.current.deskId && void addLayout(now.current.deskId).then((line) => line && say(line)),
+        newLayout: () => now.current.deskId && void addLayout(now.current.deskId).then((line) => line && sayRefused(line)),
         settings: () => now.current.onView("settings"),
         catalog: () => now.current.onView("catalog"),
         shortcuts: toggleShortcuts,
@@ -344,11 +349,13 @@ export default function Frame({
           void run("chart.autoTimeframe@1", { chart });
         },
         escape: () => closeTopmost() || leavePage(now.current),
+        // Its button's click, which a card that has only just moved drops.
+        editOrder: () => document.querySelector<HTMLElement>('[data-eid="approvals.edit"]')?.click(),
         // A collapsed answer is out of sight: ⌘S keeps only one the trader sees.
         keep: () => {
           const { deskId } = now.current;
           const frame = openAnswer();
-          if (deskId && frame) void keepAnswer(deskId, Number(frame.dataset.paneId)).then((line) => line && say(line));
+          if (deskId && frame) void keepAnswer(deskId, Number(frame.dataset.paneId)).then((line) => line && sayRefused(line));
         },
       }),
     [],
@@ -385,13 +392,13 @@ export default function Frame({
           </PaneShown>
           {compact === "compact" && desk && active && (tab === "positions" ? <Positions deskId={active.id} chart={focusedChart} props={toolbarProps} /> : tab === "chats" ? <Chats desks={desks} onChat={askChat} /> : tab === "more" ? <More onView={onView} /> : null)}
           {view === "connections" ? (
-            <Suspense fallback={null}>
+            <Opening key="connections" page="connections" title="Trade with your agent, everywhere you work">
               <Connections link={link} onAgent={showConversation} />
-            </Suspense>
+            </Opening>
           ) : view === "settings" ? (
-            <Suspense fallback={null}>
+            <Opening key="settings" page="settings" title="Settings">
               <Settings link={link} />
-            </Suspense>
+            </Opening>
           ) : view === "accounts" ? (
             <AccountsPage chart={focusedChart} onView={onView} />
           ) : view === "catalog" ? (

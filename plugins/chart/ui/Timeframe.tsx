@@ -14,7 +14,7 @@ import Float from "@taji/kit/ui/Float";
 
 /** Shows `wanted` on `chart` and posts it; the kernel's words when it refuses, else null. */
 export async function chooseTimeframe(chart: string, wanted: string): Promise<string | null> {
-  const answer = await send(setTimeframe(chart, wanted));
+  const answer = await send(setTimeframe(chart, wanted), { worded: true });
   return answer.status === 200 ? null : said(answer.body);
 }
 

@@ -2,8 +2,8 @@
 //! `screener`, `status`, `statistics`, `imbalance`), the calendar and seasonals
 //! reads, and the `data` node (coverage, freshness, panels, hub, liveness), each
 //! answer following from `examples/headless/reference.rs` or the kernel's own
-//! state. `get/index_daily` reads an index Cboe publishes, which the fake does
-//! not list.
+//! state, and `get/calc`, its sums over the fake's quote. `get/index_daily`
+//! reads an index Cboe publishes, which the fake does not list.
 
 use std::net::TcpStream;
 
@@ -47,6 +47,7 @@ pub const COVERS: &[(&str, fn())] = &[
     ("/read/data/panels", data_reads),
     ("/read/data/hub", data_reads),
     ("/read/data/liveness", data_reads),
+    ("/get/calc", sums),
 ];
 
 /// Fri 2026-11-13's open, 14:30Z.
@@ -169,6 +170,41 @@ fn every_reference_read_answers_the_fakes_rows() {
     let points = years[0]["points"].as_array().unwrap();
     assert!(!points.is_empty());
     assert!(points.iter().all(|p| p[1] == "0.000000"), "{points:?}");
+}
+
+/// `get/calc` is one row of its sums, over a product read under them or none;
+/// a column the product lacks is refused, naming it.
+#[test]
+fn sums() {
+    let kernel = boot();
+    let ask = |calc: &str| {
+        let calc = calc.replace('%', "%25").replace('&', "%26");
+        format!(
+            "/get/calc?calc={}",
+            calc.replace('+', "%2B").replace(' ', "%20")
+        )
+    };
+    let fake = "quotes[symbols=equity:FAKE&provider=fake]";
+
+    let row = table(
+        &kernel,
+        &ask(&format!(
+            "size = floor(usd(100000) * 1% / (price(450) - price(440))); \
+             mid = ({fake}.bid + {fake}.ask) / 2"
+        )),
+    );
+    assert_eq!(row.len(), 1);
+    for (sum, worked) in [("size", 100.0), ("mid", 101.15)] {
+        let said = row.cell(sum, 0).parse::<f64>().unwrap();
+        assert!((said - worked).abs() < 1e-9, "{sum}: {said}, not {worked}");
+    }
+
+    let (code, said) = kernel.json("GET", &ask(&format!("x = {fake}.lst * 2")), "");
+    assert_eq!(code, 400, "{said}");
+    assert!(
+        said["reason"].to_string().contains("lst is no column"),
+        "{said}"
+    );
 }
 
 /// A bars socket for `FAKE` 1m, open once its history has come.

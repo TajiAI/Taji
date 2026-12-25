@@ -104,8 +104,9 @@ EDGAR implements none of `HistoricalData`, `LiveStream`, `VenueReads`, `Executio
 
 **Order among providers.** `engine/crates/taji-open/ties/src/lib.rs` writes it:
 
-- EDGAR leads the `fundamentals` reference order and the `lines` group, ahead of Massive, Yahoo and Robinhood.
-- It sits between Massive and Yahoo for earnings' `revenue_actual`.
+- EDGAR leads the `fundamentals` reference order and the `lines` group, ahead of Massive, FMP, Yahoo and Robinhood.
+- It leads `insider_trades` and `executive_comp`, ahead of FMP's copies of the same filings.
+- It sits between Massive and FMP for earnings' `revenue_actual`.
 - `place` gives it 0.
 
 **Surfaces.** Each is a `GET /get/<product>` read (the `//!` header of `engine/crates/taji/src/wire/mod.rs`), answered as Arrow rows on the `taji_brokerage::reference` schemas. The cells are on the [coverage page](../../docs/reference/coverage/edgar.md).

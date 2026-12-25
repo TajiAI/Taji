@@ -36,7 +36,7 @@ import "./templates.css";
 import { Alert } from "@taji/kit/ui/Alert";
 import { useDrag } from "@taji/kit/ui/drag";
 import Float from "@taji/kit/ui/Float";
-import { PopoverPop } from "@taji/kit/ui/Pop";
+import { PopoverPop, PopoverTrigger } from "@taji/kit/ui/Pop";
 import { enter } from "@taji/kit/shell/keys";
 import Act from "@taji/kit/ui/Act";
 
@@ -107,7 +107,7 @@ export default function IndicatorMenus({
     <>
       <Popover.Root open={popped} onOpenChange={setPopped}>
         <Item
-          render={<Popover.Trigger />}
+          render={<PopoverTrigger />}
           className="tb-btn tb-fav"
           data-eid={eid}
           aria-label="Favorite indicators and indicators templates"

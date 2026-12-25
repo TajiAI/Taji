@@ -895,6 +895,7 @@ mod tests {
             chat: None,
             client: None,
             by: None,
+            asked: None,
             pane: None,
         };
         let reply = intercept(&request, state).expect("a reports read is answered here");

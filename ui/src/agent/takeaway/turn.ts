@@ -1,13 +1,13 @@
 // A desk chat's running turn as the island draws it: pure over the folded transcript, so a test can run it.
 import type { components } from "@taji/wire";
 import type { Hand } from "../../link/flows";
-import { type Item, panesNamed, postedOf, type Transcript } from "../transcript";
+import { type Item, panesNamed, postedOf, type Tool, type Transcript } from "../transcript";
 
 type Approval = components["schemas"]["Approval"];
 
 export const HUSH_MS = 2600;
 export type Row = { text: string; running: boolean; waiting?: true };
-/** The shown desk's turn as the island draws it: `lit` the panes its calls named, `at` the pane its latest call worked in
+/** The shown desk's turn as the island draws it: `lit` the panes its calls named, `wrote` those its posts added or changed, `at` the pane its latest call worked in
  *  and whether that call wrote, `answered` whether it posted a takeaway,
  *  `sourced` whether it posted `ui/sources`, `images` its question's images as data URLs, `chat` the chat it follows. */
 export type Turn = {
@@ -15,13 +15,14 @@ export type Turn = {
   ask: string | null;
   row: Row | null;
   lit: number[];
+  wrote: number[];
   at: { pane: number; wrote: boolean; call: number } | null;
   answered: boolean;
   sourced: boolean;
   images: string[];
   chat: { session: string; agent: string } | null;
 };
-export const IDLE: Turn = { live: false, ask: null, row: null, lit: [], at: null, answered: false, sourced: false, images: [], chat: null };
+export const IDLE: Turn = { live: false, ask: null, row: null, lit: [], wrote: [], at: null, answered: false, sourced: false, images: [], chat: null };
 
 /** The chat's last non-steer question, its images and the items after it; with none, null, [] and every item. */
 export function turnOf(chat: Transcript): { ask: string | null; images: string[]; items: Item[] } {
@@ -44,6 +45,16 @@ export function rowOf(items: Item[], last: string | null): Row | null {
 export function panesOf(items: Item[], agent: string | null, desk: string, held: number[], chart: number | null = null): number[] {
   const named = items.flatMap((item) => (item.kind === "tool" ? panesNamed(item, agent, desk, chart) : []));
   return [...new Set(named)].filter((pane) => held.includes(pane));
+}
+
+/** The panes `items`' posts added or changed, in first-named order, once each: every one that did not fail, save a
+ *  `focus_pane`, by `panesNamed`. A pane since closed stays named. */
+export function wroteOf(items: Item[], agent: string | null, desk: string, chart: number | null = null): number[] {
+  const wrote = (item: Tool) => {
+    const route = item.status === "failed" ? undefined : postedOf(item, agent)?.route;
+    return route !== undefined && route !== `desk/${desk}/layout/focus_pane`;
+  };
+  return [...new Set(items.flatMap((item) => (item.kind === "tool" && wrote(item) ? panesNamed(item, agent, desk, chart) : [])))];
 }
 
 /** The last tool item naming a pane `held` holds: its last such pane, whether it posted a `verb/`, and its index in `items`; null with none. */

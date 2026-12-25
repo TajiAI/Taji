@@ -1,6 +1,6 @@
-//! SSGA's SPY holdings (`ssga`): `constituents` of `index:$SPX`, one keyless
-//! GET of the whole workbook per read, stored as SSGA served it. A row is
-//! knowable [`crate::LAG_S`] after its "As of" date.
+//! SSGA's fund holdings (`ssga`): `constituents` of a fund, and of `index:$SPX`
+//! off SPY's, one keyless GET of the fund's whole workbook per read, stored as
+//! SSGA served it. A row is knowable [`crate::LAG_S`] after its "As of" date.
 
 use bytes::Bytes;
 use serde_json::{Value, json};
@@ -35,13 +35,27 @@ static CAP: ProviderCap = ProviderCap {
 pub static FACTS: Facts = Facts {
     id: crate::ID,
     seat: taji_plugin::vendor::Seat::Keyless,
-    reads: &[(InstrumentClass::Index, DataProduct::Constituents, Span::Now)],
+    reads: &[
+        (InstrumentClass::Index, DataProduct::Constituents, Span::Now),
+        (
+            InstrumentClass::Equity,
+            DataProduct::Constituents,
+            Span::Now,
+        ),
+    ],
     // The file's `Name` and `Weight`; the kernel's join states the rest.
-    fills: &[(
-        InstrumentClass::Index,
-        DataProduct::Constituents,
-        &["name", "weight"],
-    )],
+    fills: &[
+        (
+            InstrumentClass::Index,
+            DataProduct::Constituents,
+            &["name", "weight"],
+        ),
+        (
+            InstrumentClass::Equity,
+            DataProduct::Constituents,
+            &["name", "weight"],
+        ),
+    ],
     formats: &[crate::FORMAT],
     permits: 2,
     parse,
@@ -76,15 +90,21 @@ impl Ssga {
         Self { http, base }
     }
 
-    /// `ask`'s workbook, one GET through the gate.
+    /// `ask`'s workbook, one GET through the gate; `NoSource` where SSGA files
+    /// none or the file names no US stock, a bond fund's.
     async fn get(&self, cx: &Cx, ask: &Unit) -> Result<Raw, VendorError> {
         let url = file_url(&self.base, ask).map_err(VendorError::NoSource)?;
+        let asked = ask.symbol().unwrap_or_default();
         let vendor = |why: String| VendorError::Vendor(format!("ssga: {why}"));
         let page = cx
             .call(async {
                 let answer =
                     (self.http.get(&url).send().await).map_err(|e| vendor(e.to_string()))?;
                 let status = answer.status();
+                if status == reqwest::StatusCode::NOT_FOUND {
+                    let why = format!("ssga files no holdings of {asked}");
+                    return Err(VendorError::NoSource(why));
+                }
                 let body = answer.bytes().await.map_err(|e| vendor(e.to_string()))?;
                 if !status.is_success() {
                     let words = String::from_utf8_lossy(&body);
@@ -93,6 +113,12 @@ impl Ssga {
                 Ok(body)
             })
             .await?;
+        // A file that does not read is kept, and [`parse`] says why.
+        if crate::holdings(&page).is_ok_and(|held| held.members.is_empty()) {
+            return Err(VendorError::NoSource(format!(
+                "ssga's file of {asked} names no US ticker"
+            )));
+        }
         Ok(Raw {
             format: crate::FORMAT,
             request: vec![json!({ "method": "GET", "url": url })],
@@ -138,16 +164,15 @@ impl Source for Ssga {
     }
 }
 
-/// The file `ask` names under `base`: the index it asks, or why none.
+/// The file `ask` names under `base`, or why none.
 fn file_url(base: &str, ask: &Unit) -> Result<String, String> {
     let asked = ask.symbol().unwrap_or_default();
-    (Some(ask.class).filter(|c| *c == InstrumentClass::Index))
-        .and_then(|_| crate::url(base, &asked))
-        .ok_or_else(|| format!("ssga reads {}, not {asked}", crate::INDEX))
+    crate::url(base, ask.class, &asked)
+        .ok_or_else(|| format!("ssga reads {} and funds, not {asked}", crate::INDEX))
 }
 
-/// The one stored page, SSGA's workbook, as the member rows of `ask`'s index,
-/// each knowable [`crate::LAG_S`] after the file's date.
+/// The one stored page, SSGA's workbook, as the member rows of what `ask`
+/// names, each knowable [`crate::LAG_S`] after the file's date.
 fn parse(format: &str, pages: &[Bytes], ask: &Unit, _at_utc: i64) -> Result<Value, String> {
     if format != crate::FORMAT {
         return Err(format!("ssga parses no {format}"));
@@ -200,15 +225,27 @@ mod tests {
     }
 
     #[test]
-    fn only_spx_has_a_file() {
-        let url = file_url("https://x", &ask(InstrumentClass::Index, "index:$SPX")).unwrap();
-        assert_eq!(
-            url,
-            "https://x/library-content/products/fund-data/etfs/us/holdings-daily-us-en-spy.xlsx"
-        );
+    fn spx_is_spys_file_and_a_fund_its_own() {
+        for (class, item, fund) in [
+            (InstrumentClass::Index, "index:$SPX", "spy"),
+            (InstrumentClass::Equity, "equity:SPY", "spy"),
+            (InstrumentClass::Equity, "equity:XLK", "xlk"),
+        ] {
+            assert_eq!(
+                file_url("https://x", &ask(class, item)).unwrap(),
+                format!(
+                    "https://x/library-content/products/fund-data/etfs/us/holdings-daily-us-en-{fund}.xlsx"
+                )
+            );
+        }
         let error = file_url("https://x", &ask(InstrumentClass::Index, "index:$NDX")).unwrap_err();
         assert!(error.contains("$NDX"), "{error}");
-        assert!(file_url("https://x", &ask(InstrumentClass::Equity, "equity:SPX")).is_err());
+        // A ticker past letters, digits, a dot and a dash reaches no path.
+        let url = |symbol| crate::url("https://x", InstrumentClass::Equity, symbol);
+        assert!(url("AB.C-1").is_some_and(|url| url.ends_with("-ab.c-1.xlsx")));
+        for symbol in ["", "../X", "A/B", "A%2F", "A?B", "A#B", "A B", "A\\B", "É"] {
+            assert_eq!(url(symbol), None, "{symbol}");
+        }
     }
 
     #[test]

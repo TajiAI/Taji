@@ -13,10 +13,12 @@
 //! (unmeasured), is isolated from the user's own setup. Claude Code: no settings file but the desk cwd's
 //! `.claude/settings.local.json`, where its "always" rules land, so none of the
 //! user's permissions, hooks or MCP servers, no plugin or skill but Taji's own `taji`
-//! skill ([`skill_dir`]), its full built-in tool preset and, when a
+//! skill ([`skill_dir`]), its full built-in tool preset, its own Remote Control (claude.ai) off until a chat
+//! asks for it ([`isolation`]) and, when a
 //! flow's hand-off ([`Agent::hand`]) opens Claude Code, Claude in Chrome; the
 //! adapter itself still reads the user's Claude Code user settings file for the default mode
-//! (overridden), effort, `apiKeyHelper` and the model until the user picks one. Codex: a `CODEX_HOME` of
+//! (overridden), effort, `apiKeyHelper`, when it compacts an idle chat, and the model until
+//! the user picks one. Codex: a `CODEX_HOME` of
 //! Taji's holding links to the user's login and Taji's skill, none of their
 //! config or skills ([`codex_launch`]), and its default features, shell included,
 //! inside its own sandbox, but `mcp_2026_07_28` on.
@@ -40,7 +42,8 @@
 //! request), and a mode not confirmed is not run. Its
 //! permission requests become the panel's cards, the agent's own tools' too
 //! (Claude Code's `Skill` loading `taji` allowed with none), each with the
-//! agent's own "always" but on a tool that reaches a venue or destroys (Claude
+//! agent's own "always" but on a tool that reaches a venue or destroys, or from
+//! an agent whose calls Taji cannot read ([`Named::Unread`]) (Claude
 //! Code's rule lands in the desk cwd, Codex's under its `CODEX_HOME`); a plan card
 //! keeps the adapter's own choices of the mode to build in, but a bypass. A
 //! subagent's session is its parent chat's: its updates framed there, its cards
@@ -67,7 +70,8 @@
 //! for the turn's end ([`Agent::prompt`]). An event the user opted in to
 //! starts a turn on a chat of its own, never a desk's current one
 //! ([`Agent::wake`]). Its
-//! process group is killed by `agent/stop` and the kernel's exit
+//! process group is killed by `agent/stop` with no turn running
+//! ([`Agent::stop`]) and by the kernel's exit
 //! ([`kill_all`]). The wire's routes are `wire::agent`.
 
 use crate::wire::Code;
@@ -90,8 +94,10 @@ use taji_brokerage::intent::{
 };
 use taji_trading::Glyph;
 
+use crate::drawing::Drawing;
 use crate::trading::stakes::{self, Stakes};
 use crate::wire::Reply;
+use crate::wire::approvals::Ends;
 use crate::wire::ws::Stamper;
 
 /// An agent the picker offers: its ACP adapter, Taji's Bun running its
@@ -115,8 +121,9 @@ pub struct Adapter {
     /// `None` for an agent whose sessions offer no `mode` option: its
     /// permission requests are the only gate.
     modes: Option<Modes>,
-    /// Its slash commands that run every call unasked: never served
-    /// ([`Chat::notification`]), as [`Modes::never`] is never set.
+    /// Its slash commands that run every call unasked, or add plugins to a
+    /// session that loads none: never served ([`Chat::notification`]) nor
+    /// sent ([`Agent::place`]), as [`Modes::never`] is never set.
     never_commands: &'static [&'static str],
     /// What the launch adds, given the state dir.
     launch: fn(&Path) -> std::io::Result<Launch>,
@@ -128,7 +135,7 @@ pub struct Adapter {
 
 /// An adapter's npm package, pinned off the ACP registry
 /// (`cdn.agentclientprotocol.com/registry/v1/latest/registry.json`, read
-/// 2026-10-29) with every dependency in the lockfile shipped under
+/// 2026-12-24) with every dependency in the lockfile shipped under
 /// `src/adapters/<dir>`.
 struct Package {
     /// Its directory under `src/adapters`, and its install's under the state dir.
@@ -183,10 +190,37 @@ struct Modes {
     /// edits inside the chat's own folder go through without a card, the rest
     /// asks. Read in the adapter's source.
     clamped: Option<&'static str>,
-    /// Bypass and full access: never set, served, or run.
+    /// Bypass and full access: never set, served, or run ([`never_runs`]). One
+    /// ending in `:` names every mode under it.
     never: &'static [&'static str],
-    /// The mode the adapter opens a session in, before Taji sets one.
+    /// The mode the launch names (Claude Code's settings, Codex's environment), else the agent's default. No proof of
+    /// what a session opens in: Claude Code's adapter opens one in the user's own `defaultMode`, else `auto`, so
+    /// [`Conn::set_config`] sets a chat's before it runs.
     start: &'static str,
+}
+
+/// The refusal of a question that is one of `agent`'s [`Adapter::never_commands`], as the
+/// adapters read one: the text's first word, a BOM a space in JavaScript.
+fn never_command(agent: &Adapter, text: &str) -> Option<Reply> {
+    let space = |c: char| c.is_whitespace() || c == '\u{feff}';
+    let typed = text.trim_start_matches(space).strip_prefix('/')?;
+    let word = typed.split(space).next()?;
+    agent.never_commands.contains(&word).then(|| {
+        Reply::refusal(
+            Code::BadAsk,
+            format!(
+                "/{word} is off in Taji: {} could then act without asking you.",
+                agent.name
+            ),
+        )
+    })
+}
+
+/// Whether `never` ([`Modes::never`]) names `mode`.
+fn never_runs(never: &[&str], mode: &str) -> bool {
+    never
+        .iter()
+        .any(|one| mode == *one || (one.ends_with(':') && mode.starts_with(one)))
 }
 
 // `acceptEdits` is the adapter's `AUTO_MODE_FALLBACK` (`session-mode.js`).
@@ -196,11 +230,16 @@ const CLAUDE_MODES: Modes = Modes {
     never: &["bypassPermissions"],
     start: "default",
 };
-// `agent` is "Auto review": Codex's `auto_review` decides each call, in its workspace-write sandbox.
+// `agent` is "Auto review": Codex's `auto_review` decides each call, in its workspace-write sandbox. `external-sandbox`
+// runs Codex in no sandbox of its own, and a `permission-profile:<id>` allows what a Codex config says (`AgentMode.ts`).
 const CODEX_MODES: Modes = Modes {
     auto: "agent",
     clamped: None,
-    never: &["agent-full-access"],
+    never: &[
+        "agent-full-access",
+        "external-sandbox",
+        "permission-profile:",
+    ],
     start: "read-only",
 };
 // `agent`, its default, asks for any tool or command its allowlist does not hold; plan and ask are read-only (cursor-agent 2026.11.19, 2026-11-19).
@@ -221,7 +260,7 @@ const MUSE_MODES: Modes = Modes {
 const CODEX: Package = Package {
     dir: "codex-acp",
     name: "@agentclientprotocol/codex-acp",
-    version: "2.5.0",
+    version: "2.18.0",
     bin: "dist/index.js",
     manifest: include_str!("adapters/codex-acp/package.json"),
     lock: include_str!("adapters/codex-acp/package-lock.json"),
@@ -257,7 +296,7 @@ pub const ADAPTERS: [Adapter; 6] = [
         package: Some(Package {
             dir: "claude-agent-acp",
             name: "@agentclientprotocol/claude-agent-acp",
-            version: "0.99.0",
+            version: "0.119.2",
             bin: "dist/index.js",
             manifest: include_str!("adapters/claude-agent-acp/package.json"),
             lock: include_str!("adapters/claude-agent-acp/package-lock.json"),
@@ -267,9 +306,9 @@ pub const ADAPTERS: [Adapter; 6] = [
         login: Login::Script(&["--cli", "auth", "login"]),
         browser_login: false,
         modes: Some(CLAUDE_MODES),
-        never_commands: &[],
+        never_commands: &["plugin", "plugins", "marketplace"],
         steer_by_prompt: false,
-        // An SDK session of Claude Code 2.1.318 has no todo tools without it.
+        // An SDK session of Claude Code 2.1.355 has no todo tools without it.
         launch: |_| {
             Ok(Launch {
                 env: vec![("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1".into())],
@@ -284,14 +323,15 @@ pub const ADAPTERS: [Adapter; 6] = [
         package: Some(CODEX),
         cli: "codex",
         login: Login::Native(codex_native, &["login"]),
-        // codex 0.165.0's `login` prints its page on stderr, opens it itself, reads no stdin and exits 0 signed in
-        // (codex-rs `cli/src/login.rs` `print_login_server_start`, `login/src/server.rs` `run_login_server`, 2026-12-19).
+        // codex 0.180.0's `login` prints its page on stderr, opens it itself, reads no stdin and exits 0 signed in
+        // (codex-rs `cli/src/login.rs` `print_login_server_start` and `finish_login`, `login/src/server.rs`
+        // `run_login_server`, 2026-12-24).
         browser_login: true,
         modes: Some(CODEX_MODES),
         never_commands: &[],
         steer_by_prompt: false,
-        // Codex in its default settings, shell included. codex 0.165.0 offers no todo tool (`update_plan`), so no `plan`
-        // update (2026-11-19).
+        // Codex in its default settings, shell included: codex 0.180.0 then offers no todo tool (`update_plan`, on by
+        // `tools.update_plan` alone), so no `plan` update (2026-12-24).
         launch: codex_launch,
     },
     Adapter {
@@ -369,7 +409,7 @@ const NEVER_ARGS: [&str; 5] = [
 
 /// How long an adapter's `initialize` and a session's opening wait.
 const START_WAIT: Duration = Duration::from_secs(300);
-/// How long an adapter's install waits: a download of up to 174 MB, begun again
+/// How long an adapter's install waits: a download of up to 181 MB, begun again
 /// from nothing when it is cut.
 const INSTALL_WAIT: Duration = Duration::from_secs(30 * 60);
 /// All the adapter's environment, and its install's, holds of the kernel's
@@ -382,7 +422,10 @@ const ENV: &[&str] = crate::subcommands::WINDOWS_ENV;
 /// included, but `mcp_2026_07_28` on (the bridge's
 /// revision Codex is tested on; see [`mcp_server`]), no bundled skill and none of the user's
 /// own under `<home>/.agents/skills`, which Codex reads whatever `CODEX_HOME`
-/// is.
+/// is. Its sandbox opens no network (a command the folder's own
+/// `.codex/rules` allow runs outside it) and writes in the desk's folder and the
+/// temporary ones alone: unset, codex-acp takes each of these from a
+/// `.codex/config.toml` in that folder (2.18.0, run 2026-12-24).
 fn codex_config(home: &Path) -> Value {
     let mut skills: Vec<PathBuf> = std::fs::read_dir(home.join(".agents").join("skills"))
         .into_iter()
@@ -398,6 +441,8 @@ fn codex_config(home: &Path) -> Value {
     json!({
         "features": { "mcp_2026_07_28": true },
         "skills": { "bundled": { "enabled": false }, "config": off },
+        "sandbox_workspace_write": { "network_access": false, "writable_roots": [],
+            "exclude_slash_tmp": false, "exclude_tmpdir_env_var": false },
     })
 }
 
@@ -434,8 +479,8 @@ fn codex_launch(state: &Path) -> std::io::Result<Launch> {
 /// `link` to the user's `auth.json`, `theirs`, never a copy: the agent's file
 /// store reads through it, a dangling one reads as signed out, and Codex's and
 /// Grok's write (a temp file renamed over it) follows the link to theirs
-/// (codex-rs `login/src/auth/storage_file.rs` `resolve_auth_file`, grok-build
-/// `xai-grok-login/src/storage.rs` `write_auth_json_atomic`, read 2026-11-24).
+/// (codex-rs `login/src/auth/storage_file.rs` `resolve_auth_file`, read
+/// 2026-12-24; grok-build `xai-grok-login/src/storage.rs` `write_auth_json_atomic`, read 2026-11-24).
 /// Whether it was made.
 #[cfg(unix)]
 fn link_auth(theirs: &Path, link: &Path) -> std::io::Result<bool> {
@@ -660,8 +705,8 @@ struct Held {
     queue: Mutex<Vec<(String, Question)>>,
     /// An edit forks the chat: it takes no question until the fork is open.
     editing: AtomicBool,
-    /// The running (or last) turn is a channel's [`Agent::ask`].
-    channel: AtomicBool,
+    /// The running (or last) turn's id, minted as it starts ([`Chat::run`]): what its acts are filed under.
+    request: Mutex<Option<uuid::Uuid>>,
     /// The last turn's error, its sentence, until the next turn starts.
     failed: Mutex<Option<String>>,
     /// The running turn's newest tool call in [`doing`]'s words, and when (Unix seconds).
@@ -670,8 +715,8 @@ struct Held {
     aside: Mutex<Option<(u64, String)>>,
 }
 
-/// A session's frames: each sent to every open stream and, but `closed` and
-/// `moved`, kept, so a stream that opens later (a reload, a reopened chat's replay
+/// A session's frames: each sent to every open stream and, but `closed`, `moved`
+/// and [`Self::pass`]'s, kept, so a stream that opens later (a reload, a reopened chat's replay
 /// framed before the panel listens) hears the chat whole; a `queue` frame
 /// replaces the one kept before it, so a subscription hears the queue as it is.
 /// A frame that moves the chat's hand ([`moves_hand`]) is also framed `changed agent`.
@@ -775,6 +820,11 @@ impl Frames {
         self.send_after(event, data, || {});
     }
 
+    /// `event` framed to the open streams alone, not kept.
+    fn pass(&self, event: &str, data: &Value) {
+        let _ = self.tx.send(sse(event, data));
+    }
+
     /// `event` framed once `update` has run, both under the lock
     /// [`Self::subscribe`] reads under, so no subscriber's `turn` disagrees
     /// with the frames it is sent.
@@ -812,8 +862,8 @@ impl Frames {
         }
     }
 
-    /// What was kept, then `turn`'s frame, and the frames after them, with
-    /// none lost or repeated between them: one lock covers all three.
+    /// What was kept, then `turn`'s frame and `replayed`, and the frames after
+    /// them, with none lost or repeated between them: one lock covers all.
     fn subscribe(
         &self,
         turn: impl FnOnce() -> Value,
@@ -821,6 +871,7 @@ impl Frames {
         let kept = self.kept.lock().expect("kept lock");
         let mut frames = kept.clone();
         frames.push(sse("turn", &turn()));
+        frames.push(sse("replayed", &json!({})));
         (frames, self.tx.subscribe())
     }
 }
@@ -1515,6 +1566,7 @@ const QUEUE_MAX: usize = 8;
 /// What the user asks: its text, its images, and its mentions with their
 /// texts; a channel's ask, its `origin` `{channel, name, ask}`, `ask` the
 /// tag its receiver knows its own `prompt` frame by.
+#[derive(Clone)]
 struct Question {
     text: String,
     images: Vec<Value>,
@@ -2210,7 +2262,7 @@ impl Agent {
             && agent
                 .modes
                 .as_ref()
-                .is_some_and(|modes| modes.never.contains(&mode))
+                .is_some_and(|modes| never_runs(modes.never, mode))
         {
             return Err(Reply::refusal(
                 Code::BadConfig,
@@ -2377,6 +2429,13 @@ impl Agent {
         self.tag(tag.to_string(), session);
     }
 
+    /// The held chat `session` answering `request`, as [`Chat::run`] leaves it.
+    #[cfg(test)]
+    pub(crate) fn answering_request(&self, session: &str, request: uuid::Uuid) {
+        let held = self.held.lock().expect("held lock");
+        *(held[session].held.request.lock()).expect("request lock") = Some(request);
+    }
+
     /// The chat whose MCP bridge sends `x-taji-chat: <tag>`, or `None` for a tag no chat opened
     /// with. A status, never a grant.
     #[must_use]
@@ -2391,6 +2450,15 @@ impl Agent {
             agent: adapter.id.to_string(),
             name: adapter.name.to_string(),
         })
+    }
+
+    /// The request chat `session` is answering, or its last once that turn has ended; `None`
+    /// before its first question since launch.
+    #[must_use]
+    pub fn request_of(&self, session: &str) -> Option<uuid::Uuid> {
+        let held = self.held.lock().expect("held lock");
+        let chat = held.get(session)?;
+        *chat.held.request.lock().expect("request lock")
     }
 
     /// The tool call of chat `session` that made a 2xx `POST /verb/<target>` with `body`, claimed so
@@ -2805,6 +2873,9 @@ impl Agent {
                 format!("{} takes no images.", conn.agent.name),
             );
         }
+        if let Some(reply) = never_command(conn.agent, &question.text) {
+            return reply;
+        }
         let mut queue = chat.held.queue.lock().expect("queue lock");
         if chat.held.editing.load(Ordering::SeqCst) {
             return Reply::refusal(
@@ -2825,6 +2896,7 @@ impl Agent {
             return chat.enqueue(&mut queue, question);
         }
         if conn.agent.steer_by_prompt {
+            let question = chat.telling(question);
             chat.request(&conn.rpc, &question);
             let mut framed = question.framed();
             framed["steer"] = json!(true);
@@ -2837,22 +2909,30 @@ impl Agent {
                 .as_ref()
                 .is_ok_and(|answer| answer["outcome"] == "injected")
         };
-        let mut framed = question.framed();
+        let moved = chat.moved();
+        let mut sent = question.clone();
+        if let Some((_, note)) = &moved {
+            sent.mentions.push(note.clone());
+        }
+        let mut framed = sent.framed();
         framed["steer"] = json!(true);
-        let frames = chat.frames.clone();
+        let asker = chat.clone();
         // `promptRequired`: an adapter whose turn has ended leaves the message to us, rather than starting a turn of its own.
         // Framed by the reader, so a steer the agent took before ending its turn is framed before that turn's `done`.
         let steered = conn.rpc.call_then(
             "_session/steering",
             json!({
                 "sessionId": chat.id,
-                "prompt": question.blocks(),
+                "prompt": sent.blocks(),
                 "_meta": { "steering": { "idleBehavior": "promptRequired" } },
             }),
             Some(ASK_WAIT),
             move |answer| {
                 if injected(answer) {
-                    frames.send("prompt", &framed);
+                    if let Some((desk, _)) = moved {
+                        asker.tell(&desk);
+                    }
+                    asker.frames.send("prompt", &framed);
                 }
             },
         );
@@ -2930,6 +3010,9 @@ impl Agent {
         }
         if let Some(why) = conn.edit_refused() {
             return Reply::refusal(Code::Agent, why);
+        }
+        if let Some(reply) = never_command(conn.agent, &text) {
+            return reply;
         }
         // Claimed until the fork is open, so no prompt lands on the original mid-fork.
         {
@@ -3115,7 +3198,9 @@ impl Agent {
     /// `POST /verb/agent/answer {session, request, option}`: the card's
     /// pick, one of the options the card was sent with; for a question
     /// `{session, request, action, content?}`, `action` `accept`, `decline` or
-    /// `cancel`, `content` an object only with `accept`.
+    /// `cancel`, `content` an object only with `accept`. An order allowed once its
+    /// card has ended, or the position it showed has [`moved`], is 409 `state`, the
+    /// agent told no. Blocks on that read, off the lock.
     pub fn answer(&self, body: CardAnswer) -> Reply {
         let Some((_, chat)) = self.open(&body.session) else {
             return Reply::refusal(Code::Session, "no such session");
@@ -3136,17 +3221,48 @@ impl Agent {
         }) else {
             return Reply::refusal(Code::BadAsk, "option is one of the card's options");
         };
-        let option = option.to_string();
-        let asked = pending.remove(request).expect("held above");
-        if asked
-            .responder
-            .respond(json!({ "outcome": { "outcome": "selected", "optionId": option } }))
-            .is_err()
-        {
+        let card = asked.card.clone();
+        drop(pending);
+        let of_kind = |kind: &str| {
+            (card["options"].as_array().into_iter().flatten())
+                .filter(|one| one["kind"].as_str().is_some_and(|k| k.starts_with(kind)))
+                .filter_map(|one| one["optionId"].as_str())
+                .collect::<Vec<_>>()
+        };
+        let (acts, input) = (&card["acts"], input_of(chat.agent, &card["toolCall"]));
+        let ended = || {
+            let now = taji_types::clock::now().as_second();
+            (acts["ends"]["missed"].as_str())
+                .filter(|_| acts["ends"]["at"].as_i64().is_some_and(|at| at <= now))
+                .map(str::to_string)
+        };
+        let missed = (of_kind("allow").contains(&option))
+            .then(|| moved(acts, input, self.kernel.clone(), self.resolve_within).or_else(ended))
+            .flatten();
+        let picked = match missed {
+            Some(_) => of_kind("reject").first().map(|no| (*no).to_string()),
+            None => Some(option.to_string()),
+        };
+        // Answered or cancelled while its position was read.
+        let Some(asked) = held.pending.lock().expect("pending lock").remove(request) else {
+            return Reply::refusal(Code::Request, "no such request");
+        };
+        let answer = match &picked {
+            Some(option) => json!({ "outcome": { "outcome": "selected", "optionId": option } }),
+            None => asked.cancelled(),
+        };
+        if asked.responder.respond(answer).is_err() {
             return Reply::refusal(Code::AgentQuit, "the agent has quit");
         }
-        chat.frames
-            .send("answered", &json!({ "request": request, "option": option }));
+        let mut frame = json!({ "request": request, "option": picked });
+        if let Some(missed) = &missed {
+            frame["missed"] = json!(missed);
+        }
+        chat.frames.send("answered", &frame);
+        if let Some(missed) = missed {
+            return Reply::refusal(Code::State, missed);
+        }
+        let option = picked.expect("the option asked for");
         Reply::of(
             200,
             &ChatAnswered::Card(CardPicked {
@@ -3955,22 +4071,20 @@ impl Agent {
 
     /// `POST /verb/agent/stop`: the panel closed; every chat's stream ends
     /// and the adapter's process group with it. The kernel keeps each chat's
-    /// frames, so the next start resumes it whole. While a channel's turn
-    /// runs it stops nothing: the phone is still waiting on its answer.
+    /// frames, so the next start resumes it whole. While any turn runs, one
+    /// waiting on a card too, it stops nothing.
     pub fn stop(&self) -> Reply {
-        let channel = self
+        let busy = self
             .conn
             .lock()
             .expect("conn lock")
             .as_ref()
             .is_some_and(|conn| {
-                conn.chats.lock().expect("chats lock").values().any(|chat| {
-                    chat.held.busy.load(Ordering::SeqCst)
-                        && chat.held.channel.load(Ordering::SeqCst)
-                })
+                (conn.chats.lock().expect("chats lock").values())
+                    .any(|chat| chat.held.busy.load(Ordering::SeqCst))
             });
-        if channel {
-            log::info!("agent: stop left a channel's turn running");
+        if busy {
+            log::info!("agent: stop left a turn running");
             return Reply::of(200, &AgentStopped { stopped: false });
         }
         if let Some(group) = self.opening.lock().expect("opening lock").take() {
@@ -3986,7 +4100,8 @@ impl Agent {
 
     /// A chat open on the running adapter: its frames, every one kept so far,
     /// then `turn` `{busy, done}` (whether a turn runs, and the last one's
-    /// `PromptResponse`), then each as it comes; `None` for any other session.
+    /// `PromptResponse`) and `replayed`, then each as it comes; `None` for any
+    /// other session.
     #[must_use]
     pub fn frames(&self, session: &str) -> Option<(Vec<String>, broadcast::Receiver<String>)> {
         let (_, chat) = self.open(session)?;
@@ -4323,8 +4438,9 @@ fn skill_dir() -> Option<PathBuf> {
 /// `_meta.is_mcp_tool_call`, `rawInput` `{server, tool, arguments}` (the
 /// arguments alone are the model's). Its
 /// `session/request_permission` names only `toolCallId`, `kind` and
-/// `status` (the call's last update names the tool), `read-only` asks for
-/// every MCP call, and in `agent` Codex's own reviewer decides with none.
+/// `status` (the call's last update names the tool). `read-only` asks for
+/// every MCP call but one of a tool marked `readOnlyHint`, and in `agent`
+/// Codex's own reviewer decides with none.
 fn codex_mcp(call: &Value) -> bool {
     call["_meta"]["is_mcp_tool_call"] == true
 }
@@ -4345,30 +4461,51 @@ fn cursor_mcp(call: &Value) -> bool {
     call["rawInput"]["providerIdentifier"].is_string()
 }
 
-/// The bare name of the Taji tool a tool call of adapter `agent` is, read in
-/// that adapter's own shape alone: Codex's or Cursor's MCP call on server
-/// `taji`, Grok's `use_tool` of `taji__<tool>`, else Claude Code's
-/// `_meta.claudeCode.toolName` (`mcp__taji__<tool>`); `None` for any other.
-/// Claude Code's `rawInput` is the model's own arguments, so another
-/// adapter's shape there names nothing.
+/// What a tool call says it runs.
+enum Named {
+    /// A Taji tool, by its bare name.
+    Taji(String),
+    Other,
+    /// Its adapter's shape is not measured (Antigravity's, Muse's, a new
+    /// one's): it may be any Taji tool.
+    Unread,
+}
+
+/// What a tool call of adapter `agent` names, read in that adapter's own shape
+/// alone: Codex's or Cursor's MCP call on server `taji`, Grok's `use_tool` of
+/// `taji__<tool>`, Claude Code's `_meta.claudeCode.toolName`
+/// (`mcp__taji__<tool>`). Claude Code's `rawInput` is the model's own
+/// arguments, so another adapter's shape there names nothing.
+fn named(agent: &str, call: &Value) -> Named {
+    let input = &call["rawInput"];
+    let tool = match agent {
+        "claude" => call["_meta"]["claudeCode"]["toolName"]
+            .as_str()
+            .and_then(|name| name.strip_prefix("mcp__taji__")),
+        "codex" => input["tool"]
+            .as_str()
+            .filter(|_| codex_mcp(call) && input["server"] == "taji"),
+        "cursor" => input["toolName"]
+            .as_str()
+            .filter(|_| input["providerIdentifier"] == "taji"),
+        "grok" => input["tool_name"]
+            .as_str()
+            .filter(|_| grok_mcp(call))
+            .and_then(|name| name.strip_prefix("taji__")),
+        _ => return Named::Unread,
+    };
+    tool.map_or(Named::Other, |tool| Named::Taji(tool.to_string()))
+}
+
+/// The bare name of the Taji tool `call` is ([`named`]).
 fn taji_tool(agent: &str, call: &Value) -> Option<String> {
-    match agent {
-        "cursor" if cursor_mcp(call) => (call["rawInput"]["providerIdentifier"] == "taji")
-            .then(|| call["rawInput"]["toolName"].as_str().map(str::to_string))?,
-        "codex" if codex_mcp(call) => (call["rawInput"]["server"] == "taji")
-            .then(|| call["rawInput"]["tool"].as_str().map(str::to_string))?,
-        "grok" if grok_mcp(call) => call["rawInput"]["tool_name"]
-            .as_str()?
-            .strip_prefix("taji__")
-            .map(str::to_string),
-        _ => call["_meta"]["claudeCode"]["toolName"]
-            .as_str()?
-            .strip_prefix("mcp__taji__")
-            .map(str::to_string),
+    match named(agent, call) {
+        Named::Taji(tool) => Some(tool),
+        Named::Other | Named::Unread => None,
     }
 }
 
-/// The tool's own input, in adapter `agent`'s shape as [`taji_tool`] reads
+/// The tool's own input, in adapter `agent`'s shape as [`named`] reads
 /// it: Codex's MCP call's `rawInput.arguments`, Grok's `rawInput.tool_input`,
 /// Cursor's `rawInput.args`, else `rawInput`.
 fn input_of<'a>(agent: &str, call: &'a Value) -> &'a Value {
@@ -4399,7 +4536,8 @@ enum Verdict {
 /// loading `taji` is allowed with no card. Any other call is a card of its
 /// `allow_once`, `allow_always` and `reject_once` options, but no always for a
 /// Taji tool that reaches a venue or destroys: its card names what it acts on
-/// each time.
+/// each time. Nor for any call of an adapter Taji cannot read
+/// ([`Named::Unread`]): it may be such a tool.
 fn verdict(agent: &str, call: &Value, options: &[Value], skill: Option<&Path>) -> Verdict {
     let options: Vec<&Value> = options
         .iter()
@@ -4418,7 +4556,7 @@ fn verdict(agent: &str, call: &Value, options: &[Value], skill: Option<&Path>) -
             .find(|one| one["kind"] == kind)
             .map(|one| (*one).clone())
     };
-    let tool = taji_tool(agent, call);
+    let named = named(agent, call);
     let loads_skill = skill.is_some()
         && call["_meta"]["claudeCode"]["toolName"] == "Skill"
         && call["rawInput"]["skill"]
@@ -4427,13 +4565,18 @@ fn verdict(agent: &str, call: &Value, options: &[Value], skill: Option<&Path>) -
     if let Some(once) = kind("allow_once").filter(|_| loads_skill) {
         return Verdict::Allow(once);
     }
-    let asks = tool
-        .as_ref()
-        .is_some_and(|tool| TOOLS.asks.contains_key(tool));
-    let kinds: &[&str] = if asks {
-        &["allow_once", "reject_once"]
-    } else {
+    let (tool, always) = match named {
+        Named::Taji(tool) => {
+            let asks = TOOLS.asks.contains_key(&tool);
+            (Some(tool), !asks)
+        }
+        Named::Other => (None, true),
+        Named::Unread => (None, false),
+    };
+    let kinds: &[&str] = if always {
         &["allow_once", "allow_always", "reject_once"]
+    } else {
+        &["allow_once", "reject_once"]
     };
     let card = kinds
         .iter()
@@ -4491,6 +4634,14 @@ fn acts_of(
             Some((order, figured)) => {
                 waits = waits_on_order(&order, figured.as_ref().and_then(|f| f.approvals));
                 figures = figured.map(|f| f.stakes);
+                // A cancel sends nothing into a session.
+                if let Some(kind) = order.kind.as_ref().filter(|_| order.act != "cancel") {
+                    let ends = Ends::of(Some(kind), taji_types::clock::now().as_second());
+                    acts["ends"] = json!({ "at": ends.at, "missed": ends.missed("allowed") });
+                }
+                if let Some(net) = order.closes {
+                    acts["closes"] = json!(net);
+                }
                 acts["order"] = json!(order);
             }
             None => {
@@ -4511,6 +4662,41 @@ fn acts_of(
         json!(figures.unwrap_or_else(|| stakes::of_act(target, &input["body"], side, "")));
     acts["waits"] = json!(waits);
     Some(acts)
+}
+
+/// Why a close or a reverse allowed now is not sent: the net it acts on is no
+/// longer the one its `acts` showed, or cannot be read. `None` where it stands,
+/// for a card of any other act, where less is left to close, and for a close that
+/// cannot be read in time: it closes what is there. Waits on the kernel: call it
+/// off every lock.
+fn moved(acts: &Value, input: &Value, kernel: Arc<Kernel>, within: Duration) -> Option<String> {
+    let shown: Decimal = acts["closes"].as_str()?.parse().ok()?;
+    let asked = input.clone();
+    let now = off_reader(within, move || order_of(&asked, &*kernel)).flatten();
+    if now.is_none() && acts["order"]["act"] == "close" {
+        return None;
+    }
+    let now = now.unwrap_or_default();
+    let why = match now.closes {
+        Some(net) if net == shown => return None,
+        // What is left of the position it showed is closed all the same.
+        Some(net)
+            if now.act == "close" && net * shown > Decimal::ZERO && net.abs() < shown.abs() =>
+        {
+            return None;
+        }
+        Some(net) => {
+            let symbol = now.legs.first().map_or("", |leg| leg.symbol.as_str());
+            let on = now.account.as_deref().unwrap_or_default();
+            let (net, shown) = (net.normalize(), shown.normalize());
+            format!("{symbol} on {on} is now {net}, not {shown} as shown")
+        }
+        None => {
+            let said = (now.said.as_deref()).unwrap_or("Taji could not read it in time");
+            format!("This is no longer the order its card showed ({said})")
+        }
+    };
+    Some(format!("{why}; nothing was sent"))
 }
 
 /// A kernel that answers nothing, for an [`Agent`] no kernel built.
@@ -4554,12 +4740,15 @@ struct CardOrder {
     /// The item an arm or an adopt acts on: the plan's, the break's.
     item: Option<String>,
     said: Option<String>,
-    /// The order it sends, its stakes' figures read off it.
+    /// The order it sends, which its stakes are read off.
     #[serde(skip)]
     kind: Option<OrderKind>,
-    /// The reason the agent gave on the draft it places.
+    /// The draft that order is, for a `draft/place`.
     #[serde(skip)]
-    rationale: Option<String>,
+    built: Option<Box<crate::wire::Built>>,
+    /// The signed net a close or a reverse closes.
+    #[serde(skip)]
+    closes: Option<Decimal>,
 }
 
 /// One leg: its instrument's id (`MSFT`, `SPY261016P00500000`), whether it
@@ -4776,10 +4965,8 @@ struct Figured {
     approvals: Option<bool>,
 }
 
-/// An `order` call's `Figured`, off the order the kernel resolved: a place's
-/// figures off the door's preview of it, the account's money and its net in
-/// the instrument, its row's side; any other act's words. Each read
-/// best-effort: one refused leaves its figures `null`.
+/// An `order` call's `Figured`: a place's card as its approval would show it
+/// ([`crate::wire::order_card`]), any other act's words.
 fn figures_of(input: &Value, order: &CardOrder, kernel: &Kernel) -> Figured {
     let route = input["route"].as_str().unwrap_or_default();
     let target = target_of(route);
@@ -4806,41 +4993,26 @@ fn figures_of(input: &Value, order: &CardOrder, kernel: &Kernel) -> Figured {
             approvals,
         };
     };
-    let previewed = (order.account.as_deref()).and_then(|account| {
-        let class = kind.class().wire();
-        let asked = if body["kind"].is_object() {
-            body.clone()
-        } else {
-            json!({ "account": account, "kind": kind })
-        };
-        match kernel(
-            "POST",
-            &format!("/verb/trading/orders/{class}/preview"),
-            &asked,
-        ) {
-            (200, preview) => Some(preview),
-            _ => None,
-        }
-    });
-    let held = (order.account.as_deref())
-        .and_then(|account| kernel_read(kernel, &format!("/read/trading/{account}/account")).ok())
-        .unwrap_or_default();
-    let symbol = kind.instrument().id();
-    let net = (held["positions"].as_array().into_iter().flatten())
-        .find(|p| p["symbol"] == symbol.as_str())
-        .and_then(|p| p["net"].as_str()?.parse().ok());
-    Figured {
-        stakes: stakes::of_order(&stakes::OrderInputs {
-            kind,
-            preview: previewed.as_ref().unwrap_or(&Value::Null),
-            money: &held["money"],
-            side,
-            net,
-            rationale: order.rationale.clone(),
-            replaces: !order.replaces.is_empty(),
-        }),
-        approvals,
-    }
+    // An order door is asked its own body.
+    let door = (body["kind"].is_object())
+        .then(|| {
+            let class = kind.class().wire();
+            kernel(
+                "POST",
+                &format!("/verb/trading/orders/{class}/preview"),
+                body,
+            )
+        })
+        .and_then(|(status, preview)| (status == 200).then_some(preview));
+    let (stakes, _) = crate::wire::order_card(
+        kind,
+        order.account.as_deref(),
+        &row.unwrap_or_default(),
+        order.built.as_deref(),
+        door,
+        kernel,
+    );
+    Figured { stakes, approvals }
 }
 
 /// A tool's `route` input as the gate names its target: no leading `/` or `verb/`.
@@ -4916,8 +5088,8 @@ fn act_of(path: &[&str]) -> Option<&'static str> {
 
 /// The order an `order` call's `route` and `body` (its input) send, read off
 /// the kernel: an order door's `place` by its kind on the account the door
-/// routes it to; `draft/place` by the staged draft at its `rev`, and the order
-/// it replaces; `account/market` by the order it builds;
+/// routes it to; `draft/place` by the order it builds, and the order that
+/// replaces; `account/market` by the order it builds;
 /// `orders/<id>/{reprice,cancel}` by that order on the book, the venue's id
 /// read as the kernel aliases it; `orders/cancel_all` by the working orders
 /// it cancels; `positions/<symbol>/close` by the position's net at market and
@@ -5020,36 +5192,37 @@ fn door_order(class: &str, body: &Value, kernel: &Kernel) -> CardOrder {
     order
 }
 
-/// The draft staged on `account` at the `rev` a `draft/place` body names, off
-/// its ticket, laid on `order`, with the order it replaces where it replaces
-/// one; else what the place will refuse, in its words.
+/// The order a `draft/place` body on `account` sends, as the place builds it,
+/// laid on `order`, with the order it replaces where it replaces one; else
+/// what the place will refuse, in its words.
 fn drafted(
     account: &str,
     body: &Value,
     kernel: &Kernel,
     order: &mut CardOrder,
 ) -> Result<(), String> {
-    let ticket = kernel_read(kernel, &format!("/read/trading/{account}/ticket"))?;
-    if ticket["staged"] != true {
-        return Err("no draft is staged to place".into());
+    let path = format!("/verb/trading/{account}/{}", crate::wire::DRAFT_BUILD);
+    let mut body = body.clone();
+    // The bridge names an id for a call that has none once this card is answered.
+    if body["draft"].is_object() && body["intent_id"].is_null() {
+        body["intent_id"] = json!(taji_types::ids::mint("intent"));
     }
-    if body["rev"].is_null() {
-        return Err("draft/place names the draft's rev".into());
+    let (status, answer) = kernel("POST", &path, &body);
+    if status != 200 {
+        return Err(refusal(status, &answer));
     }
-    if !crate::wire::same_id(&ticket["rev"], &body["rev"]) {
-        return Err("the draft changed since it was read; nothing placed".into());
-    }
-    let kind: OrderKind =
-        serde_json::from_value(ticket["kind"].clone()).map_err(|err| err.to_string())?;
-    laid(&kind, order);
-    order.rationale = ticket["actor"]["rationale"].as_str().map(str::to_string);
-    let draft = kernel_read(kernel, &format!("/read/trading/{account}/draft"))?;
-    let Some(replaces) = draft["replaces"].as_str() else {
+    let Ok(built) = serde_json::from_value::<crate::wire::Built>(answer) else {
+        return Err("an order is already placed under this intent_id; this places none".into());
+    };
+    laid(&built.kind, order);
+    let replaces = built.order.replaces;
+    order.built = Some(Box::new(built));
+    let Some(replaces) = replaces else {
         return Ok(());
     };
     order.act = "replace";
     let mut was = CardOrder::default();
-    let named = booked(account, replaces, kernel, &mut was);
+    let named = booked(account, &replaces.to_string(), kernel, &mut was);
     order.replaces = was.legs;
     named.map_err(|err| format!("Taji cannot name the order this draft replaces: {err}"))
 }
@@ -5227,6 +5400,8 @@ fn closing(
     order: &mut CardOrder,
 ) -> Result<(), String> {
     let held = held(account, symbol, kernel)?;
+    order.kind = crate::wire::closing_kind(&held.item, held.net);
+    order.closes = Some(held.net);
     order.withdraws = working(account, kernel, |row| match row {
         taji_trading::Order::Placed(placed) => placed.item.to_string() == held.item,
         taji_trading::Order::Held(row) => row.kind.item().to_string() == held.item,
@@ -5879,6 +6054,8 @@ struct Chat {
     id: String,
     /// The desk filing it: a move re-files it in place ([`Agent::move_chat`]).
     desk: Mutex<String>,
+    /// The desk its agent knows it is on: as it opened, then as a question sent said ([`Chat::telling`]).
+    told: Mutex<String>,
     /// The desk whose cwd the session was set up in, which ACP never changes.
     home: String,
     /// The [`Adapter::id`] whose session it is: no other adapter opens it.
@@ -5908,6 +6085,8 @@ struct Chat {
     /// The sessions of its subagents (each `subagent_update`'s `sessionId`):
     /// their messages are framed here and their cards are this chat's.
     subagents: Mutex<HashSet<String>>,
+    /// The view its running turn is writing.
+    drawing: Mutex<Drawing>,
 }
 
 impl Chat {
@@ -5923,6 +6102,7 @@ impl Chat {
         Arc::new(Self {
             id: id.to_string(),
             desk: Mutex::new(desk.to_string()),
+            told: Mutex::new(desk.to_string()),
             home: home.to_string(),
             agent: agent.id,
             asked: AtomicBool::new(false),
@@ -5937,11 +6117,42 @@ impl Chat {
             shown: AtomicBool::new(false),
             counter,
             subagents: Mutex::default(),
+            drawing: Mutex::default(),
         })
     }
 
     fn desk(&self) -> String {
         self.desk.lock().expect("desk lock").clone()
+    }
+
+    fn tell(&self, desk: &str) {
+        *self.told.lock().expect("told lock") = desk.to_string();
+    }
+
+    /// Where the chat has moved since its agent was told its desk: the new one,
+    /// and the mention that tells it.
+    fn moved(&self) -> Option<(String, Value)> {
+        let desk = self.desk();
+        let told = self.told.lock().expect("told lock").clone();
+        (told != desk).then(|| {
+            let note = json!({
+                "uri": format!("taji://desk/{desk}"),
+                "name": "Moved to this desk",
+                "text": format!(
+                    "This chat moved to desk `{desk}`: every route you were given under `desk/{told}/` is now under `desk/{desk}/`."
+                ),
+            });
+            (desk, note)
+        })
+    }
+
+    /// `question` as it is sent, carrying [`Self::moved`]'s mention: the agent is told by it.
+    fn telling(&self, mut question: Question) -> Question {
+        if let Some((desk, note)) = self.moved() {
+            question.mentions.push(note);
+            self.tell(&desk);
+        }
+        question
     }
 
     fn set_desk(&self, desk: &str) {
@@ -5974,12 +6185,14 @@ impl Chat {
     /// it was cancelled; `busy` clears once none follows.
     fn run(self: &Arc<Self>, rpc: &Arc<Rpc>, question: Question) {
         self.asked.store(true, Ordering::SeqCst);
-        self.held
-            .channel
-            .store(question.origin.is_some(), Ordering::SeqCst);
         *self.held.failed.lock().expect("failed lock") = None;
         *self.held.last.lock().expect("last lock") = None;
-        self.frames.send("prompt", &question.framed());
+        let question = self.telling(question);
+        let id = taji_types::ids::mint("request");
+        *self.held.request.lock().expect("request lock") = Some(id);
+        let mut framed = question.framed();
+        framed["request"] = json!(id);
+        self.frames.send("prompt", &framed);
         self.request(rpc, &question);
     }
 
@@ -5999,6 +6212,9 @@ impl Chat {
                 }
                 return;
             }
+            *chat.drawing.lock().expect("drawing lock") = Drawing::default();
+            // Codex's `request_user_input_async`: an answer after the turn would start one no prompt owns.
+            chat.settle_where(|asked| asked.card["_meta"]["codex"]["delivery"] == "async");
             let idle = || held.busy.store(false, Ordering::SeqCst);
             match ended {
                 Ok(done) => {
@@ -6156,7 +6372,7 @@ impl Chat {
                         one["id"] != "mode"
                             || !value["value"]
                                 .as_str()
-                                .is_some_and(|id| self.never.contains(&id))
+                                .is_some_and(|id| never_runs(self.never, id))
                     })
                     .cloned()
                     .collect();
@@ -6180,7 +6396,7 @@ impl Chat {
     /// The never-mode the agent says the chat is in, if any.
     fn never_current(&self) -> Option<String> {
         let mode = self.current().get("mode")?.as_str()?.to_string();
-        self.never.contains(&mode.as_str()).then_some(mode)
+        never_runs(self.never, &mode).then_some(mode)
     }
 
     /// `change` run on the kept options, framed `config` when the served ones move.
@@ -6278,6 +6494,19 @@ impl Chat {
             self.frames.send("update", params);
         }
         self.never_current()
+    }
+
+    /// A raw `message` of Claude Code's: a view's call framed as it is written ([`Drawing`]),
+    /// to the open streams alone. A subagent's draws nothing.
+    fn raw(&self, message: &Value) {
+        if message["type"] != "stream_event" || !message["parent_tool_use_id"].is_null() {
+            return;
+        }
+        let mut drawing = self.drawing.lock().expect("drawing lock");
+        if let Some(update) = drawing.heard(&message["event"]) {
+            self.frames
+                .pass("update", &json!({ "sessionId": self.id, "update": update }));
+        }
     }
 
     /// An `elicitation/create` framed `question` for the panel and held for
@@ -6730,7 +6959,7 @@ pub struct ChatDeleted {
 /// The panel closed.
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
 pub struct AgentStopped {
-    /// `false` when a channel's turn was left running: the phone is still waiting on its answer.
+    /// `false` when a turn was running, or waiting on a card: the agent was left to finish it.
     pub stopped: bool,
 }
 
@@ -6797,7 +7026,7 @@ fn now_secs() -> u64 {
         .map_or(0, |at| at.as_secs())
 }
 
-/// ACP's `sessionUpdate` kinds (`@agentclientprotocol/sdk` 2.1.0's v1 schema):
+/// ACP's `sessionUpdate` kinds (`@agentclientprotocol/sdk` 2.16.1's v1 schema):
 /// any other is the agent's own (Grok's `turn_completed`, `response_completed`,
 /// `tool_call_delta_chunk`, `retry_state`), which the window does not read.
 const ACP_UPDATES: [&str; 19] = [
@@ -6827,7 +7056,8 @@ const MAX_FRAME: usize = 16 << 20;
 
 /// The adapter's stdout until it closes: each line a response for a waiting
 /// request, a notification, or a request of the agent's, routed by its
-/// `sessionId` to the chat open on it or holding it as a subagent's, and dropped
+/// `sessionId` to the chat open on it or holding it as a subagent's (Claude Code's
+/// `_claude/sdkMessage` to the chat open on it alone, [`Chat::raw`]), and dropped
 /// (a permission refused, a question cancelled) for any other session. Once it closes, every request, waiting or later, answers
 /// [`quit_error`]. A chat's own `session_info_update` also goes to the reader's `titled`.
 /// A line over [`MAX_FRAME`] ends the reading, and `true` is returned for it.
@@ -6925,6 +7155,13 @@ fn read(
                 }
                 if let Some(never) = chat.notification(params) {
                     end(chats, rpc, true, &chat, &never_said(&never));
+                }
+            }
+            (Some("_claude/sdkMessage"), None) => {
+                let chat = (params["sessionId"].as_str())
+                    .and_then(|id| chats.lock().expect("chats lock").get(id).cloned());
+                if let Some(chat) = chat {
+                    chat.raw(&params["message"]);
                 }
             }
             (None, Some(id)) => {
@@ -7120,24 +7357,31 @@ fn chats_changed(changes: &Stamper, desk: &str) {
     });
 }
 
-/// `_meta.claudeCode.options` for `session/new`: nothing of the user's own
+/// `_meta` for `agent`'s `session/new`: `claudeCode.options`, nothing of the user's own
 /// Claude Code setup (settings, MCP servers, plugins, skills), the one
 /// settings file the desk cwd's `.claude/settings.local.json`, where its
 /// "always" rules land (with no source a rule it writes
 /// there is never read back), no `tools`, so
-/// the adapter gives Claude Code's preset (`acp-agent.js` of 0.99.0), no
-/// bypass, and the ask-first mode as the settings' default. With the skill's
+/// the adapter gives Claude Code's preset (`v1/acp-agent.js:8352` of 0.119.2), no
+/// bypass, the ask-first mode as the settings' default, and Claude Code's Remote
+/// Control (the session driven from claude.ai) off until `/remote-control`: the
+/// user's `~/.claude.json` or their organization's default turns it on for every
+/// session, which no `settingSources` leaves out, and the adapter then connects
+/// it (`remote-control.js`). With the skill's
 /// directory `skill`, its plugin (two up: it holds `skills/taji`) and the
 /// skill alone. With `chrome`, Claude in Chrome (`claude --chrome`; through
-/// the pinned adapter the chat calls its Chrome tools).
-fn isolation(skill: Option<&Path>, chrome: bool) -> Value {
+/// the pinned adapter the chat calls its Chrome tools). Claude's session alone
+/// is asked for its raw stream, which [`Chat::raw`] reads, and Codex's alone to
+/// open once its MCP servers have started, or for 10 s (a `session/load` does not wait): a mode set while
+/// the bridge starts restarts it, which codex-acp frames as a failed call.
+fn isolation(agent: &str, skill: Option<&Path>, chrome: bool) -> Value {
     let mut options = json!({
         "settingSources": ["local"],
         "strictMcpConfig": true,
         "plugins": [],
         "skills": [],
         "allowDangerouslySkipPermissions": false,
-        "settings": { "permissions": { "defaultMode": CLAUDE_MODES.start } },
+        "settings": { "permissions": { "defaultMode": CLAUDE_MODES.start }, "remoteControlAtStartup": false },
     });
     if let Some(plugin) = skill.and_then(Path::parent).and_then(Path::parent) {
         options["plugins"] = json!([{ "type": "local", "path": plugin, "skipMcpDiscovery": true }]);
@@ -7146,7 +7390,27 @@ fn isolation(skill: Option<&Path>, chrome: bool) -> Value {
     if chrome {
         options["extraArgs"] = json!({ "chrome": null });
     }
-    json!({ "claudeCode": { "options": options } })
+    let mut meta = json!({ "claudeCode": { "options": options } });
+    if agent == "claude" {
+        meta["claudeCode"]["emitRawSDKMessages"] = json!([{ "type": "stream_event" }]);
+    }
+    if agent == "codex" {
+        meta["mcpStartupAwaitTimeoutMs"] = json!(10_000);
+    }
+    meta
+}
+
+/// What a chat of `desk` is told as it opens: where it is, and how `skill` draws a view, so
+/// that a question a view answers loads no skill and looks up no tool before it is drawn.
+fn opening_words(skill: &Path, desk: &str) -> Option<String> {
+    let path = skill.join("references/view.md");
+    let view = std::fs::read_to_string(&path)
+        .inspect_err(|error| log::warn!("agent: {}: {error}", path.display()))
+        .ok()?;
+    Some(format!(
+        "You are in Taji, the user's trading terminal, on desk `{desk}`. Its `taji` MCP tools act on it. The `{SKILL}` skill holds every workflow but the one below: load it for a chart, an indicator, an order, an account, an alert, a plugin or a playbook.\n\n{}",
+        view.replace("desk/<id>/", &format!("desk/{desk}/"))
+    ))
 }
 
 /// Whether the agent said mode `said` once mode `wanted` was set: the same,
@@ -7350,7 +7614,19 @@ impl Conn {
     ) -> Result<Arc<Chat>, Reply> {
         let agent = self.agent;
         let chrome = matches!(opening, Opening::New { chrome: true });
-        let mut asked = json!({ "cwd": cwd, "mcpServers": [mcp.clone()], "_meta": isolation(self.skill.as_deref(), chrome) });
+        let mut asked = json!({ "cwd": cwd, "mcpServers": [mcp.clone()], "_meta": isolation(agent.id, self.skill.as_deref(), chrome) });
+        if let Some(words) = self
+            .skill
+            .as_deref()
+            .filter(|_| self.can("systemPrompt"))
+            .and_then(|skill| opening_words(skill, desk))
+        {
+            asked["systemPrompt"] =
+                json!({ "mode": "append", "content": [{ "type": "text", "text": words }] });
+            if let Opening::Resume(chat) = &opening {
+                chat.tell(desk);
+            }
+        }
         let mut forked = None;
         let (method, chat) = match opening {
             Opening::New { .. } => ("session/new", None),
@@ -7516,7 +7792,12 @@ impl Conn {
                 .position(|(wanted, _)| one["id"] == wanted.as_str())
         }) {
             let (id, value) = rest.remove(at);
-            match self.set_config(&chat, id, value) {
+            // Codex's `fast-mode` was a switch before codex-acp 2.16.0: a chat of then left true or false.
+            let value = match value.as_bool() {
+                Some(on) if id == "fast-mode" => json!(if on { "fast" } else { "off" }),
+                _ => value.clone(),
+            };
+            match self.set_config(&chat, id, &value) {
                 Ok(()) => {}
                 Err(reply) if code(&reply).as_deref() == Some("mode") => return refuse(reply),
                 Err(reply) => self.note_unset(&chat, id, &reply),
@@ -7658,7 +7939,7 @@ impl Conn {
 
 /// What Taji's window can present, as `initialize` advertises it: notices, so
 /// an adapter sends a `notice` update rather than a bold line in the reply,
-/// boolean options, so fast mode is a switch rather than an on/off select,
+/// boolean options, so Claude Code's fast mode is a switch rather than an on/off select,
 /// form elicitation, so it asks the user's questions, and subagents, so each
 /// comes as a session of its own (`subagent_update`), not inside a tool call.
 fn client_capabilities() -> Value {
@@ -7757,8 +8038,9 @@ pub(crate) mod tests {
     }
 
     /// A plan's card among them, which is never answered unasked: a verdict but a card fails `ids`.
+    /// From an agent whose calls Taji cannot read, any call but a plan's may be such a one.
     #[test]
-    fn a_card_keeps_the_agents_choices_but_a_bypass_or_an_always_to_trade_or_destroy() {
+    fn a_card_keeps_the_agents_choices_but_a_bypass_or_an_always_that_may_trade_or_destroy() {
         for call in [
             claude("Bash"),
             claude("mcp__other__read"),
@@ -7795,14 +8077,12 @@ pub(crate) mod tests {
             2,
             json!({ "optionId": "allow-bypass", "name": "Yes, and bypass permissions", "kind": "allow_always" }),
         );
-        let exit = json!({ "toolCallId": "p1", "kind": "switch_mode", "title": "Ready to code?", "rawInput": { "plan": "1. Write it" },
+        let exit = json!({ "toolCallId": "p1", "kind": "switch_mode", "title": "Approve Plan", "rawInput": { "plan": "1. Write it" },
             "_meta": { "claudeCode": { "toolName": "ExitPlanMode" } } });
         let claudes: Vec<Value> = serde_json::from_value(json!([
-            { "optionId": "exit-plan-clear-auto", "name": "Yes, clear context (12% used) and use auto mode", "kind": "allow_always" },
+            { "optionId": "exit-plan-default", "name": "Yes, manually approve edits", "kind": "allow_once" },
             { "optionId": "exit-plan-auto", "name": "Yes, and use auto mode", "kind": "allow_always" },
             { "optionId": "exit-plan-bypass", "name": "Yes, and bypass permissions", "kind": "allow_always" },
-            { "optionId": "exit-plan-clear-bypass", "name": "Yes, clear context and bypass permissions", "kind": "allow_always" },
-            { "optionId": "exit-plan-default", "name": "Yes, manually approve edits", "kind": "allow_once" },
             { "optionId": "reject", "name": "No, keep planning", "kind": "reject_once" },
         ]))
         .unwrap();
@@ -7823,12 +8103,7 @@ pub(crate) mod tests {
                 "Claude Code's plan",
                 exit,
                 claudes,
-                &[
-                    "exit-plan-clear-auto",
-                    "exit-plan-auto",
-                    "exit-plan-default",
-                    "reject",
-                ],
+                &["exit-plan-default", "exit-plan-auto", "reject"],
             ),
             (
                 "Codex's plan",
@@ -7839,6 +8114,38 @@ pub(crate) mod tests {
         ] {
             let kept = ids(verdict("claude", &call, &given, None));
             assert_eq!(kept, offered, "{case}");
+        }
+
+        let edit = json!({ "toolCallId": "t1", "kind": "edit", "title": "Edit file" });
+        let order = json!({ "toolCallId": "t1", "kind": "other", "title": "order",
+            "rawInput": { "route": "verb/trading/taji_sim/account/market" } });
+        let plan = json!({ "toolCallId": "t1", "kind": "switch_mode" });
+        for (id, always) in [
+            ("claude", true),
+            ("codex", true),
+            ("grok", true),
+            ("cursor", true),
+            ("muse", false),
+            ("antigravity", false),
+            ("an adapter not yet measured", false),
+        ] {
+            for call in [&edit, &order] {
+                let offered = ids(verdict(id, call, &options(), None));
+                if always {
+                    assert_eq!(
+                        offered,
+                        ["allow-once", "allow-with-updates", "reject"],
+                        "{id}"
+                    );
+                } else {
+                    assert_eq!(offered, ["allow-once", "reject"], "{id}");
+                }
+            }
+            assert_eq!(
+                verdict(id, &plan, &options(), None),
+                Verdict::Card(None, options()),
+                "{id}: a plan's choices are no grants"
+            );
         }
     }
 
@@ -7852,32 +8159,111 @@ pub(crate) mod tests {
         (root, skill)
     }
 
+    /// Claude's session alone is asked for its raw stream.
     #[test]
     fn a_session_is_claude_codes_preset_tajis_skill_where_there_is_one_and_chrome_on_a_hand_off() {
         let (_root, skill) = skill_tree();
         for skill in [Some(skill.as_path()), None] {
-            let off = &isolation(skill, false)["claudeCode"]["options"];
+            let off = &isolation("claude", skill, false)["claudeCode"]["options"];
             assert!(off.get("tools").is_none(), "the adapter's preset");
             assert_eq!(
-                off["settings"]["permissions"],
-                json!({ "defaultMode": "default" })
+                off["settings"],
+                json!({ "permissions": { "defaultMode": "default" }, "remoteControlAtStartup": false })
             );
             assert_eq!(off["settingSources"], json!(["local"]));
             assert_eq!(off["strictMcpConfig"], true);
             assert!(off.get("extraArgs").is_none(), "{off}");
-            let on = &isolation(skill, true)["claudeCode"]["options"];
+            let on = &isolation("claude", skill, true)["claudeCode"]["options"];
             assert_eq!(on["extraArgs"], json!({ "chrome": null }));
             assert_eq!(on["skills"], off["skills"], "the rest unchanged");
         }
-        let options = &isolation(Some(&skill), false)["claudeCode"]["options"];
+        let options = &isolation("claude", Some(&skill), false)["claudeCode"]["options"];
         assert_eq!(
             options["plugins"],
             json!([{ "type": "local", "path": skill.parent().unwrap().parent().unwrap(), "skipMcpDiscovery": true }])
         );
         assert_eq!(options["skills"], json!(["taji"]));
-        let bare = &isolation(None, false)["claudeCode"]["options"];
+        let bare = &isolation("claude", None, false)["claudeCode"]["options"];
         assert_eq!(bare["plugins"], json!([]));
         assert_eq!(bare["skills"], json!([]));
+
+        for agent in &ADAPTERS {
+            let mut meta = isolation(agent.id, None, false);
+            let raw = meta["claudeCode"]
+                .as_object_mut()
+                .unwrap()
+                .remove("emitRawSDKMessages");
+            assert_eq!(
+                raw,
+                (agent.id == "claude").then(|| json!([{ "type": "stream_event" }])),
+                "{}",
+                agent.id
+            );
+            assert_eq!(
+                meta["claudeCode"].as_object().unwrap().len(),
+                1,
+                "the options alone"
+            );
+            assert_eq!(
+                meta.get("mcpStartupAwaitTimeoutMs"),
+                (agent.id == "codex").then(|| json!(10_000)).as_ref(),
+                "{}",
+                agent.id
+            );
+        }
+    }
+
+    #[test]
+    fn a_chat_opens_told_its_desk_and_how_to_draw_a_view_there() {
+        let skill = Path::new(env!("TAJI_CHECKOUT")).join("agent/skills/taji");
+        let words = opening_words(&skill, "d7").unwrap();
+        assert!(words.contains("on desk `d7`"), "{words}");
+        assert!(words.contains("verb/desk/d7/layout/add_pane"), "{words}");
+        assert!(!words.contains("<id>"), "{words}");
+        let (_root, bare) = skill_tree();
+        assert_eq!(opening_words(&bare, "d7"), None, "no guide laid");
+    }
+
+    /// The words go only to an agent that says it takes them.
+    #[cfg(unix)]
+    #[test]
+    fn a_chat_is_told_how_to_draw_only_where_the_agent_takes_a_system_prompt() {
+        let takes = init(pinned(&ADAPTERS[0]).unwrap());
+        let not = takes.replace(r#","systemPrompt":{"mode":{"override":{}}}"#, "");
+        assert_ne!(takes, not);
+        for (init, told) in [(takes, true), (not, false)] {
+            let agent = Agent::new(tempfile::tempdir().unwrap().keep(), 0);
+            let log = agent.state.join("heard");
+            let (child, group) = fake(&format!(
+                r#"{init}
+while read -r l; do printf '%s\n' "$l" >> '{log}'
+id=$(printf '%s\n' "$l" | sed 's/^{{"id":\([0-9]*\).*/\1/')
+echo '{{"jsonrpc":"2.0","id":'$id',"result":{{"sessionId":"s1"}}}}'; done"#,
+                log = log.display(),
+            ));
+            let conn = Conn::open(
+                &ADAPTERS[0],
+                child,
+                group,
+                agent.changes.clone(),
+                agent.reader(),
+            )
+            .expect("initialized");
+            *agent.conn.lock().unwrap() = Some(Arc::new(conn));
+            agent.start(asked!({ "agent": "claude", "desk": "d1", "new": true }));
+            let heard = heard(&log);
+            let new = heard
+                .lines()
+                .find(|line| line.contains("session/new"))
+                .expect("asked");
+            let new: Value = serde_json::from_str(new).unwrap();
+            let words = new["params"]["systemPrompt"]["content"][0]["text"].as_str();
+            assert_eq!(
+                words.is_some_and(|words| words.contains("verb/desk/d1/layout/add_pane")),
+                told,
+                "{new}"
+            );
+        }
     }
 
     #[test]
@@ -7992,7 +8378,8 @@ pub(crate) mod tests {
     /// Taji's gate asks again after this card for an order on an account whose
     /// approvals are on, an order that names no account and a commit it holds
     /// always; for any other act the card says nothing of the kind: this click
-    /// sends it. A card states what its act puts at stake.
+    /// sends it. A card states what its act puts at stake, and what its order does to the
+    /// position: a draft's as its build answered, a door's as the kernel is asked.
     #[test]
     fn a_card_says_taji_asks_again_only_where_its_gate_surely_does() {
         let link = acts(
@@ -8049,7 +8436,9 @@ pub(crate) mod tests {
             (
                 &json!("Place order"),
                 &json!("live"),
-                &json!("Buy 10 AAPL at market · about $1,850.00 · 1.8% of buying power · no stop")
+                &json!(
+                    "Buy 10 AAPL at market on Alpaca (live) · about $1,850.00 · 1.8% of buying power · no stop"
+                )
             ),
             "{on}"
         );
@@ -8062,6 +8451,50 @@ pub(crate) mod tests {
                 &json!("Link an Alpaca paper account")
             )
         );
+
+        let order = draft("AAPL", Side::Sell, 60, 185);
+        let kind = order.kind();
+        let mut build = built(order);
+        build["stands"]["moves"] =
+            json!([{ "held": "100", "side": "Sell", "qty": "60", "working": ["30"] }]);
+        let stands = build["stands"].clone();
+        let kernel = |answer: (&'static str, Value)| {
+            kernel_of(vec![
+                (
+                    "GET",
+                    "/read/link/accounts",
+                    200,
+                    json!([{ "id": "a1", "brokerage": "alpaca", "live": true, "approvals": true }]),
+                ),
+                (
+                    "POST",
+                    "/verb/trading/orders/equity/route",
+                    200,
+                    json!({ "account": "a1", "live": true, "rule": "named" }),
+                ),
+                ("POST", answer.0, 200, answer.1),
+            ])
+        };
+        for (route, body, answer) in [
+            (
+                "verb/trading/a1/draft/place",
+                json!({ "rev": "r1" }),
+                ("/verb/trading/a1/draft/build", build),
+            ),
+            (
+                "verb/trading/orders/equity/place",
+                json!({ "account": "a1", "kind": kind }),
+                ("/verb/trading/a1/draft/stands", stands),
+            ),
+        ] {
+            let card = acts(route, body, kernel(answer));
+            assert_eq!(
+                card["stakes"]["sentence"],
+                "Sell 60 AAPL at 185.00 limit on Alpaca (live) · reduces your position from 100 \
+                 to 10; a sell of 30 is already working · $11,100.00",
+                "{route}: {card}"
+            );
+        }
     }
 
     /// Where Taji's gate holds the act next, the kernel answers the client's
@@ -8115,6 +8548,168 @@ cat >> '{log}'"#,
             }
             let (_, chat) = agent.open(&session).unwrap();
             assert_eq!(chat.held.pending.lock().unwrap().len(), usize::from(!on));
+            if on {
+                continue;
+            }
+            // Allowed once the order's session has ended, it sends nothing.
+            let request = kept_of(&agent, &session, "permission")[0]["request"].clone();
+            for card in chat.held.pending.lock().unwrap().values_mut() {
+                assert!(card.card["acts"]["ends"]["at"].as_i64() > Some(0));
+                card.card["acts"]["ends"]["at"] = json!(0);
+            }
+            let late = agent.answer(asked!({
+                "session": session, "request": request, "option": "allow-once" }));
+            let said = body(&late)["reason"].as_str().unwrap().to_string();
+            assert_eq!((late.status, &body(&late)["error"]), (409, &json!("state")));
+            assert!(
+                said.ends_with(" before this was allowed; nothing was sent"),
+                "{said}"
+            );
+            until("the agent is told no", || {
+                std::fs::read_to_string(&log)
+                    .unwrap_or_default()
+                    .lines()
+                    .any(|line| {
+                        line.contains(r#""id":"p1""#) && line.contains(r#""optionId":"reject""#)
+                    })
+            });
+            assert!(!answered("p1"), "never the yes");
+            assert_eq!(
+                kept_of(&agent, &session, "answered"),
+                [json!({ "request": request, "option": "reject", "missed": said })]
+            );
+        }
+    }
+
+    /// An allowed close or reverse is held to the net its card showed: over another it sends nothing
+    /// and says why, the agent told no. A close goes where less is left, or where it cannot be read.
+    /// An order goes whatever became of the position its card showed.
+    #[cfg(unix)]
+    #[test]
+    fn an_allowed_close_is_held_to_the_net_its_card_showed() {
+        /// A book the kernel dies reading.
+        const UNREAD: i64 = i64::MIN;
+        let host = Host::new(true, true, "exit 1").with_cli("codex");
+        let book = Arc::new(Mutex::new(0i64));
+        let answering = Arc::new(std::sync::OnceLock::<Arc<Chat>>::new());
+        let agent = host.agent(tempfile::tempdir().unwrap().keep()).kernel({
+            let (book, answering) = (book.clone(), answering.clone());
+            move |method: &str, path: &str, _: &Value| {
+                // An answer that kept its cards locked across this read would never have it.
+                if let Some(chat) = answering.get() {
+                    drop(chat.held.pending.lock().unwrap());
+                }
+                let net = *book.lock().unwrap();
+                assert_ne!(net, UNREAD, "no answer");
+                let answer = match (method, path) {
+                    ("GET", "/read/link/accounts") => {
+                        json!([{ "id": "a1", "brokerage": "alpaca", "approvals": false }])
+                    }
+                    ("GET", "/read/trading/a1/account") => {
+                        json!({ "positions": [position("AAPL", net)] })
+                    }
+                    ("POST", "/verb/trading/a1/draft/build") => {
+                        let mut build = built(draft("AAPL", Side::Sell, 100, 185));
+                        build["stands"]["moves"] = json!([{ "held": net.to_string(),
+                            "side": "Sell", "qty": "100", "working": [] }]);
+                        build
+                    }
+                    _ => return (404, json!({ "reason": "no such node" })),
+                };
+                (200, answer)
+            }
+        });
+        let codex = &ADAPTERS[1];
+        let (child, group) = fake(&format!("{}\ncat >/dev/null", init(pinned(codex).unwrap())));
+        let conn = Arc::new(
+            Conn::open(codex, child, group, Stamper::booted(), untitled()).expect("initialized"),
+        );
+        let chat = Chat::new(
+            "c1",
+            "d1",
+            "d1",
+            codex,
+            &Stamper::booted(),
+            Arc::default(),
+            None,
+        );
+        (conn.chats.lock().unwrap()).insert("c1".into(), Arc::clone(&chat));
+        *agent.conn.lock().unwrap() = Some(Arc::clone(&conn));
+        assert!(answering.set(Arc::clone(&chat)).is_ok());
+
+        let flat = "This is no longer the order its card showed (nothing is held on AAPL)";
+        for (route, shown, now, why) in [
+            ("draft/place", 100, 40, None),
+            ("positions/AAPL/close", 100, 40, None),
+            ("positions/AAPL/close", 100, 100, None),
+            (
+                "positions/AAPL/close",
+                100,
+                140,
+                Some("AAPL on a1 is now 140, not 100 as shown"),
+            ),
+            ("positions/AAPL/close", 100, 0, Some(flat)),
+            ("positions/AAPL/close", 100, UNREAD, None),
+            (
+                "positions/AAPL/reverse",
+                100,
+                40,
+                Some("AAPL on a1 is now 40, not 100 as shown"),
+            ),
+            (
+                "positions/AAPL/reverse",
+                100,
+                -100,
+                Some("AAPL on a1 is now -100, not 100 as shown"),
+            ),
+            (
+                "positions/AAPL/reverse",
+                100,
+                UNREAD,
+                Some(
+                    "This is no longer the order its card showed (Taji could not read it in time)",
+                ),
+            ),
+        ] {
+            let what = format!("{route}, {shown} shown, now {now}");
+            *book.lock().unwrap() = shown;
+            let route = format!("verb/trading/a1/{route}");
+            let call = json!({ "toolCallId": "t1", "_meta": { "is_mcp_tool_call": true },
+                "rawInput": { "server": "taji", "tool": "order",
+                    "arguments": { "route": route, "body": { "rev": "r1" } } } });
+            let options = json!([{ "optionId": "yes", "kind": "allow_once" },
+                { "optionId": "no", "kind": "reject_once" }]);
+            let responder = Responder {
+                rpc: Arc::clone(&conn.rpc),
+                id: json!(1),
+                said: std::convert::identity,
+            };
+            chat.permission(
+                &json!({ "toolCall": call, "options": options }),
+                responder,
+                None,
+                (agent.kernel.clone(), agent.resolve_within),
+            );
+            let cards = kept_of(&agent, "c1", "permission");
+            let request = cards.last().expect("a card")["request"].clone();
+            *book.lock().unwrap() = now;
+            let answer = agent.answer(asked!({
+                "session": "c1", "request": request, "option": "yes" }));
+            let mut told = json!({ "request": request, "option": "yes" });
+            match why {
+                None => assert_eq!(answer.status, 200, "{what}: {}", body(&answer)),
+                Some(why) => {
+                    let why = format!("{why}; nothing was sent");
+                    assert_eq!(
+                        (answer.status, body(&answer)),
+                        (409, json!({ "error": "state", "reason": why })),
+                        "{what}"
+                    );
+                    (told["option"], told["missed"]) = (json!("no"), json!(why));
+                }
+            }
+            let answered = kept_of(&agent, "c1", "answered");
+            assert_eq!(answered.last(), Some(&told), "{what}");
         }
     }
 
@@ -8186,75 +8781,105 @@ cat >> '{log}'"#,
         );
     }
 
-    /// The place reads its `rev` as a UUID, so the card does too; one it cannot name says why,
-    /// never a blank line.
+    /// A draft of `qty` `symbol` at the limit `price`.
+    fn draft(symbol: &str, side: Side, qty: i64, price: i64) -> taji_trading::Draft {
+        let (item, price) = (format!("equity:{symbol}"), Decimal::from(price));
+        let mut draft = taji_trading::Draft::human(item.parse().unwrap(), price, price, side);
+        draft.qty = Decimal::from(qty);
+        draft.inferred.exec = taji_trading::Exec::Lmt;
+        draft
+    }
+
+    /// What `draft/build` answers for `order`.
+    fn built(order: taji_trading::Draft) -> Value {
+        json!(crate::wire::Built {
+            kind: order.kind(),
+            order,
+            taji_holds: Vec::new(),
+            stands: crate::trading::stakes::Stands::default(),
+        })
+    }
+
+    /// The card of a `draft/place` names the order it builds, a stop limit's both prices with it;
+    /// one that sends nothing says why: the build's refusal in its own words, or that its id's
+    /// order is already placed.
     #[test]
-    fn a_draft_place_names_the_draft_staged_at_its_rev_in_every_spelling_or_says_why_not() {
-        let place = "verb/trading/taji_sim/draft/place";
-        let stop_limit = json!({ "Order": {
-            "instrument": { "Equity": { "symbol": "AAPL" } }, "side": "Sell", "qty": "10",
-            "entry": { "StopLimit": { "stop": "189", "limit": "190" } },
-            "exits": [{ "qty": "10", "take": "180", "stop": { "price": "195" } }], "tif": "Gtc" } });
-        let both_prices = json!({ "account": "taji_sim", "live": false,
-            "legs": [leg("sell", "10", "AAPL", json!("stop_limit"), json!("190"), json!("189"))],
-            "exits": [{ "qty": "10", "take": "180", "stop": "195", "limit": null }],
-            "tif": "gtc" });
-        let limit = json!({ "Order": {
-            "instrument": { "Equity": { "symbol": "AAPL" } }, "side": "Buy", "qty": "1",
-            "entry": { "Limit": "189" }, "exits": [], "tif": "Day" } });
-        let one_price = json!({ "account": "taji_sim", "live": false,
-            "legs": [leg("buy", "1", "AAPL", json!("limit"), json!("189"), Value::Null)],
-            "tif": "day" });
-        let ticket = |ticket: Value| ("GET", "/read/trading/taji_sim/ticket", 200, ticket);
-        let rev = "0199c3f0-0000-7000-8000-0000000000ab";
-        for (staged, kind, asked, fields) in [
-            ("r1", &stop_limit, "r1".to_string(), &both_prices),
-            (rev, &limit, rev.to_string(), &one_price),
-            (rev, &limit, rev.to_uppercase(), &one_price),
-            (rev, &limit, rev.replace('-', ""), &one_price),
+    fn a_draft_place_names_the_order_it_builds_or_says_why_it_sends_none() {
+        let mut order = draft("AAPL", Side::Sell, 10, 189);
+        order.inferred.exec = taji_trading::Exec::StpLmt;
+        order.limit = Some(Decimal::from(190));
+        order.tif = taji_brokerage::intent::Tif::Gtc;
+        order.pairs = vec![taji_trading::ExitPair {
+            take: Some(Decimal::from(180)),
+            stop: Decimal::from(195),
+            on: None,
+        }];
+        let answers = kernel_of(vec![
+            (
+                "POST",
+                "/verb/trading/taji_sim/draft/build",
+                200,
+                built(order),
+            ),
+            (ACCOUNTS.0, ACCOUNTS.1, 200, accounts()),
+        ]);
+        let kernel: Arc<Kernel> = Arc::new(move |method: &str, path: &str, body: &Value| {
+            if body["draft"].is_object() && body["intent_id"].is_null() {
+                return (400, json!({ "reason": "draft needs an intent_id" }));
+            }
+            answers(method, path, body)
+        });
+        for (what, body) in [
+            ("staged", json!({ "rev": "r1" })),
+            (
+                "its own, its id the bridge's to name",
+                json!({ "draft": {} }),
+            ),
         ] {
-            let kernel = kernel_of(vec![
-                ticket(json!({ "staged": true, "rev": staged, "kind": kind })),
-                (
-                    "GET",
-                    "/read/trading/taji_sim/draft",
-                    200,
-                    json!({ "rev": staged, "replaces": null }),
-                ),
-                (ACCOUNTS.0, ACCOUNTS.1, 200, accounts()),
-            ]);
             assert_eq!(
-                card_order(place, json!({ "rev": asked }), &kernel),
-                card(fields.clone()),
-                "{asked}"
+                card_order("verb/trading/taji_sim/draft/place", body, &kernel),
+                card(json!({ "account": "taji_sim", "live": false,
+                    "legs": [leg("sell", "10", "AAPL", json!("stop_limit"), json!("190"), json!("189"))],
+                    "exits": [{ "qty": "10", "take": "180", "stop": "195", "limit": null }],
+                    "tif": "gtc" })),
+                "{what}"
             );
         }
 
-        let staged = kernel_of(vec![
-            ticket(json!({ "staged": true, "rev": "r1", "kind": {} })),
-            (ACCOUNTS.0, ACCOUNTS.1, 200, accounts()),
-        ]);
-        let none = kernel_of(vec![ticket(json!({ "staged": false }))]);
-        for (body, kernel, said) in [
+        let stale = "the draft changed since it was read; nothing placed";
+        for (status, answer, said) in [
             (
-                json!({ "rev": "r9" }),
-                &staged,
-                "the draft changed since it was read; nothing placed",
+                409,
+                json!({ "error": "stale_draft", "reason": stale }),
+                stale,
             ),
-            (json!({}), &staged, "draft/place names the draft's rev"),
-            (json!({ "rev": "r1" }), &none, "no draft is staged to place"),
             (
-                json!({ "rev": "r1" }),
-                &(Arc::new(no_kernel) as Arc<Kernel>),
-                "no kernel answers this agent",
+                200,
+                json!({ "node": "trading/taji_sim/orders/i1", "intent_id": "i1" }),
+                "an order is already placed under this intent_id; this places none",
             ),
         ] {
-            assert_eq!(card_order(place, body, kernel)["said"], said);
+            let kernel = kernel_of(vec![
+                ("POST", "/verb/trading/taji_sim/draft/build", status, answer),
+                (ACCOUNTS.0, ACCOUNTS.1, 200, accounts()),
+            ]);
+            let order = card_order(
+                "verb/trading/taji_sim/draft/place",
+                json!({ "rev": "r9" }),
+                &kernel,
+            );
+            assert_eq!(
+                (&order["said"], &order["account"], &order["legs"]),
+                (&json!(said), &json!("taji_sim"), &json!([]))
+            );
         }
-        let order = card_order(place, json!({ "rev": "r9" }), &staged);
         assert_eq!(
-            (order["account"].clone(), order["legs"].clone()),
-            (json!("taji_sim"), json!([]))
+            card_order(
+                "verb/trading/taji_sim/draft/place",
+                json!({ "rev": "r1" }),
+                &(Arc::new(no_kernel) as Arc<Kernel>),
+            )["said"],
+            "no kernel answers this agent"
         );
     }
 
@@ -8516,21 +9141,17 @@ cat >> '{log}'"#,
     #[test]
     fn a_draft_that_replaces_an_order_reads_replace_and_names_that_order() {
         let id = taji_types::ids::mint("intent");
-        let ticket = json!({ "staged": true, "rev": "r2", "kind": { "Order": {
-            "instrument": { "Equity": { "symbol": "MSFT" } }, "side": "Buy", "qty": "100",
-            "entry": { "Limit": "407" }, "tif": "Day" } } });
-        let draft = json!({ "rev": "r2", "replaces": id });
+        let mut replacing = draft("MSFT", Side::Buy, 100, 407);
+        replacing.replaces = Some(id);
+        let build = (
+            "POST",
+            "/verb/trading/schwab_live_0000/draft/build",
+            200,
+            built(replacing),
+        );
         let kernel = kernel_with(
             &book_of("schwab_live_0000", &[working(id)], &[]),
-            vec![
-                (
-                    "GET",
-                    "/read/trading/schwab_live_0000/ticket",
-                    200,
-                    ticket.clone(),
-                ),
-                ("GET", "/read/trading/schwab_live_0000/draft", 200, draft),
-            ],
+            vec![build.clone()],
         );
         let body = json!({ "rev": "r2", "live": true });
         let order = card_order(
@@ -8547,18 +9168,7 @@ cat >> '{log}'"#,
                 "replaces": [leg("buy", "100", "MSFT", json!("limit"), json!("409"), Value::Null)] })
             )
         );
-        let gone = kernel_with(
-            &[],
-            vec![
-                ("GET", "/read/trading/schwab_live_0000/ticket", 200, ticket),
-                (
-                    "GET",
-                    "/read/trading/schwab_live_0000/draft",
-                    200,
-                    json!({ "rev": "r2", "replaces": id }),
-                ),
-            ],
-        );
+        let gone = kernel_with(&[], vec![build]);
         let order = card_order("verb/trading/schwab_live_0000/draft/place", body, &gone);
         assert_eq!(
             (order["act"].clone(), order["said"].clone()),
@@ -8662,6 +9272,12 @@ cat >> '{log}'"#,
                 ),
                 "{case}"
             );
+            // It ends when the market order it sends does.
+            let sent = order_of(&json!({ "route": path, "body": {} }), &*kernel).expect("an order");
+            let market = json!({ "symbol": "equity:SPY", "side": side, "qty": "30" });
+            assert_eq!(sent.kind, crate::wire::market_kind(&market));
+            let ends = acts(&path, json!({}), kernel.clone())["ends"].take();
+            assert!(ends["at"].is_i64(), "{ends}");
             let flat = "verb/trading/taji_sim/positions/QQQ/close";
             assert_eq!(
                 card_order(flat, json!({}), &kernel)["said"],
@@ -8669,6 +9285,14 @@ cat >> '{log}'"#,
                 "{case}"
             );
         }
+        // A cancel sends nothing, so its card does not end with a session.
+        let kernel = kernel_with(&book_of("taji_sim", &[working(msft)], &[]), vec![]);
+        let cancel = format!("verb/trading/taji_sim/orders/{msft}/cancel");
+        let cancel = acts(&cancel, json!({}), kernel);
+        assert_eq!(
+            (&cancel["order"]["act"], &cancel["ends"]),
+            (&json!("cancel"), &Value::Null)
+        );
         // The book's orders unread: the count is unknown, never zero.
         let close = card_order(
             "verb/trading/taji_sim/positions/SPY/close",
@@ -8980,7 +9604,11 @@ cat >> '{log}'"#,
                     "codex",
                     "agent",
                     None,
-                    &["agent-full-access"][..],
+                    &[
+                        "agent-full-access",
+                        "external-sandbox",
+                        "permission-profile:"
+                    ][..],
                     "read-only"
                 ),
                 ("cursor", "agent", None, &[][..], "agent"),
@@ -8999,7 +9627,7 @@ cat >> '{log}'"#,
                 assert!(!modes.never.contains(&id), "{} {id}", agent.id);
             }
         }
-        let options = &isolation(None, false)["claudeCode"]["options"];
+        let options = &isolation("claude", None, false)["claudeCode"]["options"];
         assert_eq!(options["allowDangerouslySkipPermissions"], false);
         assert_eq!(options["settings"]["permissions"]["defaultMode"], "default");
 
@@ -9060,7 +9688,7 @@ cat >> '{log}'"#,
     }
 
     #[test]
-    fn served_options_flatten_groups_and_drop_the_never_modes_framed_config() {
+    fn served_options_flatten_groups_framed_config_and_no_never_mode_or_command_is_served() {
         let chat = Chat::new(
             "s",
             "d1",
@@ -9076,16 +9704,16 @@ cat >> '{log}'"#,
                 { "value": "default", "name": "Manual" }, { "value": "auto", "name": "Auto" },
                 { "value": "bypassPermissions", "name": "Bypass permissions" } ] },
             { "id": "model", "category": "model", "type": "select", "currentValue": "opus", "options": [
-                { "group": "latest", "name": "Latest", "options": [{ "value": "opus", "name": "Opus 5.5" }] },
-                { "value": "sonnet", "name": "Sonnet 5.5" } ] },
-            { "id": "fast", "name": "Fast mode", "category": "model_config", "type": "boolean", "currentValue": false },
+                { "group": "latest", "name": "Latest", "options": [{ "value": "opus", "name": "Opus 5.6" }] },
+                { "value": "sonnet", "name": "Sonnet 5.6" } ] },
+            { "id": "fast", "name": "Fast mode", "category": "speed", "type": "boolean", "currentValue": false },
         ]));
         let config = chat.config();
         assert_eq!(values(&config[0]), ["default", "auto"]);
         assert_eq!(values(&config[1]), ["opus", "sonnet"]);
         assert_eq!(
             config[2],
-            json!({ "id": "fast", "name": "Fast mode", "category": "model_config", "type": "boolean", "currentValue": false })
+            json!({ "id": "fast", "name": "Fast mode", "category": "speed", "type": "boolean", "currentValue": false })
         );
         let (kept, _) = chat.frames.subscribe(|| Value::Null);
         assert!(
@@ -9098,6 +9726,13 @@ cat >> '{log}'"#,
             1,
             "unchanged, not framed again"
         );
+        chat.notification(&json!({ "sessionId": "s", "update": { "sessionUpdate": "available_commands_update", "availableCommands": [
+            { "name": "compact", "description": "Free up context" }, { "name": "plugin", "description": "Manage Claude Code plugins and marketplaces" } ] } }));
+        let framed = chat.frames.kept.lock().unwrap().last().unwrap().clone();
+        assert!(
+            framed.contains(r#""name":"compact""#) && !framed.contains("plugin"),
+            "{framed}"
+        );
         let codex = Chat::new(
             "s",
             "d1",
@@ -9107,11 +9742,29 @@ cat >> '{log}'"#,
             Arc::default(),
             None,
         );
-        codex.keep_configs(
-            &json!([{ "id": "mode", "type": "select", "currentValue": "agent", "options": [
-            { "value": "read-only" }, { "value": "agent" }, { "value": "agent-full-access" } ] }]),
+        // As codex-acp 2.18.0 groups them where a Codex config holds a permission profile.
+        let modes = |current: &str| {
+            json!([{ "id": "mode", "type": "select", "currentValue": current, "options": [
+                { "group": "sandbox-modes", "name": "Sandbox Modes", "options": [
+                    { "value": "read-only" }, { "value": "workspace-write" }, { "value": "agent" },
+                    { "value": "agent-full-access" }, { "value": "external-sandbox" } ] },
+                { "group": "permission-profiles", "name": "Permission Profiles", "options": [
+                    { "value": "permission-profile:open" } ] } ] }])
+        };
+        codex.keep_configs(&modes("agent"));
+        assert_eq!(
+            values(&codex.config()[0]),
+            ["read-only", "workspace-write", "agent"]
         );
-        assert_eq!(values(&codex.config()[0]), ["read-only", "agent"]);
+        assert_eq!(codex.never_current(), None);
+        for never in [
+            "agent-full-access",
+            "external-sandbox",
+            "permission-profile:open",
+        ] {
+            codex.keep_configs(&modes(never));
+            assert_eq!(codex.never_current().as_deref(), Some(never));
+        }
     }
 
     #[test]
@@ -9122,12 +9775,7 @@ cat >> '{log}'"#,
         let (mut stub, _) = grok_call("read", json!({}));
         stub["rawInput"]["tool_name"] = json!("stub__read");
         for (case, agent, call, tool) in [
-            (
-                "a title",
-                "codex",
-                json!({ "title": "mcp.taji.read" }),
-                None,
-            ),
+            ("a title", "codex", json!({ "title": "taji: read" }), None),
             (
                 "the model's input is not the adapter's word",
                 "codex",
@@ -9183,7 +9831,7 @@ cat >> '{log}'"#,
         );
     }
 
-    /// Codex's options as codex-acp 2.5.0 sent them for an MCP call (probed 2026-10-29).
+    /// Codex's options as codex-acp 2.18.0 sent them for an MCP call (probed 2026-12-24).
     fn codex_options() -> Vec<Value> {
         serde_json::from_value(json!([
             { "optionId": "allow_once", "name": "Allow", "kind": "allow_once" },
@@ -9252,11 +9900,15 @@ cat >> '{log}'"#,
             assert_eq!(env["INITIAL_AGENT_MODE"], "read-only");
             assert_eq!(
                 env.get("CODEX_PATH").map(PathBuf::from),
-                codex_native(&state.path().join("adapters/codex-acp@2.5.0"))
+                codex_native(&state.path().join("adapters/codex-acp@2.18.0"))
             );
             let config: Value =
                 serde_json::from_str(env["CODEX_CONFIG"].to_str().unwrap()).unwrap();
             assert_eq!(config["skills"]["bundled"]["enabled"], false);
+            assert_eq!(
+                config["sandbox_workspace_write"],
+                json!({ "network_access": false, "writable_roots": [], "exclude_slash_tmp": false, "exclude_tmpdir_env_var": false })
+            );
 
             for kept in [home.join(".grok"), codex] {
                 let link = kept.join("auth.json");
@@ -9313,7 +9965,7 @@ cat >> '{log}'"#,
     fn codexs_cursors_and_groks_always_is_kept_off_a_taji_tool_that_reaches_a_venue_alone() {
         // Codex's request names only the call's id; its `tool_call` update named the tool.
         let codex_call = |server: &str, tool: &str, arguments: Value| {
-            let seen = json!({ "toolCallId": "call_6", "kind": "execute", "title": format!("mcp.{server}.{tool}"), "status": "in_progress",
+            let seen = json!({ "toolCallId": "call_6", "kind": "execute", "title": format!("{server}: {tool}"), "status": "in_progress",
                 "rawInput": { "server": server, "tool": tool, "arguments": arguments }, "_meta": { "is_mcp_tool_call": true } });
             let asked = json!({ "toolCallId": "call_6", "kind": "execute", "status": "pending" });
             merged(&seen, &asked)
@@ -10107,13 +10759,39 @@ read l"#,
             .collect();
         assert_eq!(notes.len(), 2, "{kept:?}");
         assert!(
-            notes[0].contains("offers no retired for Model in this chat. It stays on Opus 5.5."),
+            notes[0].contains("offers no retired for Model in this chat. It stays on Opus 5.6."),
             "{notes:?}"
         );
         assert!(
             notes[1].contains("offers no thinking option in this chat."),
             "{notes:?}"
         );
+        for (kept, sent) in [(true, "fast"), (false, "off")] {
+            let agent = Agent::new(tempfile::tempdir().unwrap().keep(), 0);
+            let log = agent.state.join("heard");
+            let options = |now: &str| {
+                format!(
+                    r#""configOptions":[{{"id":"mode","currentValue":"agent","options":[{{"value":"agent"}}]}},{{"id":"fast-mode","name":"Speed","currentValue":"{now}","options":[{{"value":"off"}},{{"value":"fast"}},{{"value":"ultrafast"}}]}}]"#
+                )
+            };
+            let (child, group) = fake(&format!(
+                r#"read l; echo '{{"jsonrpc":"2.0","id":0,"result":{{"protocolVersion":1,"agentCapabilities":{{"loadSession":true}}}}}}'
+read l; echo '{{"jsonrpc":"2.0","id":1,"result":{{"sessionId":"x1",{}}}}}'
+read l; printf '%s\n' "$l" >> '{}'; echo '{{"jsonrpc":"2.0","id":2,"result":{{{}}}}}'
+cat > /dev/null"#,
+                options("ultrafast"),
+                log.display(),
+                options(sent)
+            ));
+            let codex = ADAPTERS.iter().find(|one| one.id == "codex").unwrap();
+            let conn = Conn::open(codex, child, group, Stamper::booted(), untitled())
+                .expect("initialized");
+            *agent.conn.lock().unwrap() = Some(Arc::new(conn));
+            let ask = json!({ "agent": "codex", "desk": "d1", "config": { "fast-mode": kept } });
+            let session = started(&agent, &ask);
+            assert_eq!(sets(&log), [format!("fast-mode={sent}")]);
+            assert!(kept_of(&agent, &session, "note").is_empty());
+        }
         let refused = started(
             &agent,
             &json!({ "agent": "claude", "desk": "d2", "config": { "model": "broken" } }),
@@ -10122,7 +10800,7 @@ read l"#,
         assert!(
             kept.iter().any(|frame| frame.starts_with("event: note")
                 && frame.contains(
-                    "could not set Model to broken: model unavailable. It stays on Opus 5.5."
+                    "could not set Model to broken: model unavailable. It stays on Opus 5.6."
                 )),
             "{kept:?}"
         );
@@ -10264,7 +10942,7 @@ echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","up
             .collect()
     }
 
-    /// codex 0.165.0's `login` output on stderr, as `print_login_server_start` writes it, then its success line.
+    /// codex 0.180.0's `login` output on stderr, as `print_login_server_start` writes it, then its success line.
     #[cfg(unix)]
     const CODEX_LOGIN: &str = "printf 'Starting local login server on http://localhost:1455.\\nIf your browser did not open, navigate to this URL to authenticate:\\n\\nhttps://auth.openai.com/oauth/authorize?response_type=code&state=s\\n\\nOn a remote or headless machine? Use `codex login --device-auth` instead.\\n' >&2; echo 'Successfully logged in' >&2";
 
@@ -10365,7 +11043,7 @@ echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","up
                 .chain(taji_bun::GUARDS.map(str::to_string))
                 .chain([state
                     .join("adapters")
-                    .join("claude-agent-acp@0.99.0")
+                    .join("claude-agent-acp@0.119.2")
                     .join("node_modules")
                     .join("@agentclientprotocol/claude-agent-acp")
                     .join("dist/index.js")
@@ -10384,7 +11062,7 @@ echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","up
             login_line(&ADAPTERS[0], state, &json!([]), path).unwrap(),
             cli
         );
-        let codex = codex_native(&state.join("adapters").join("codex-acp@2.5.0")).unwrap();
+        let codex = codex_native(&state.join("adapters").join("codex-acp@2.18.0")).unwrap();
         assert_eq!(
             login_line(
                 &ADAPTERS[1],
@@ -10428,7 +11106,7 @@ echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","up
             })
             .map(|row| row.route)
             .collect();
-        assert_eq!(rows.len(), 13, "{rows:?}");
+        assert_eq!(rows.len(), 14, "{rows:?}");
         for route in rows {
             let refused = (registry.admits(route, taji_plugin::Scope::Agent)).expect_err(route);
             assert_eq!(refused.status, 403, "{route}");
@@ -10465,7 +11143,7 @@ echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","up
     #[cfg(unix)]
     fn init(version: &str) -> String {
         format!(
-            r#"read l; echo '{{"jsonrpc":"2.0","id":0,"result":{{"agentInfo":{{"version":"{version}"}},"agentCapabilities":{{"promptCapabilities":{{"image":true}},"sessionCapabilities":{{"close":{{}},"delete":{{}},"fork":{{}},"list":{{}},"resume":{{}}}}}}}}}}'"#
+            r#"read l; echo '{{"jsonrpc":"2.0","id":0,"result":{{"agentInfo":{{"version":"{version}"}},"agentCapabilities":{{"promptCapabilities":{{"image":true}},"sessionCapabilities":{{"close":{{}},"delete":{{}},"fork":{{}},"list":{{}},"resume":{{}},"systemPrompt":{{"mode":{{"override":{{}}}}}}}}}}}}}}'"#
         )
     }
 
@@ -10700,7 +11378,7 @@ cat >> '{log}'"#,
             &format!(
                 r#"read l; echo '{{"jsonrpc":"2.0","id":1,"result":{{"sessionId":"s1","configOptions":[{{"id":"mode","currentValue":"default","options":[{{"value":"default"}},{{"value":"auto"}}]}}]}}}}'
 read l; echo '{{"jsonrpc":"2.0","id":2,"result":{{"configOptions":[{{"id":"mode","currentValue":"auto","options":[{{"value":"default"}},{{"value":"auto"}}]}}]}}}}'
-echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s1","update":{{"sessionUpdate":"subagent_update","sessionId":"k1","title":"claude","description":"Reply ALPHA","state":{{"state":"running"}}}}}}}}'
+echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s1","update":{{"sessionUpdate":"subagent_update","sessionId":"k1","title":"Reply ALPHA","description":"general-purpose","state":{{"state":"running"}}}}}}}}'
 echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"k1","update":{{"sessionUpdate":"config_option_update","configOptions":[{{"id":"mode","currentValue":"auto","options":[{{"value":"auto"}}]}}]}}}}}}'
 echo '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"k1","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"ALPHA"}}}}}}}}'
 {}
@@ -11641,7 +12319,7 @@ read l"#,
             agent,
             &format!(
                 r#"while read -r l; do
-id=$(echo "$l" | sed 's/^{{"id":\([0-9]*\).*/\1/')
+id=$(printf '%s\n' "$l" | sed 's/^{{"id":\([0-9]*\).*/\1/')
 case "$l" in
 *session/list*) echo '{{"jsonrpc":"2.0","id":'$id',"result":{{"sessions":[{{"sessionId":"old","cwd":"x"}}]}}}}' ;;
 *session/load*'"sessionId":"old"'*) ( while [ ! -f '{gate}' ]; do sleep 0.05; done
@@ -11838,7 +12516,7 @@ read l; echo '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"mode","c
         adapter(
             &agent,
             r#"while read -r l; do
-id=$(echo "$l" | sed 's/^{"id":\([0-9]*\).*/\1/')
+id=$(printf '%s\n' "$l" | sed 's/^{"id":\([0-9]*\).*/\1/')
 case "$l" in
 *session/list*) echo '{"jsonrpc":"2.0","id":'$id',"result":{"sessions":[{"sessionId":"old","cwd":"x"}]}}' ;;
 *session/load*) echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"old","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"hi"}}}}'
@@ -12088,7 +12766,7 @@ read l; echo '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"mode","c
                 adapter(&agent, replay);
                 assert_eq!(started(&agent, &start), "old");
                 let (kept, _) = agent.frames("old").unwrap();
-                assert_eq!(kept.len(), 3, "two chunks and the turn: {kept:?}");
+                assert_eq!(kept.len(), 4, "two chunks, the turn and replayed: {kept:?}");
                 assert!(kept[0].contains("user_message_chunk"), "{kept:?}");
                 assert!(kept[1].contains("stale"), "{kept:?}");
                 agent.stop();
@@ -12127,7 +12805,7 @@ read l; echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'"#,
             &agent,
             &r#"n=0
 while read -r l; do printf '%s\n' "$l" >> 'LOG'
-id=$(echo "$l" | sed 's/^{"id":\([0-9]*\).*/\1/')
+id=$(printf '%s\n' "$l" | sed 's/^{"id":\([0-9]*\).*/\1/')
 case "$l" in
 *session/new*) echo '{"jsonrpc":"2.0","id":'$id',"result":{"sessionId":"s",CONFIGS}}' ;;
 *session/prompt*) n=$((n+1))
@@ -12253,10 +12931,10 @@ exit 0"#,
         let agent = Agent::new(tempfile::tempdir().unwrap().keep(), 0);
         let log = agent.state.join("heard");
         let modes = r#"[{"value":"default","name":"Manual"},{"value":"acceptEdits","name":"Accept edits"},{"value":"plan","name":"Plan"},{"value":"auto","name":"Auto"},{"value":"bypassPermissions","name":"Bypass permissions"}]"#;
-        let models = r#"[{"value":"opus","name":"Opus 5.5"},{"value":"sonnet","name":"Sonnet 5.5"},{"value":"haiku","name":"Haiku 5.5"},{"value":"broken","name":"Broken"}]"#;
+        let models = r#"[{"value":"opus","name":"Opus 5.6"},{"value":"sonnet","name":"Sonnet 5.6"},{"value":"haiku","name":"Haiku 5.5"},{"value":"broken","name":"Broken"}]"#;
         let efforts = r#"[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]"#;
         let configs = format!(
-            r#""configOptions":[{{"id":"mode","name":"Mode","category":"mode","type":"select","currentValue":"'$mode'","options":'"$modes"'}},{{"id":"model","name":"Model","category":"model","type":"select","currentValue":"'$model'","options":{models}}},{{"id":"effort","name":"Effort","category":"thought_level","type":"select","currentValue":"'$effort'","options":{efforts}}},{{"id":"fast","name":"Fast mode","category":"model_config","type":"boolean","currentValue":'$fast'}}]"#
+            r#""configOptions":[{{"id":"mode","name":"Mode","category":"mode","type":"select","currentValue":"'$mode'","options":'"$modes"'}},{{"id":"model","name":"Model","category":"model","type":"select","currentValue":"'$model'","options":{models}}},{{"id":"effort","name":"Effort","category":"thought_level","type":"select","currentValue":"'$effort'","options":{efforts}}},{{"id":"fast","name":"Fast mode","category":"speed","type":"boolean","currentValue":'$fast'}}]"#
         );
         // `printf`, not `echo`: macOS `sh`'s echo expands a line's escaped `\n`, splitting the id.
         adapter_of(
@@ -12492,7 +13170,8 @@ esac; done"#,
                 "event: prompt",
                 "event: update",
                 "event: done",
-                "event: turn"
+                "event: turn",
+                "event: replayed"
             ],
             "no act dropped, no note"
         );
@@ -12574,12 +13253,10 @@ esac; done"#,
                 .status,
             200
         );
-        assert_eq!(
-            agent
-                .edit(asked!({ "session": s1, "at": 1, "text": "x" }))
-                .status,
-            400
-        );
+        for (at, text) in [(1, "x"), (0, "/plugin list")] {
+            let refused = agent.edit(asked!({ "session": s1, "at": at, "text": text }));
+            assert_eq!(refused.status, 400, "{text}");
+        }
         hold(&agent, &s1, "hang");
         let busy = agent.edit(asked!({ "session": s1, "at": 0, "text": "x" }));
         assert_eq!(busy.status, 409);
@@ -12663,6 +13340,94 @@ esac; done"#,
             "{}",
             heard(&log)
         );
+    }
+
+    /// Each prompt or steer the adapter behind `log` heard: its text, then each desk it tells the
+    /// agent its chat moved to.
+    #[cfg(unix)]
+    fn told_of_a_move(log: &Path) -> Vec<String> {
+        (heard(log).lines())
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter_map(|sent| {
+                let blocks = sent["params"]["prompt"].as_array()?.clone();
+                let desks = (blocks.iter())
+                    .filter_map(|one| {
+                        one["resource"]["uri"]
+                            .as_str()?
+                            .strip_prefix("taji://desk/")
+                    })
+                    .map(|desk| format!(" > {desk}"));
+                Some(blocks[0]["text"].as_str()?.to_string() + &desks.collect::<String>())
+            })
+            .collect()
+    }
+
+    /// The question that runs next carries the move, once: not one withdrawn, and not a steer the
+    /// agent never takes.
+    #[cfg(unix)]
+    #[test]
+    fn a_moved_chat_is_told_its_desk_once_with_the_question_that_runs_next() {
+        let (agent, log) = answering();
+        let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
+        let moved = |desk: &str, to: &str| {
+            let moved = agent.move_chat(asked!({ "desk": desk, "session": s1, "to": to }));
+            assert_eq!(moved.status, 200, "{desk} to {to}");
+        };
+        let queued = |text: &str| {
+            let queued =
+                body(&agent.prompt(asked!({ "session": s1, "text": text, "when": "next" })));
+            assert_eq!(queued["queued"], true, "{queued}");
+            queued
+        };
+        turn(&agent, &s1, "one");
+        assert_eq!(told_of_a_move(&log), ["one"], "not moved");
+
+        moved("d1", "d2");
+        turn(&agent, &s1, "two");
+        turn(&agent, &s1, "three");
+        assert_eq!(told_of_a_move(&log)[1..], ["two > d2", "three"]);
+        assert!(
+            heard(&log).contains("is now under `desk/d2/`"),
+            "{}",
+            heard(&log)
+        );
+
+        hold(&agent, &s1, "hold");
+        moved("d2", "d3");
+        let never = queued("never");
+        let id = never["id"].as_str().unwrap();
+        let unqueued = agent.unqueue(asked!({ "session": s1, "id": id }));
+        assert_eq!(unqueued.status, 200);
+        turn(&agent, &s1, "end");
+        turn(&agent, &s1, "after");
+        let want = ["hold", "end > d3", "after"];
+        assert_eq!(told_of_a_move(&log)[3..], want, "one unqueued");
+
+        hold(&agent, &s1, "hold");
+        moved("d3", "d4");
+        queued("never");
+        let cancelled = body(&agent.cancel(asked!({ "session": s1 })));
+        assert_eq!(cancelled["queued"][0]["mentions"], json!([]));
+        idle(&agent, &s1);
+        turn(&agent, &s1, "end");
+        turn(&agent, &s1, "after");
+        let want = ["hold", "end > d4", "after"];
+        assert_eq!(told_of_a_move(&log)[6..], want, "one cancelled");
+
+        hold(&agent, &s1, "hold");
+        for text in ["one", "two"] {
+            queued(text);
+        }
+        moved("d4", "d5");
+        std::thread::scope(|scope| {
+            let steering = scope.spawn(|| agent.prompt(asked!({ "session": s1, "text": "mute" })));
+            idle(&agent, &s1);
+            let want = ["hold", "mute > d5", "one > d5", "two"];
+            assert_eq!(told_of_a_move(&log)[9..], want, "queued before the move");
+            // The adapter's quit answers the steer, so the scope ends.
+            agent.stop();
+            steering.join().unwrap();
+        });
     }
 
     /// How many resource blocks of `text` the adapter behind `log` heard.
@@ -12879,11 +13644,19 @@ esac; done"#,
                 .status,
             413
         );
-        let blank = agent.prompt(asked!({ "session": s1, "text": " " }));
-        assert_eq!(
-            (blank.status, code(&blank).as_deref()),
-            (400, Some("bad_ask"))
-        );
+        for never in [
+            " ",
+            "/plugin install x@y",
+            " /plugins",
+            "\u{feff}/marketplace\tadd d",
+        ] {
+            let refused = agent.prompt(asked!({ "session": s1, "text": never }));
+            assert_eq!(
+                (refused.status, code(&refused).as_deref()),
+                (400, Some("bad_ask")),
+                "{never:?}"
+            );
+        }
         let alone =
             format!(r#""prompt":[{{"data":"{data}","mimeType":"image/png","type":"image"}}]"#);
         let sent = |method: &str| {
@@ -12975,6 +13748,59 @@ esac; done"#,
         turn(&agent, &s1, "end");
         assert_eq!(prompted(&log, "session/prompt"), ["hold", "refuse me"]);
         assert_eq!(kept_of(&agent, &s1, "queue"), [json!({ "queue": [] })]);
+    }
+
+    /// A steer is the running request's, its own frame naming none; a queued message, asked so or a
+    /// refused steer, is a request of its own once its turn starts. An act that lands once its turn has
+    /// ended, or was stopped, is still that turn's.
+    #[cfg(unix)]
+    #[test]
+    fn request_id_is_the_last_turns_a_steers_too_and_a_queued_message_gets_its_own() {
+        let (agent, _) = answering();
+        let s1 = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
+        assert_eq!(agent.request_of(&s1), None, "nothing asked yet");
+        assert_eq!(agent.request_of("nope"), None);
+        let framed = || -> Vec<(Value, Value)> {
+            (kept_of(&agent, &s1, "prompt").into_iter())
+                .map(|prompt| (prompt["text"].clone(), prompt["request"].clone()))
+                .collect()
+        };
+        turn(&agent, &s1, "hi");
+        assert_eq!(json!(agent.request_of(&s1)), framed()[0].1, "its turn over");
+
+        hold(&agent, &s1, "hold");
+        let first = agent.request_of(&s1).expect("a turn runs");
+        for (text, when) in [("also this", "now"), ("refuse me", "now"), ("one", "next")] {
+            agent.prompt(asked!({ "session": s1, "text": text, "when": when }));
+            assert_eq!(agent.request_of(&s1), Some(first), "{text}");
+        }
+        turn(&agent, &s1, "end");
+        let kept = framed();
+        let id = |text: &str| {
+            let (_, id) = kept.iter().find(|(one, _)| one == text).expect("framed");
+            id.clone()
+        };
+        assert_eq!(id("hold"), json!(first));
+        assert_eq!(
+            (id("also this"), id("end")),
+            (Value::Null, Value::Null),
+            "a steer's frame"
+        );
+        let last = agent.request_of(&s1).expect("a turn ran");
+        assert_eq!(id("one"), json!(last));
+        let own: HashSet<String> = ["hi", "hold", "refuse me", "one"]
+            .iter()
+            .map(|text| id(text).as_str().expect("an id").to_string())
+            .collect();
+        assert_eq!(own.len(), 4, "{kept:?}");
+
+        hold(&agent, &s1, "hold");
+        assert_eq!(agent.cancel(asked!({ "session": s1 })).status, 200);
+        idle(&agent, &s1);
+        let stopped = framed().last().expect("framed").clone();
+        assert_eq!(stopped.0, "hold");
+        assert_eq!(json!(agent.request_of(&s1)), stopped.1, "its turn stopped");
+        assert_ne!(stopped.1, id("one"));
     }
 
     /// A turn's end waits on no answer of the adapter's to a steer: one never answered holds no `done`.
@@ -13194,13 +14020,13 @@ esac; done"#,
     fn the_windows_sign_in_is_a_script_started_in_its_own_console() {
         let program = Path::new(r"C:\Program Files\Taji\bun.exe");
         let args = [
-            r"C:\Taji\adapters\claude-agent-acp@0.99.0\index.js",
+            r"C:\Taji\adapters\claude-agent-acp@0.119.2\index.js",
             "--cli",
         ]
         .map(String::from);
         assert_eq!(
             login_script(program, &args).unwrap(),
-            "@echo off\r\nchcp 65001>nul\r\ncall \"C:\\Program Files\\Taji\\bun.exe\" \"C:\\Taji\\adapters\\claude-agent-acp@0.99.0\\index.js\" \"--cli\"\r\npause\r\n"
+            "@echo off\r\nchcp 65001>nul\r\ncall \"C:\\Program Files\\Taji\\bun.exe\" \"C:\\Taji\\adapters\\claude-agent-acp@0.119.2\\index.js\" \"--cli\"\r\npause\r\n"
         );
         for word in ["a\"b", "%PATH%", "a^b", "a!b", "a\nb"] {
             assert!(
@@ -13430,7 +14256,7 @@ esac; done"#,
         let state = tempfile::tempdir().unwrap().keep();
         let agent = host.agent(state.clone());
         agent.connect(&ADAPTERS[0]).expect("connected");
-        let dir = state.join("adapters/claude-agent-acp@0.99.0");
+        let dir = state.join("adapters/claude-agent-acp@0.119.2");
         assert_eq!(
             std::fs::read_to_string(dir.join("package-lock.json")).unwrap(),
             include_str!("adapters/claude-agent-acp/package-lock.json")
@@ -13442,7 +14268,7 @@ esac; done"#,
                 "{guards} install --frozen-lockfile --ignore-scripts --no-save --linker=hoisted"
             )]
         );
-        assert!(!state.join("adapters/claude-agent-acp@0.99.0.bun").exists());
+        assert!(!state.join("adapters/claude-agent-acp@0.119.2.bun").exists());
         let bin = dir.join("node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js");
         assert_eq!(
             host.logged("launched"),
@@ -13526,7 +14352,7 @@ esac; done"#,
                 })
             )
         );
-        assert!(!state.join("adapters/claude-agent-acp@0.99.0").exists());
+        assert!(!state.join("adapters/claude-agent-acp@0.119.2").exists());
         assert!(agent.opening.lock().unwrap().is_none());
     }
 
@@ -13699,6 +14525,122 @@ exec sleep 30"#,
     const MODE_NEW: &str = r#"read l; echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s1","configOptions":[{"id":"mode","currentValue":"default","options":[{"value":"default"},{"value":"auto"}]}]}}'
 read l; echo '{"jsonrpc":"2.0","id":2,"result":{"configOptions":[{"id":"mode","currentValue":"auto","options":[{"value":"default"},{"value":"auto"}]}]}}'"#;
 
+    /// A view's call is framed as Claude writes it to the streams open then alone, and changes
+    /// nothing a permission or an act reads; what is left unfinished goes with its turn.
+    #[cfg(unix)]
+    #[test]
+    fn a_view_is_framed_while_its_call_is_written_and_never_kept() {
+        let route = "verb/desk/d1/layout/add_pane";
+        let stat = json!({ "type": "stat", "label": "x", "value": { "product": "quotes", "column": "last" } });
+        let props =
+            |stats: usize| json!({ "root": { "type": "stack", "children": vec![&stat; stats] } });
+        let input = |stats: usize| json!({ "route": route, "body": { "kind": "taji.view", "provisional": true, "props": props(stats) } });
+        let written = format!(
+            r#"{{"route":"{route}","body":{{"kind":"taji.view","provisional":true,"props":{{"root":{{"type":"stack","children":[{stat},{stat}]}}}}}}}}"#
+        );
+        // Cut inside the second figure, then inside its last brackets.
+        let (first, rest) = written.split_at(written.rfind("quotes").unwrap());
+        let (second, last) = rest.split_at(rest.len() - 3);
+        let line = |method: &str, params: Value| {
+            format!(
+                "printf '%s\\n' '{}'",
+                json!({ "jsonrpc": "2.0", "method": method, "params": params })
+            )
+        };
+        let message = |parent: Value, event: Value| {
+            line(
+                "_claude/sdkMessage",
+                json!({ "sessionId": "s1", "message": { "type": "stream_event", "parent_tool_use_id": parent, "event": event } }),
+            )
+        };
+        let raw = |event: Value| message(Value::Null, event);
+        let start = json!({ "type": "content_block_start", "index": 1,
+            "content_block": { "type": "tool_use", "id": "toolu_1", "name": "mcp__taji__call", "input": {} } });
+        let delta = |piece: &str| {
+            json!({ "type": "content_block_delta", "index": 1,
+                "delta": { "type": "input_json_delta", "partial_json": piece } })
+        };
+        let agent = Agent::new(tempfile::tempdir().unwrap().keep(), 0);
+        let go = agent.state.join("go");
+        let wait = format!("while [ ! -e '{}' ]; do sleep 0.02; done", go.display());
+        let script = [
+            MODE_NEW.to_string(),
+            "read l".to_string(),
+            raw(json!({ "type": "message_start", "message": {} })),
+            raw(start.clone()),
+            line("session/update", json!({ "sessionId": "s1", "update": {
+                "sessionUpdate": "tool_call", "toolCallId": "toolu_1", "status": "pending", "rawInput": {},
+                "_meta": { "claudeCode": { "toolName": "mcp__taji__call" } } } })),
+            raw(delta(first)),
+            // A subagent's stream, another kind of message and another chat's: none is this call's.
+            message(json!("toolu_0"), json!({ "type": "message_start", "message": {} })),
+            line("_claude/sdkMessage", json!({ "sessionId": "s1", "message": { "type": "assistant", "event": { "type": "message_start" } } })),
+            line("_claude/sdkMessage", json!({ "sessionId": "s2", "message": { "type": "stream_event", "event": { "type": "message_start" } } })),
+            raw(delta(second)),
+            wait,
+            raw(delta(last)),
+            raw(json!({ "type": "content_block_stop", "index": 1 })),
+            line("session/update", json!({ "sessionId": "s1", "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": "toolu_1", "rawInput": input(2) } })),
+            // Left unfinished as the turn ends.
+            raw(start),
+            r#"echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}'"#.to_string(),
+            "read l".to_string(),
+            raw(delta(&written)),
+            raw(json!({ "type": "content_block_stop", "index": 1 })),
+            r#"echo '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'"#.to_string(),
+        ]
+        .join("\n");
+        adapter(&agent, &script);
+        let session = started(&agent, &json!({ "agent": "claude", "desk": "d1" }));
+        let (_, mut open) = agent.frames(&session).unwrap();
+        ask(&agent, &session, "Show me SPY");
+        let mut heard = Vec::new();
+        let mut hear = |inputs: &mut Vec<Value>| {
+            while let Ok(frame) = open.try_recv() {
+                let data: Value = (frame.lines().nth(1))
+                    .and_then(|line| line.strip_prefix("data: "))
+                    .and_then(|data| serde_json::from_str(data).ok())
+                    .unwrap();
+                if data["update"]["sessionUpdate"] == "tool_call_update" {
+                    assert_eq!(data["sessionId"], "s1");
+                    assert_eq!(data["update"]["toolCallId"], "toolu_1");
+                    inputs.push(data["update"]["rawInput"].clone());
+                }
+            }
+        };
+        until("both figures framed", || {
+            hear(&mut heard);
+            heard.len() >= 2
+        });
+        assert_eq!(heard, [input(1), input(2)], "the call is still written");
+        let (_, chat) = agent.open(&session).unwrap();
+        let calls = chat.calls.lock().unwrap().clone();
+        assert_eq!(calls["toolu_1"]["rawInput"], json!({}), "the adapter's own");
+        assert_eq!(
+            agent.call_of(&session, "desk/d1/layout/add_pane", &input(2)["body"]),
+            None
+        );
+        let kept = kept_of(&agent, &session, "update");
+        assert_eq!(
+            kept.len(),
+            1,
+            "a later stream hears the call alone: {kept:?}"
+        );
+        std::fs::write(&go, "").unwrap();
+        idle(&agent, &session);
+        hear(&mut heard);
+        assert_eq!(
+            heard,
+            [input(1), input(2), input(2)],
+            "the adapter's own last"
+        );
+        assert_eq!(kept_of(&agent, &session, "update").len(), 2);
+        turn(&agent, &session, "And now?");
+        hear(&mut heard);
+        assert_eq!(heard.len(), 3, "the ended turn's call: {heard:?}");
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_channels_ask_yields_its_turns_card_then_its_last_message_and_a_stop_meanwhile_stops_nothing()
@@ -13769,6 +14711,63 @@ read l; echo '{"jsonrpc":"2.0","id":2,"result":{"configOptions":[{"id":"mode","c
             "{text}"
         );
         assert_eq!(body(&agent.stop()), json!({ "stopped": true }));
+    }
+
+    /// The window closing mid-turn, then on a card, leaves the turn to its end and the card to be
+    /// answered when it opens again; closing with none running stops the agent.
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_leaves_a_turn_to_its_end_and_an_open_card_to_its_answer_and_one_after_stops_the_agent()
+     {
+        let agent = Agent::new(tempfile::tempdir().unwrap().keep(), 0);
+        let (log, go) = (agent.state.join("heard"), agent.state.join("go"));
+        // Reads on at the end: with its stdout closed the adapter would read dead before the last stop.
+        adapter(
+            &agent,
+            &format!(
+                r#"{MODE_NEW}
+read l; while [ ! -e '{go}' ]; do sleep 0.02; done
+echo '{{"jsonrpc":"2.0","id":3,"result":{{"stopReason":"end_turn"}}}}'
+read l; echo '{{"jsonrpc":"2.0","id":"p1","method":"session/request_permission","params":{{"sessionId":"s1","toolCall":{{"toolCallId":"c1","_meta":{{"claudeCode":{{"toolName":"Bash"}}}}}},"options":[{{"optionId":"allow-once","name":"Yes","kind":"allow_once"}},{{"optionId":"reject","name":"No","kind":"reject_once"}}]}}}}'
+read l; printf '%s\n' "$l" >> '{log}'
+echo '{{"jsonrpc":"2.0","id":4,"result":{{"stopReason":"end_turn"}}}}'
+while read -r l; do :; done"#,
+                go = go.display(),
+                log = log.display(),
+            ),
+        );
+        let opening = json!({ "agent": "claude", "desk": "d1" });
+        let s1 = started(&agent, &opening);
+        ask(&agent, &s1, "hold");
+        assert_eq!(body(&agent.stop()), json!({ "stopped": false }), "a turn");
+        assert!(running(&agent));
+        std::fs::write(&go, "").unwrap();
+        idle(&agent, &s1);
+        let end = json!({ "stopReason": "end_turn" });
+        assert_eq!(kept_of(&agent, &s1, "done"), std::slice::from_ref(&end));
+
+        ask(&agent, &s1, "ls");
+        until("the card is framed", || {
+            !kept_of(&agent, &s1, "permission").is_empty()
+        });
+        assert_eq!(body(&agent.stop()), json!({ "stopped": false }), "a card");
+        assert_eq!(started(&agent, &opening), s1);
+        let card = &kept_of(&agent, &s1, "permission")[0];
+        assert!(kept_of(&agent, &s1, "answered").is_empty());
+        let answered = agent
+            .answer(asked!({ "session": s1, "request": card["request"], "option": "allow-once" }));
+        assert_eq!(answered.status, 200);
+        idle(&agent, &s1);
+        assert!(
+            heard(&log).contains(r#""optionId":"allow-once""#),
+            "{}",
+            heard(&log)
+        );
+        assert_eq!(kept_of(&agent, &s1, "done"), [end.clone(), end]);
+
+        assert!(running(&agent));
+        assert_eq!(body(&agent.stop()), json!({ "stopped": true }));
+        assert!(!running(&agent));
     }
 
     #[cfg(unix)]
@@ -14530,8 +15529,8 @@ echo '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'"#,
         let log = agent.state.join("heard");
         let script = format!(
             r#"while read -r l; do printf '%s\n' "$l" >> '{log}'
-id=$(echo "$l" | sed 's/^{{"id":\([0-9]*\).*/\1/')
-s=$(echo "$l" | sed 's/.*"sessionId":"\([^"]*\)".*/\1/')
+id=$(printf '%s\n' "$l" | sed 's/^{{"id":\([0-9]*\).*/\1/')
+s=$(printf '%s\n' "$l" | sed 's/.*"sessionId":"\([^"]*\)".*/\1/')
 case "$l" in
 *session/new*) echo '{{"jsonrpc":"2.0","id":'$id',"result":{{"sessionId":"s'$id'","configOptions":[{{"id":"mode","name":"Mode","category":"mode","type":"select","currentValue":"read-only","options":[{{"value":"read-only"}},{{"value":"agent"}}]}}]}}}}' ;;
 *session/set_config_option*) echo '{{"jsonrpc":"2.0","id":'$id',"result":{{"configOptions":[{{"id":"mode","name":"Mode","category":"mode","type":"select","currentValue":"agent","options":[{{"value":"read-only"}},{{"value":"agent"}}]}}]}}}}' ;;
@@ -14744,6 +15743,10 @@ read l; echo '{"jsonrpc":"2.0","id":3,"result":{"sessions":[{"sessionId":"s1","c
                 r#"{"jsonrpc":"2.0","id":4,"error":{"code":-32603,"message":"The model is overloaded."}}"#,
             ),
             "read l".into(),
+            // Codex's `request_user_input_async`, which no turn waits on (codex-acp 2.18.0, probed 2026-12-24).
+            echo(
+                r#"{"jsonrpc":"2.0","id":"e2","method":"elicitation/create","params":{"sessionId":"s1","mode":"form","message":"Which side?","requestedSchema":{"type":"object","properties":{}},"_meta":{"codex":{"delivery":"async"}}}}"#,
+            ),
             echo(r#"{"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn"}}"#),
         ]
         .join("\n");

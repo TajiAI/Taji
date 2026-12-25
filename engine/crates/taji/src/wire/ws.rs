@@ -181,6 +181,7 @@ fn asked(path: String, token: Option<String>, scope: Scope) -> Request {
         chat: None,
         client: None,
         by: None,
+        asked: None,
         pane: None,
     }
 }
@@ -1623,6 +1624,10 @@ pub struct Sourcing {
     /// Which provider answers each stretch of a composed history, as `get/bars`' `segments`; absent when one series answers.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     segments: Vec<taji_brokerage::Segment>,
+    /// A bars stream's: the finer interval its history is built from (`1s`, `1m`, `5m`, `30m`, `1h`, `4h`, `D`); absent where the bars asked are the provider's own, and on a tick stream's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    built_from: Option<&'static str>,
     /// `none` once a read before the first row found nothing (a client stops asking), `refused` once one was refused; absent while older bars may exist.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
@@ -1828,7 +1833,7 @@ impl StyleWord {
     }
 }
 
-/// A client's one-shot read of `GET /get/<product>?<query>`, answered once under its `id`.
+/// A client's one-shot read of `GET /get/<product>?<query>`, `get/calc` included, answered once under its `id`.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Get {
@@ -1844,6 +1849,9 @@ pub struct Get {
     /// That product's query string, `cursor=<id>` included.
     #[serde(default)]
     query: Option<String>,
+    /// The plugin whose pane asks, said by the window that frames it, as `x-taji-pane` is (403 `scope` on any other's token, and for no seated plugin with a `[ui]`): a get of a product its panes were not granted, itself or under a sum (`calc`), is 403 `scope`, and so is one with `refresh`. Absent, the socket's own token alone bounds it.
+    #[serde(default)]
+    pane: Option<String>,
 }
 
 /// A client's end of its subscription `id`.
@@ -2257,6 +2265,7 @@ pub(crate) fn status(record: &Provenance) -> Sourcing {
         code: record.error.as_ref().map(ReadError::code),
         gaps: record.gaps.clone(),
         segments: record.segments.clone(),
+        built_from: None,
         older: record.older,
         older_error: record.older_error.clone(),
         partial: record.partial,
@@ -2282,7 +2291,7 @@ impl Sourced {
     fn status(&self, record: &Provenance) -> Sourcing {
         let hub = self.hub.as_deref();
         let class = self.key.symbol.class();
-        sourced(
+        let said = sourced(
             status(record),
             super::limits::draws(hub, &record.spent, "bars", class),
             hub.map(|hub| candidates(hub, &self.key))
@@ -2302,8 +2311,18 @@ impl Sourced {
                 })
                 .unwrap_or_default(),
             self.key.provider,
-        )
+        );
+        Sourcing {
+            built_from: built_from(&self.key),
+            ..said
+        }
     }
+}
+
+/// The finer interval `key`'s history is built from, as the store holds it; `None` where that is the interval asked.
+pub(super) fn built_from(key: &SubscriptionKey) -> Option<&'static str> {
+    let held = taji_brokerage::Interval::of_item(key.timeframe, &key.symbol);
+    (held.timeframe() != key.timeframe).then(|| held.wire())
 }
 
 /// A bars `status` with its `draws`, `providers`, `down` and `pin`.
@@ -2861,6 +2880,30 @@ fn agent_written(product: &str) -> Reply {
     )
 }
 
+/// Why the pane of plugin `pane` may not make a get of `product` on a token of
+/// `scope`, which makes `reads`.
+fn ungranted(
+    plugins: &crate::plugin::Registry,
+    (pane, scope): (&str, Scope),
+    product: &str,
+    reads: &[super::sums::Asked],
+) -> Option<Reply> {
+    let refused = |why: String| Some(Reply::refusal(Code::Scope, why));
+    if scope != Scope::Page {
+        return refused("a get's pane is the window's to name".into());
+    }
+    let Some(granted) = plugins.pane_reads(pane) else {
+        return refused(format!("no seated plugin {pane} has a [ui] table"));
+    };
+    let mut products =
+        std::iter::once(product).chain(reads.iter().map(super::sums::Asked::product));
+    if let Some(other) = products.find(|read| !granted.iter().any(|granted| granted == read)) {
+        return refused(format!("the pane may not read {other}"));
+    }
+    (reads.iter().find(|read| read.word("refresh").is_some()))
+        .and_then(|read| refused(format!("the pane may not refresh {}", read.product())))
+}
+
 const STREAMS: &str = "bars, indicators, positions, quotes, depth, trades, option_flow, status, imbalance, statistics, chains or a plugin's product";
 
 /// The core products a `stream` reads as typed frames off the hub
@@ -3273,8 +3316,11 @@ async fn pump(
     }
     let (mut quoted, mut days) = (Quoted::default(), Days::default());
     let provider = feed.provider();
-    let row_prev = |update: &Update, days: &Days| match update {
-        Update::Batch { symbol, .. } => said(&pending, request_id, symbol, days.prev_close(symbol)),
+    let row_prev = |update: &Update| match update {
+        Update::Batch { symbol, batch, .. } => {
+            let close = read::QuoteRow::of(batch, 0).and_then(|row| row.prev_close);
+            said(&pending, request_id, symbol, close)
+        }
         _ => false,
     };
     let mut held = false;
@@ -3287,7 +3333,7 @@ async fn pump(
             provider,
         )
         .await;
-        held |= row_prev(&update, &days);
+        held |= row_prev(&update);
         held |= tick(&pending, request_id, update, &spelled, &|s| {
             (feed.delay_of(s), feed.native(s))
         });
@@ -3306,7 +3352,7 @@ async fn pump(
                 provider,
             )
             .await;
-            moved |= row_prev(&update, &days);
+            moved |= row_prev(&update);
             moved |= tick(&pending, request_id, update, &spelled, &|s| {
                 (feed.delay_of(s), feed.native(s))
             });
@@ -3592,6 +3638,9 @@ fn recorded(pipeline: &Subscriber, id: &str, query: &str) -> Option<(Market, Opt
     let recording = pipeline.recording(&key)?;
     let refused = |reply: Reply| Some((refusal(id, &reply), None));
     let bad = |why: String| refused(super::data::bad_ask(why));
+    if words.field(super::sums::CALC).is_some() {
+        return bad("calc: a snapshot's recording is its pane's bars alone".into());
+    }
     let at = match words.seconds("at") {
         Ok(at) => at,
         Err(reply) => return refused(reply),
@@ -4064,7 +4113,7 @@ fn scan(wire: Wired) -> taji_host::Scan {
 /// `provider` a provider's word alone: an account handle is refused as any
 /// other word, so the answer never tells which accounts are linked.
 /// Its instant bounds it: any `to`, or a `from` past `at`, is `400 lookahead`.
-fn history_ask(body: &Value) -> Result<HistoryAsk, Refusal> {
+pub(super) fn history_ask(body: &Value) -> Result<HistoryAsk, Refusal> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Scanning {
@@ -4172,13 +4221,17 @@ pub(crate) type Wired = Arc<
 /// A `get`'s answer: `GET /get/<product>?<query>`, through the wire's own answer.
 async fn get(
     id: String,
-    product: DataProduct,
+    product: Option<DataProduct>,
     query: String,
     (token, scope): (Arc<String>, Scope),
     answer: Arc<dyn Fn(Request) -> Reply + Send + Sync>,
 ) -> (Market, Option<Vec<u8>>) {
-    let reply = get_reply(product.wire(), &query, (&token, scope), &answer).await;
-    if reply.status == 200 && reply.content_type.starts_with("application/json") {
+    let word = product.map_or(super::sums::CALC, DataProduct::wire);
+    let reply = get_reply(word, &query, (&token, scope), &answer).await;
+    if let Some(product) = product
+        && reply.status == 200
+        && reply.content_type.starts_with("application/json")
+    {
         return match serde_json::from_slice::<Value>(&reply.body) {
             Ok(body) => {
                 let answered = Answered {
@@ -4397,25 +4450,38 @@ pub(super) async fn market(
                             Ok(asked) => asked,
                             Err(error) => break 'heard refused(error),
                         };
-                        let Some(product) = super::data::asked_product(&asked.product) else {
-                            let words: Vec<_> = DataProduct::ALL.iter().chain(&super::data::UNCLASSED).map(|p| p.wire()).collect();
+                        let product = super::data::asked_product(&asked.product);
+                        if product.is_none() && asked.product != super::sums::CALC {
+                            let words: Vec<_> = DataProduct::ALL.iter().chain(&super::data::UNCLASSED).map(|p| p.wire()).chain([super::sums::CALC]).collect();
                             break 'heard refused(bad(format!("product: one of {}", words.join(" "))));
-                        };
-                        // The agent reads a written product where it can be marked (decision 16).
-                        if scope == Scope::Agent && plugins.written(product.wire()).is_some() {
-                            break 'heard vec![(refusal(&id, &agent_written(product.wire())), None)];
                         }
                         let query = asked.query.unwrap_or_default();
-                        if product == DataProduct::Bars
+                        let reads = super::sums::Asked::of(&asked.product, &query).and_then(|asked| asked.each());
+                        let reads = match reads {
+                            Ok(reads) => reads,
+                            Err(refused) => break 'heard vec![(refusal(&id, &refused), None)],
+                        };
+                        if let Some(refused) = (asked.pane.as_deref()).and_then(|pane| ungranted(&plugins, (pane, scope), &asked.product, &reads)) {
+                            break 'heard vec![(refusal(&id, &refused), None)];
+                        }
+                        // The agent reads a written product where it can be marked (decision 16).
+                        if scope == Scope::Agent
+                            && let Some(written) = reads.iter().find(|read| plugins.written(read.product()).is_some())
+                        {
+                            break 'heard vec![(refusal(&id, &agent_written(written.product())), None)];
+                        }
+                        if product == Some(DataProduct::Bars)
                             && let Some(answer) = recorded(&pipeline, &asked.id, &query)
                         {
                             break 'heard vec![answer];
                         }
+                        // A sum's reads go out at once, each a turn.
+                        let many = u32::try_from(reads.len().clamp(1, GETS)).unwrap_or(1);
                         let (turns, token, answer) = (turns.clone(), token.clone(), answer.clone());
                         let turned = turned.clone();
                         gets.spawn(async move {
                             turned.fetch_add(1, Ordering::SeqCst);
-                            let Ok(_turn) = turns.acquire().await else {
+                            let Ok(_turns) = turns.acquire_many(many).await else {
                                 // The socket is ending; its set's drop aborts this task.
                                 return std::future::pending().await;
                             };
@@ -5035,7 +5101,7 @@ mod tests {
         let token = Arc::new(TOKEN.to_string());
         runtime.handle().spawn(get(
             "1".into(),
-            DataProduct::Bars,
+            Some(DataProduct::Bars),
             String::new(),
             (token, Scope::Local),
             answer,
@@ -6784,10 +6850,10 @@ mod tests {
         assert_eq!(opener.join().unwrap(), seq);
     }
 
-    /// A chat subscribed is its kept frames, then its live ones; an unknown
-    /// one is `404` on an open socket. A chat client's frames are closed: a
-    /// member they do not declare, or a `subscribe` with no `agent`, ends the
-    /// socket.
+    /// A chat subscribed is its kept frames, a `replayed` at their end, then its
+    /// live ones; an unknown one is `404` on an open socket. A chat client's
+    /// frames are closed: a member they do not declare, or a `subscribe` with no
+    /// `agent`, ends the socket.
     #[cfg(unix)]
     #[test]
     fn a_chat_is_its_kept_frames_then_live_an_unknown_one_404_and_an_ask_the_types_refuse_4400() {
@@ -6820,7 +6886,8 @@ mod tests {
         };
         assert_eq!(heard(4, 2), ["prompt", "update", "done", "turn"], "kept");
         turn(&agent, &session, "two");
-        assert_eq!(heard(3, 6), ["prompt", "update", "done"], "live");
+        assert_eq!(heard(1, 6), ["replayed"], "the end of what was kept");
+        assert_eq!(heard(3, 7), ["prompt", "update", "done"], "live");
         for ask in [
             json!({ "type": "subscribe", "id": "c1", "agent": "s1", "extra": 1 }),
             json!({ "type": "subscribe", "id": "c1" }),
@@ -6932,13 +6999,13 @@ mod tests {
                 .to_string(),
         ];
         chat_says(&mut socket, &ask);
-        // The second subscription ends at its `turn`.
-        while heard.last().map(String::as_str) != Some("turn") {
+        // The second subscription's replay ends at its `replayed`.
+        while heard.last().map(String::as_str) != Some("replayed") {
             let header = chat_next(&mut socket);
             assert_eq!(header["id"], "c1");
             heard.push(header["event"].as_str().unwrap().to_string());
         }
-        // A third subscription, asked after, is heard through its own `turn`: no frame of the first came meanwhile.
+        // A third subscription, asked after, is heard through its own `replayed`: no frame of the first came meanwhile.
         chat_says(
             &mut socket,
             &json!({ "type": "subscribe", "id": "c2", "agent": session }),
@@ -6946,13 +7013,13 @@ mod tests {
         loop {
             let header = chat_next(&mut socket);
             assert_eq!(header["id"], "c2", "{header}");
-            if header["event"] == "turn" {
+            if header["event"] == "replayed" {
                 break;
             }
         }
         assert!(heard.len() < 2 * kept, "{} of {kept} kept", heard.len());
-        assert_eq!(heard.iter().filter(|event| *event == "turn").count(), 1);
-        assert_eq!(heard.last().map(String::as_str), Some("turn"));
+        let replayed = heard.iter().filter(|event| *event == "replayed");
+        assert_eq!(replayed.count(), 1);
     }
 
     // `/ws/market`'s readers: every frame a test sends or hears is held to the contract.
@@ -7948,6 +8015,136 @@ mod tests {
         );
         let read = stream(&mut page, "socket-mine.levels");
         assert_eq!(scoped(&read), None, "{read}");
+    }
+
+    /// A sum's reads are judged as the asker's own gets are: the agent's
+    /// token is refused a written product under one, and a pane every product
+    /// its plugin was not granted and any refresh, itself or in a bracket's sum.
+    #[test]
+    fn a_read_under_a_sockets_sum_is_refused_whom_it_is_refused_alone() {
+        use crate::plugin::tests::{levels, of, windowed, written_at_two};
+        let (wake, _) = crate::data::wake_lanes();
+        let registry = crate::plugin::Registry::new(&wake, None);
+        let manifest = levels("sum-mine");
+        taji_host::register_products(&taji_plugin::Manifest::parse(&manifest))
+            .expect("its product");
+        // With no icon, whose file a package directory would hold.
+        let paned = |id: &str, reads: &str| {
+            windowed(id, &format!("[grants]\nreads = [{reads}]\n"))
+                .replace("icon = \"ui/levels.svg\"\n", "")
+        };
+        for manifest in [
+            manifest,
+            paned("some", r#""calc", "bars", "details""#),
+            paned("one", r#""bars""#),
+            paned("all", r#""calc", "bars", "quotes""#),
+        ] {
+            (registry.seat(of(&manifest), None, None, written_at_two())).expect("seated");
+        }
+        let plugins = Arc::new(registry);
+        let asked = Arc::new(AtomicUsize::new(0));
+        let socket = |scope: Scope| {
+            let asked = asked.clone();
+            let (addr, _) = market_wire_at(
+                TcpListener::bind("127.0.0.1:0").unwrap(),
+                Subscriber::none(),
+                unviewed(),
+                plugins.clone(),
+                move |request| {
+                    asked.fetch_add(1, Ordering::SeqCst);
+                    Reply::json(200, &json!({ "path": request.path }))
+                },
+            );
+            let mut socket = dial_at(addr, "/ws/market", None).unwrap();
+            ask(
+                &mut socket,
+                &json!({ "type": "auth", "token": tokens().of(scope) }),
+            );
+            assert_eq!(market_next(&mut socket)["type"], "hello");
+            socket
+        };
+        // The frame's status and reason, 200 where the read went on.
+        let get = |socket: &mut Client, product: &str, calc: &str, pane: Option<&str>| {
+            let query = format!(
+                "calc={}",
+                percent_encoding::utf8_percent_encode(calc, percent_encoding::NON_ALPHANUMERIC)
+            );
+            let mut sent = json!({ "type": "get", "id": "g", "product": product, "query": query });
+            if let Some(pane) = pane {
+                sent["pane"] = json!(pane);
+            }
+            market_ask(socket, &sent);
+            let (frame, _) = market_next_with(socket);
+            let reason = frame["error"]["reason"].as_str().unwrap_or_default();
+            (frame["status"].as_u64().unwrap_or(200), reason.to_owned())
+        };
+        let went = || (200, String::new());
+        let mut agent = socket(Scope::Agent);
+        for calc in [
+            "x = sum-mine.levels[symbols=equity:SPY].v",
+            "x = bars[symbols=equity:SPY&calc=y = sum-mine.levels.v].y",
+        ] {
+            let (status, reason) = get(&mut agent, "calc", calc, None);
+            assert_eq!(status, 403, "{calc}");
+            assert!(reason.contains("GET /get/sum-mine.levels"), "{reason}");
+        }
+        assert_eq!(get(&mut agent, "calc", "x = 1", None), went());
+        assert_eq!(
+            get(&mut agent, "calc", "x = 1", Some("all")),
+            (403, "a get's pane is the window's to name".to_owned())
+        );
+
+        let mut page = socket(Scope::Page);
+        let quotes = "x = quotes[symbols=equity:SPY].last";
+        let deep = "x = bars[symbols=equity:SPY&calc=y = close / quotes.last].y";
+        let refresh = "x = bars[symbols=equity:SPY&refresh=1].close";
+        for (product, calc, pane, refused) in [
+            ("calc", quotes, "some", "the pane may not read quotes"),
+            ("calc", deep, "some", "the pane may not read quotes"),
+            (
+                "details",
+                "x = quotes.last",
+                "some",
+                "the pane may not read quotes",
+            ),
+            ("calc", "x = 1", "one", "the pane may not read calc"),
+            ("quotes", "x = last", "some", "the pane may not read quotes"),
+            ("calc", refresh, "some", "the pane may not refresh bars"),
+            (
+                "calc",
+                "x = 1",
+                "gone",
+                "no seated plugin gone has a [ui] table",
+            ),
+            (
+                "calc",
+                "x = 1",
+                "sum-mine",
+                "no seated plugin sum-mine has a [ui] table",
+            ),
+        ] {
+            assert_eq!(
+                get(&mut page, product, calc, Some(pane)),
+                (403, refused.to_owned()),
+                "{product} {calc}"
+            );
+        }
+        assert_eq!(
+            asked.load(Ordering::SeqCst),
+            1,
+            "a refused get asks nothing"
+        );
+        assert_eq!(
+            get(&mut page, "calc", quotes, None),
+            went(),
+            "the window's own"
+        );
+        assert_eq!(get(&mut page, "calc", deep, Some("all")), went());
+        assert_eq!(
+            get(&mut page, "calc", "x = ", Some("all")).0,
+            400,
+            "a sum off the language is refused before it is read"
+        );
     }
 
     /// An `indicators` stream hears each binding whole, then one row per
@@ -9841,10 +10038,11 @@ mod tests {
     }
 
     /// A bars status carries `draws`, the hub's candidates (none without a
-    /// hub), the key's pin, and each down
-    /// provider as the hub names it: who acts, as its source's state words it,
-    /// and `reopen` false where the provider does not reopen. A status with no
-    /// sources has no `down`.
+    /// hub), the key's pin, the finer interval its bars are built from (none
+    /// where they are the provider's own), and each down provider as the hub
+    /// names it: who acts, as its source's state words it, and `reopen` false
+    /// where the provider does not reopen. A status with no sources has no
+    /// `down`.
     #[test]
     fn a_bars_status_names_its_sources_its_pin_and_each_down_provider() {
         use crate::data::BarSource;
@@ -9881,6 +10079,22 @@ mod tests {
             (&json!("alpaca"), &json!([]))
         );
         assert!(named["draws"].is_array(), "{named}");
+
+        use taji_types::BaseUnit;
+        let of = |timeframe| {
+            let sourced = Sourced {
+                key: SubscriptionKey::new(crate::it("equity:SPY"), timeframe),
+                hub: None,
+            };
+            to_wire(sourced.status(&Provenance::default()))
+                .get("built_from")
+                .cloned()
+        };
+        assert_eq!(of(Timeframe::FifteenMinute), Some(json!("5m")));
+        assert_eq!(of(Timeframe::multi(2, BaseUnit::Hour)), Some(json!("1h")));
+        assert_eq!(of(Timeframe::Weekly), Some(json!("D")));
+        assert_eq!(of(Timeframe::FiveMinute), None);
+        assert_eq!(of(Timeframe::Daily), None);
 
         let row = |provider, state, reason: &str, reopen| taji_trading::hub::source::Down {
             provider,
@@ -10055,6 +10269,7 @@ mod tests {
                     for n in 1..=i64::MAX {
                         let book = taji_brokerage::QuoteTick {
                             volume: None,
+                            day: None,
                             symbol: "AAPL".into(),
                             class: InstrumentClass::Equity,
                             provider,
@@ -10255,6 +10470,7 @@ mod tests {
         let offer = Some(d(2136, 1));
         let book = |symbol: &str, class, ask_price| taji_brokerage::QuoteTick {
             volume: None,
+            day: None,
             symbol: symbol.into(),
             class,
             provider: taji_tradestation::provider(),

@@ -10,7 +10,8 @@ UV_ROWS = [e for e in MANIFEST if "bin/uv" in e.get("binaries", [])]
 TAJI_ROWS = [e for e in MANIFEST if "bin/taji" in e.get("binaries", ["bin/taji"])]
 PLUGINS = sorted({b for e in MANIFEST for b in e.get("binaries", []) if b.startswith("plugins/")})
 RUSTC_ROWS = [e for e in MANIFEST if "bin/taji-rustc" in e.get("binaries", [])]
-CHECKERS = {"ruff": "0.17.6", "ty": "1.3.0", "biome": "2.6.10"}
+# The sources stage.sh reads each checker's notices off: name, version, then its other columns.
+CHECKERS = dict(re.findall(r"^(ruff|ty|biome) (\S+) \d ", (HERE / "stage.sh").read_text(), re.M))
 # The rows of the toolchain itself are held to rust-toolchain.toml's channel, the rest to the SDK's lock.
 CHANNEL = next(e["version"] for e in RUSTC_ROWS if e["crate"] == "rust")
 RUST_DOC = ("COPYRIGHT.html", "COPYRIGHT-library.html", "licenses/MIT.txt", "README.md")
@@ -63,7 +64,7 @@ class Notices(unittest.TestCase):
         (t / "window").mkdir(exist_ok=True)
         write(meta / "rust.json", json.dumps(rust or crates("serde", "1.0.0", "MIT")))
         write(t / "Cargo.lock", lock(versions or {e["crate"]: e["version"] for e in TAJI_ROWS}))
-        write(meta / "uv-0.13.9/Cargo.lock", lock(uv_versions or {e["crate"]: e["version"] for e in UV_ROWS}))
+        write(meta / "uv-0.14.0/Cargo.lock", lock(uv_versions or {e["crate"]: e["version"] for e in UV_ROWS}))
         for binary in PLUGINS:
             plugin = binary.split("/")[1]
             write(meta / f"plugin-{plugin}.json", json.dumps(crates("serde", "1.0.0", "MIT")))
@@ -87,11 +88,11 @@ class Notices(unittest.TestCase):
         write(meta / "window-helper.json", json.dumps(crates("libc", "1.0.0", "MIT")))
         write(meta / "taji-tailscale.go", f"example.com/gomod\tv1.2.3\t{t}/gomod\ngo\tgo1.27.4\t{t}/goroot\n")
         write(meta / "uv.json", json.dumps(uv or crates("tokio", "1.0.0", "MIT")))
-        write(meta / "uv-0.13.9/LICENSE-MIT", "Permission is hereby granted, free of charge. Astral.")
-        write(meta / "uv-0.13.9/LICENSE-APACHE", "Apache License Version 2.0. Astral.")
-        write(meta / "uv-0.13.9/crates/uv-pep440/License-BSD", "Redistribution and use in source and binary forms. PyPA.")
-        write(meta / "uv-0.13.9/crates/uv-pep440/NOTICE", "pep440 notice: PyPA")
-        write(meta / "uv-0.13.9/crates/uv-pep440/tests/LICENSE", "a test fixture's")
+        write(meta / "uv-0.14.0/LICENSE-MIT", "Permission is hereby granted, free of charge. Astral.")
+        write(meta / "uv-0.14.0/LICENSE-APACHE", "Apache License Version 2.0. Astral.")
+        write(meta / "uv-0.14.0/crates/uv-pep440/License-BSD", "Redistribution and use in source and binary forms. PyPA.")
+        write(meta / "uv-0.14.0/crates/uv-pep440/NOTICE", "pep440 notice: PyPA")
+        write(meta / "uv-0.14.0/crates/uv-pep440/tests/LICENSE", "a test fixture's")
         if checkers:
             for name, version in CHECKERS.items():
                 # ty's source holds ruff's workspace a level down, with a licence of its own.
@@ -116,7 +117,7 @@ class Notices(unittest.TestCase):
     def test_every_executable_and_the_window_is_named(self):
         text = self.run_notices()
         for want in ["bin/taji-tailscale", "bin/taji-robinhood-window", "bin/uv", "bin/bun", "bin/taji-mcp.js", "Taji.app (the window)", "(bin/taji)",
-                     "example.com/gomod v1.2.3", "go1.27.4", "tokio 1.0.0", "uv 0.13.9", "winpkg 1.0.0",
+                     "example.com/gomod v1.2.3", "go1.27.4", "tokio 1.0.0", "uv 0.14.0", "winpkg 1.0.0",
                      "serde 1.0.0"]:
             self.assertIn(want, text)
         for binary in PLUGINS:
@@ -197,7 +198,7 @@ class Notices(unittest.TestCase):
             self.assertRegex(text, rf"  {name} {re.escape(version)} \(checkers/{name}\)\n")
             self.assertRegex(text, rf"  {name} {re.escape(version)} \({'ruff/' if name == 'ty' else ''}crates/vendored\) \(checkers/{name}\)\n")
         self.assertIn("ruff's, in ty's source", text)
-        self.assertRegex(text, r"  ty 1\.3\.0 \(ruff\) \(checkers/ty\)\n")
+        self.assertRegex(text, r"  ty 1\.5\.0 \(ruff\) \(checkers/ty\)\n")
         # A crate given the SPDX template, carried by its row under the checker its listing is for.
         self.assertRegex(text, r"  boa_ast 0\.22\.0 \(checkers/biome\)\n")
         self.assertRegex(text, r"  seahash 4\.1\.0 \(bin/uv, checkers/ruff, checkers/ty\)\n")
@@ -207,31 +208,36 @@ class Notices(unittest.TestCase):
         for want in ["tsc's notice", "Biome.", "Rome."]:
             self.assertIn(want, text)
 
+    def test_each_checkers_notices_are_off_the_version_the_package_carries(self):
+        npm = json.loads((ROOT / "engine/crates/taji-host/checkers/package.json").read_text())["dependencies"]
+        pypi = dict(re.findall(r"^(\w+)==(\S+)", (ROOT / "substrate/taji-python/checkers.lock").read_text(), re.M))
+        self.assertEqual(CHECKERS, {"ruff": pypi["ruff"], "ty": pypi["ty"], "biome": npm["@biomejs/biome"]})
+
     def test_a_checker_crate_that_drifts_from_its_row_fails_and_is_named(self):
-        src = self.tmp / "meta/checkers/biome-2.6.10"
+        src = self.tmp / f"meta/checkers/biome-{CHECKERS['biome']}"
         self.stage(checkers=True)
         write(src / "Cargo.lock", lock({e["crate"]: "9.9.9" if e["crate"] == "boa_ast" else e["version"] for e in MANIFEST
                                         if "checkers/biome" in e.get("binaries", [])}))
         shutil.rmtree(self.tmp / "out")
         done = self.stage()
         self.assertNotEqual(done.returncode, 0)
-        self.assertIn("checkers/biome-2.6.10/Cargo.lock has boa_ast 9.9.9", done.stderr)
+        self.assertIn(f"checkers/biome-{CHECKERS['biome']}/Cargo.lock has boa_ast 9.9.9", done.stderr)
 
     def test_uv_in_tree_licences_are_named_and_its_test_fixtures_are_not(self):
         text = self.run_notices()
-        self.assertIn("uv 0.13.9 (crates/uv-pep440)", text)
+        self.assertIn("uv 0.14.0 (crates/uv-pep440)", text)
         self.assertNotIn("a test fixture's", text)
 
     def test_duckdb_and_openssl_notices_are_appended_to_the_kernel(self):
         text = self.run_notices()
-        for want in ["Copyright 2021-2026 Stichting DuckDB Foundation", "zstd (DuckDB", "OpenSSL 3.6.3", "Apache License"]:
+        for want in ["Copyright 2021-2026 Stichting DuckDB Foundation", "zstd (DuckDB", "OpenSSL 4.1.0", "Apache License"]:
             self.assertIn(want, text)
         self.assertRegex(text, r"DuckDB v[\d.]+ \(bin/taji\)")
 
     def test_apache_notice_files_ship_from_the_manifest_npm_go_and_uv(self):
         text = self.run_notices()
         for want in ["Apache Arrow\nCopyright", "This product includes software developed at\nThe Apache Software Foundation",
-                     "Apache Arrow Object Store", "winpkg notice", "gomod notice", "pep440 notice"]:
+                     "winpkg notice", "gomod notice", "pep440 notice"]:
             self.assertIn(want, text)
         self.assertRegex(text, r"NOTICE[^\n]*\n\n  Apache Arrow's NOTICE[^\n]*\(bin/taji\)")
 
@@ -310,7 +316,7 @@ class Notices(unittest.TestCase):
         self.assertRegex(text, rf"  {both['name']} \(bin/taji, bin/uv[,)]")
         done = self.stage(uv=template, uv_versions={e["crate"]: "9.9.9" if e is row else e["version"] for e in UV_ROWS})
         self.assertNotEqual(done.returncode, 0)
-        self.assertIn("uv-0.13.9/Cargo.lock", done.stderr)
+        self.assertIn("uv-0.14.0/Cargo.lock", done.stderr)
         self.assertIn("9.9.9", done.stderr)
 
     def test_taji_own_crates_may_carry_template_text(self):

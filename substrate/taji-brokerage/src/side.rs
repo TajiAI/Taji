@@ -216,6 +216,7 @@ mod tests {
     fn a_span_takes_the_quote_standing_at_each_print() {
         let quote = |ts_event: i64, bid: &str, ask: &str| QuoteTick {
             volume: None,
+            day: None,
             symbol: "SPY".into(),
             class: crate::InstrumentClass::Equity,
             provider: crate::ProviderId::SYNTHETIC,
@@ -256,6 +257,7 @@ mod tests {
     fn a_prints_own_quote_wins_over_the_joined_one() {
         let joined = QuoteTick {
             volume: None,
+            day: None,
             symbol: "SPY".into(),
             class: crate::InstrumentClass::Equity,
             provider: crate::ProviderId::SYNTHETIC,

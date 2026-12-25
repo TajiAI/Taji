@@ -39,8 +39,9 @@ pub struct EventLog {
     pub rows: Vec<Event>,
 }
 
-/// One thing that happened: an order's outcome, an approval parked, a venue's relink due, an
-/// agent's desk write, a phone signed in, a strategy held, or a plugin's row. A member a kind does not carry is `null`.
+/// One thing that happened: an order's outcome, an approval parked, an approved act refused, a venue's relink due, an
+/// agent's desk write or its plugin write that changed an expected answer, a phone signed in, a strategy held, or a
+/// plugin's row. A member a kind does not carry is `null`.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct Event {
     /// Counts up from the boot's Unix microsecond.
@@ -52,7 +53,7 @@ pub struct Event {
     /// The account it concerns, off `link.accounts`; on a `plugin` row, the handle the plugin
     /// named, `null` where `link.accounts` does not list it.
     pub account: Option<EventAccount>,
-    /// The approval's id on a `parked` event.
+    /// The approval's id on a `parked` event, and on the `refused` one of an act approved and not sent.
     pub approval: Option<String>,
     /// The venue on a `relink` event.
     pub venue: Option<String>,
@@ -61,6 +62,10 @@ pub struct Event {
     /// The ACP `toolCallId` of the tool call that made the act, on an `acted` event with `agent`:
     /// the one open call of that chat whose input is the act's route and body, else `null`.
     pub call: Option<String>,
+    /// The id of the request the act is part of, on an `acted` event with `agent`: the one its chat was
+    /// answering as the act arrived, else its last, as that question's `prompt` frame names it; `null`
+    /// for a chat asked nothing since Taji started.
+    pub request: Option<uuid::Uuid>,
     /// The node the act answered, on an `acted` event; the plugin's node, on a `plugin` event.
     pub node: Option<String>,
     /// Where to undo the act, on an `acted` event whose answer's `seq` is a `desk/<id>/undo` frame's.
@@ -125,7 +130,7 @@ pub struct Deed {
     pub kind: EventKind,
     /// The event in words.
     pub title: Option<String>,
-    /// A refusal's or rejection's reason, a halt's reason, a `plugin` row's detail.
+    /// A refusal's or rejection's reason, a halt's reason, a `plugin` row's detail, an `acted` row's `expected_changed`, one sentence to a line.
     pub words: Option<String>,
     /// The order's id.
     pub order: Option<String>,
@@ -234,8 +239,9 @@ pub struct ClientRef {
 }
 
 impl ClientRef {
-    /// `x-taji-client`'s percent-encoded JSON `{session, name, version?, title?}`;
-    /// `None` when undecodable, over 1024 bytes decoded, or `session` or `name` empty.
+    /// `x-taji-client`'s percent-encoded JSON `{session, name, version?, title?}`,
+    /// each less its control characters; `None` when undecodable, over 1024
+    /// bytes decoded, or `session` or `name` empty.
     pub fn told(header: &str) -> Option<Self> {
         #[derive(Deserialize)]
         struct Told {
@@ -248,7 +254,14 @@ impl ClientRef {
         if bytes.len() > 1024 {
             return None;
         }
-        let told: Told = serde_json::from_slice(&bytes).ok()?;
+        let mut told: Told = serde_json::from_slice(&bytes).ok()?;
+        for text in [Some(&mut told.session), Some(&mut told.name)]
+            .into_iter()
+            .chain([told.version.as_mut(), told.title.as_mut()])
+            .flatten()
+        {
+            text.retain(|c| !c.is_control());
+        }
         if told.session.is_empty() || told.name.is_empty() {
             return None;
         }
@@ -321,7 +334,8 @@ struct State {
     /// Each plugin's rows by its id, and when its last toasted row was.
     plugins: HashMap<String, (VecDeque<Event>, Option<i64>)>,
     outcomes: HashMap<String, i64>,
-    approvals: HashSet<String>,
+    /// What each approval was last told as.
+    approvals: HashMap<String, EventKind>,
     relink: HashSet<String>,
 }
 
@@ -345,7 +359,7 @@ impl Events {
                 rows: VecDeque::with_capacity(KEPT),
                 plugins: HashMap::new(),
                 outcomes: HashMap::new(),
-                approvals: HashSet::new(),
+                approvals: HashMap::new(),
                 relink: HashSet::new(),
             }),
         })
@@ -561,13 +575,20 @@ impl Events {
         let mut batch = Vec::new();
         let mut state = self.state.lock().expect("never poisoned");
         for item in list {
-            if item["state"] != "pending" {
+            let answered = item["result"]["status"].as_u64();
+            let (kind, title) = if item["state"] == "pending" {
+                (EventKind::Parked, &item["summary"])
+            } else if item["state"] == "done" && answered.is_some_and(|status| status >= 400) {
+                (EventKind::Refused, &item["act"])
+            } else {
                 continue;
-            }
+            };
             let Some(id) = item["id"].as_str() else {
                 continue;
             };
-            if !state.approvals.insert(id.to_string()) {
+            if state.approvals.insert(id.to_string(), kind) == Some(kind)
+                || (kind == EventKind::Refused && self.outcome_tells(item))
+            {
                 continue;
             }
             let account = match item["account"].as_str() {
@@ -577,13 +598,32 @@ impl Events {
                 }
                 None => None,
             };
-            let mut ev = row(now, EventKind::Parked);
+            let mut ev = row(now, kind);
             ev.approval = Some(id.to_string());
-            ev.deed.title = item["summary"].as_str().map(str::to_string);
+            ev.deed.title = title.as_str().map(str::to_string);
+            ev.deed.words = (item["result"]["body"]["reason"].as_str()).map(str::to_string);
             ev.account = account;
             batch.push(ev);
         }
         self.append(state, batch);
+    }
+
+    /// Whether an outcome of its account already tells why the approved act `refused` was not sent: a close or a
+    /// reverse that fails once under way records the words it then answers.
+    fn outcome_tells(&self, refused: &Value) -> bool {
+        let (Some(acct), Some(reason)) = (
+            refused["account"].as_str(),
+            refused["result"]["body"]["reason"].as_str(),
+        ) else {
+            return false;
+        };
+        let outcomes = self.get(&format!("/read/trading/{acct}/outcomes"));
+        (outcomes.iter().filter_map(Value::as_array).flatten()).any(|row| {
+            (row["kind"] == "refused" || row["kind"] == "rejected")
+                && row["at_utc"].as_i64() >= refused["parked_at"].as_i64()
+                && (row["words"].as_str())
+                    .is_some_and(|words| !words.is_empty() && reason.contains(words))
+        })
     }
 
     /// A Remote Control session a pairing or a phone's passkey sign-in opened: a `signed_in` row naming the phone.
@@ -678,9 +718,9 @@ impl Events {
         self.append(state, batch);
     }
 
-    /// An agent's desk write that answered 2xx ([`acts`]): an `acted` row titled
-    /// by [`act_title`], `agent` the chat [`crate::agent::Agent::tagged`] named,
-    /// `call` its tool call [`crate::agent::Agent::call_of`] named, `client` the outside client, `node` the answer's, `undo` `{desk, seq}` when
+    /// An agent's act that is a row ([`tells`]): an `acted` one titled
+    /// by [`act_title`], its `words` [`expected_changed`]'s, `agent` the chat [`crate::agent::Agent::tagged`] named,
+    /// `call` its tool call [`crate::agent::Agent::call_of`] named, `request` the chat's ([`super::Asked`]), `client` the outside client, `node` the answer's, `undo` `{desk, seq}` when
     /// the answer's `seq` is a `desk/<desk>/undo` frame's: an act that moved no
     /// undo answer offers none. A client's act on a desk frames `agent/clients/<desk>`.
     pub fn acted(
@@ -689,13 +729,16 @@ impl Events {
         answer: &Value,
         agent: Option<ChatRef>,
         call: Option<String>,
+        request: Option<uuid::Uuid>,
         client: Option<ClientRef>,
     ) {
         let mut ev = row((self.now)(), EventKind::Acted);
-        ev.deed.title = Some(act_title(target));
+        ev.deed.title = Some(act_title(target, answer));
+        ev.deed.words = expected_changed(target, answer);
         ev.deed.who = Some("agent".into());
         ev.agent = agent;
         ev.call = call;
+        ev.request = request;
         ev.node = answer["node"].as_str().map(str::to_string);
         // A desk's id as its frames spell it, whichever spelling the target used.
         let written = (target.strip_prefix("desk/"))
@@ -805,6 +848,7 @@ fn row(at_utc: i64, kind: EventKind) -> Event {
         venue: None,
         agent: None,
         call: None,
+        request: None,
         node: None,
         undo: None,
         desk: None,
@@ -816,22 +860,54 @@ fn row(at_utc: i64, kind: EventKind) -> Event {
     }
 }
 
-/// Whether a verb `target` is a desk write an agent's 2xx makes an `acted` row
-/// of: its first segment `desk` or `desks`.
+/// Whether an agent's answered verb `target` may be an `acted` row ([`tells`]):
+/// a desk write, its first segment `desk` or `desks`, or a plugin's write or edit.
 pub(super) fn acts(target: &str) -> bool {
-    matches!(target.split('/').next(), Some("desk" | "desks"))
+    matches!(
+        target.split('/').collect::<Vec<_>>()[..],
+        ["desk" | "desks", ..] | ["plugins", _, "write" | "edit"]
+    )
+}
+
+/// Whether `target`, which [`acts`], answered `status` with `answer` is an
+/// `acted` row: a desk write's 2xx, or a write that changed an expected answer,
+/// stored though its seat was then refused.
+pub(super) fn tells(target: &str, status: u16, answer: &Value) -> bool {
+    (200..300).contains(&status) && !target.starts_with("plugins/")
+        || expected_changed(target, answer).is_some()
+}
+
+/// The sentences of `answer`'s `expected_changed`, one to a line, off the
+/// writes and the seat whose answers the kernel puts them in; `None` with none.
+fn expected_changed(target: &str, answer: &Value) -> Option<String> {
+    let (["plugins", _, "write" | "edit"]
+    | ["desk", _, "indicators", "write"]
+    | ["desk", _, "indicators", _, "seat"]) = target.split('/').collect::<Vec<_>>()[..]
+    else {
+        return None;
+    };
+    let sentences = answer["expected_changed"].as_array()?;
+    let sentences: Vec<&str> = sentences.iter().filter_map(Value::as_str).collect();
+    (!sentences.is_empty()).then(|| sentences.join("\n"))
 }
 
 /// An act's title in words: a chart tool's name with spaces, an add's object,
-/// else the route's last two literal segments.
-fn act_title(target: &str) -> String {
+/// a written indicator's name off the answer's `definition`, else the route's
+/// last two literal segments.
+fn act_title(target: &str, answer: &Value) -> String {
     let parts: Vec<&str> = target.split('/').collect();
     let rest: &[&str] = match parts.as_slice() {
         ["desk", _desk, rest @ ..] => rest,
         all => all,
     };
     let words = |s: &str| s.replace('_', " ");
+    let definition = answer["definition"].as_str();
     match rest {
+        ["indicators", "write"]
+            if let Some((name, _)) = definition.and_then(|d| d.split_once('@')) =>
+        {
+            format!("{} write", words(name))
+        }
         ["chart", .., tool] => words(tool),
         ["watches", "add"] => "add alert".into(),
         ["watchlist", "add"] => "add to watchlist".into(),
@@ -1171,6 +1247,7 @@ mod tests {
                     "state": "expired",
                     "account": null,
                     "summary": "expired link",
+                    "result": { "status": 409, "body": { "error": "state", "reason": "An hour passed" } },
                 },
             ]),
         );
@@ -1211,6 +1288,106 @@ mod tests {
         assert_eq!(rows[1]["approval"], json!("ap-5"));
         assert_eq!(rows[1]["account"], Value::Null);
         assert_eq!(rows[1]["title"], json!("link alpaca live"));
+    }
+
+    /// An approval on `account`, parked at 1_700_000_100 and answered `status` with `reason`.
+    fn answered(id: &str, account: Value, status: u16, reason: &str) -> Value {
+        json!({
+            "id": id,
+            "state": "done",
+            "account": account,
+            "act": format!("act {id}"),
+            "summary": format!("act {id} on an account"),
+            "parked_at": 1_700_000_100,
+            "result": { "status": status, "body": { "error": "a_code", "reason": reason } },
+        })
+    }
+
+    /// Each row's kind, approval, title, words and account.
+    fn told(rig: &Rig) -> Vec<Value> {
+        let row = |row: &Value| {
+            let account = &row["account"]["id"];
+            json!([
+                row["kind"],
+                row["approval"],
+                row["title"],
+                row["words"],
+                account
+            ])
+        };
+        rig.rows().iter().map(row).collect()
+    }
+
+    /// An order's place answers 202 and its refusal is an outcome; a close that fails once under way answers the words
+    /// its outcome holds. Neither is told again, whichever is read first; an outcome of other words, or one from before
+    /// the act parked, hides no refusal.
+    #[test]
+    fn an_approved_act_that_was_refused_is_told_once_with_its_reason() {
+        const LIVE: &str = "alpaca_live_0000";
+        const SIM: &str = "taji_sim";
+        let rig = Rig::new(1_700_000_100);
+        let mut parked = answered("ap-1", json!(LIVE), 409, "the draft changed");
+        let done = parked.clone();
+        parked["state"] = json!("pending");
+        parked["result"] = Value::Null;
+        rig.set("/read/approvals", json!([parked]));
+        rig.changed("approvals");
+        let mut sending = parked;
+        sending["state"] = json!("approved");
+        rig.set("/read/approvals", json!([sending]));
+        rig.changed("approvals");
+        let sent = answered("ap-2", json!(LIVE), 202, "");
+        let unlinked = answered("ap-3", Value::Null, 500, "the vault is shut");
+        rig.set("/read/approvals", json!([done, sent, unlinked]));
+        rig.changed("approvals");
+        rig.changed("approvals");
+        assert_eq!(
+            told(&rig),
+            [
+                json!(["parked", "ap-1", "act ap-1 on an account", null, LIVE]),
+                json!(["refused", "ap-1", "act ap-1", "the draft changed", LIVE]),
+                json!(["refused", "ap-3", "act ap-3", "the vault is shut", null]),
+            ]
+        );
+
+        rig.clock.store(1_700_000_200, Ordering::SeqCst);
+        let refusal = |n: i64, kind: &str, words: &str| {
+            let mut row = outcome(n, kind, "ord-1", "Order rejected");
+            row["words"] = json!(words);
+            row
+        };
+        rig.set(
+            "/read/trading/taji_sim/outcomes",
+            json!([
+                refusal(50, "refused", "close SPY: nothing sent: 2 held"),
+                refusal(150, "rejected", "insufficient buying power"),
+                refusal(160, "refused", "close AMD: nothing sent: a break is open"),
+            ]),
+        );
+        let refused = |id, reason| answered(id, json!(SIM), 409, reason);
+        rig.set(
+            "/read/approvals",
+            json!([
+                answered("placed", json!(SIM), 202, ""),
+                refused("close", "refused: close AMD: nothing sent: a break is open"),
+                refused("before", "refused: close SPY: nothing sent: 2 held"),
+                refused("stale", "the draft changed"),
+            ]),
+        );
+        rig.changed("approvals");
+        rig.changed("trading/taji_sim/outcomes");
+        rig.changed("approvals");
+        let kinds = |row: &Value| json!([row[0], row[1]]);
+        assert_eq!(
+            told(&rig).iter().skip(3).map(kinds).collect::<Vec<_>>(),
+            [
+                json!(["refused", "before"]),
+                json!(["refused", "stale"]),
+                json!(["refused", null]),
+                json!(["rejected", null]),
+                json!(["refused", null]),
+            ]
+        );
     }
 
     /// A plugin of `id`, declaring `notices` when `notices`.
@@ -1652,6 +1829,7 @@ mod tests {
             Some(chat.clone()),
             None,
             None,
+            None,
         );
         rig.events.acted(
             "desk/d1/chart/2/set_visible_range",
@@ -1659,9 +1837,10 @@ mod tests {
             Some(chat.clone()),
             None,
             None,
+            None,
         );
         rig.events
-            .acted("desk/d1/watches/add", &json!({}), None, None, None);
+            .acted("desk/d1/watches/add", &json!({}), None, None, None, None);
         let rows = rig.rows();
         assert_eq!(rows.len(), 3);
         let line = &rows[0];
@@ -1703,6 +1882,7 @@ mod tests {
             None,
             Some("c1".into()),
             None,
+            None,
         );
         rig.set(
             "/read/link",
@@ -1730,14 +1910,22 @@ mod tests {
             ("desk/d1/layout/add_pane", "layout add pane"),
             ("desk/d1/switch", "desk switch"),
             ("desks/new", "new desk"),
+            ("plugins/mine/write", "mine write"),
+            ("desk/d1/indicators/write", "mean write"),
         ] {
-            assert_eq!(act_title(target), title, "{target}");
+            let answer = json!({ "definition": "mean@2" });
+            assert_eq!(act_title(target, &answer), title, "{target}");
         }
         for (target, acts_on) in [
             ("desk/d1/watches/add", true),
             ("desks/new", true),
             ("trading/taji_sim/draft/stage", false),
             ("link/prefer", false),
+            ("plugins/mine/write", true),
+            ("plugins/mine/edit", true),
+            ("plugins/mine/check", false),
+            ("plugins/mine/seat", false),
+            ("plugins/install", false),
         ] {
             assert_eq!(acts(target), acts_on, "{target}");
         }
@@ -1797,6 +1985,181 @@ mod tests {
         );
     }
 
+    /// Over the wire: the agent's plugin write is a row only where it changed an expected answer,
+    /// its seat refused or not, and its indicator's row carries the same sentences; no other verb's
+    /// answer puts words on one.
+    #[test]
+    fn a_plugin_write_makes_a_row_only_when_an_expected_answer_changed() {
+        use super::super::tests::{AGENT, TOKEN, http, wire};
+        let [one, two] = [
+            "two-prints (the trader said so): `short_interest` at 2026-01-30 was 1500, now 3000",
+            "flat (worked by hand): case was dropped",
+        ];
+        let both = format!("{one}\n{two}");
+        let addr = wire(
+            |req: Request| {
+                let body: Value = serde_json::from_slice(&req.body).expect("json");
+                Reply::json(body["status"].as_u64().unwrap() as u16, &body["answer"])
+            },
+            Stamper::booted(),
+        );
+        let rows = || {
+            let (status, body) = http(
+                addr,
+                &format!(
+                    "GET /read/events HTTP/1.1\r\nHost: localhost\r\nx-taji-token: {TOKEN}\r\n\r\n"
+                ),
+            );
+            assert_eq!(status, 200);
+            let body: Value = serde_json::from_str(&body).unwrap();
+            body["rows"].as_array().unwrap().clone()
+        };
+        let changed =
+            |sentences: &[&str]| json!({ "definition": "mean@2", "expected_changed": sentences });
+        let start = json!({ "error": "start", "reason": "no start", "expected_changed": [one] });
+        let check = json!({ "error": "check", "reason": "expected: two-prints" });
+        let mut held = 0;
+        for (target, token, status, answer, row) in [
+            ("plugins/mine/write", AGENT, 200, changed(&[]), None),
+            (
+                "plugins/mine/write",
+                AGENT,
+                200,
+                changed(&[one, two]),
+                Some(("mine write", json!(both))),
+            ),
+            (
+                "plugins/mine/edit",
+                AGENT,
+                200,
+                changed(&[one]),
+                Some(("mine edit", json!(one))),
+            ),
+            (
+                "plugins/mine/write",
+                AGENT,
+                502,
+                start,
+                Some(("mine write", json!(one))),
+            ),
+            ("plugins/mine/write", AGENT, 422, check, None),
+            ("plugins/mine/write", TOKEN, 200, changed(&[one]), None),
+            (
+                "desk/d1/indicators/write",
+                AGENT,
+                200,
+                changed(&[one]),
+                Some(("mean write", json!(one))),
+            ),
+            (
+                "desk/d1/indicators/write",
+                AGENT,
+                200,
+                changed(&[]),
+                Some(("mean write", Value::Null)),
+            ),
+            (
+                "desk/d1/indicators/mean/seat",
+                AGENT,
+                200,
+                changed(&[one]),
+                Some(("mean seat", json!(one))),
+            ),
+            (
+                "desk/d1/watches/add",
+                AGENT,
+                200,
+                changed(&[one]),
+                Some(("add alert", Value::Null)),
+            ),
+        ] {
+            let body = json!({ "status": status, "answer": answer }).to_string();
+            let sent = format!(
+                "POST /verb/{target} HTTP/1.1\r\nHost: localhost\r\nx-taji-token: {token}\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            assert_eq!(http(addr, &sent).0, status);
+            let all = rows();
+            let new = (all.get(held)).map(|r| (r["title"].as_str().unwrap(), r["words"].clone()));
+            assert_eq!(new, row, "{target} {status} {answer}");
+            held = all.len();
+        }
+    }
+
+    /// Over the wire: a chat's act is the request the chat was answering as the act arrived, on
+    /// `Request.asked` and on its row, though the next turn began while it was answered; a chat asked
+    /// nothing yet and an outside client name none.
+    #[test]
+    fn request_id_on_an_act_is_the_chats_as_the_act_arrived() {
+        use super::super::tests::{AGENT, TOKEN, http, wire_with};
+        use super::super::{Asked, Wire, agents::Agents};
+        const ADD: &str = "/verb/desk/d1/watches/add";
+        let [first, second] = [1, 2].map(uuid::Uuid::from_u128);
+        let served: Arc<OnceLock<Arc<Wire>>> = Arc::default();
+        let heard: Arc<Mutex<Vec<Option<Asked>>>> = Arc::default();
+        let (serving, hearing) = (served.clone(), heard.clone());
+        let state = std::path::PathBuf::from("/nonexistent/taji-wire-tests");
+        let (addr, wire) = wire_with(
+            state.clone(),
+            Arc::new(Agents::boot(&state)),
+            || false,
+            move |req: Request| {
+                if req.path == ADD {
+                    hearing.lock().unwrap().push(req.asked);
+                    // The chat's next turn starts while this act is answered.
+                    if let Some(wire) = serving.get() {
+                        wire.agent.answering_request("c1", second);
+                    }
+                }
+                Reply::json(200, &json!({ "node": "desk/d1/watches" }))
+            },
+            Stamper::booted(),
+            Default::default(),
+            Arc::default(),
+        );
+        wire.agent.hold_tagged("t1", "c1");
+        let add = |headers: &str| {
+            let (status, body) = http(
+                addr,
+                &format!(
+                    "POST {ADD} HTTP/1.1\r\nHost: localhost\r\nx-taji-token: {AGENT}\r\n{headers}Content-Length: 2\r\n\r\n{{}}"
+                ),
+            );
+            assert_eq!(status, 200, "{body}");
+        };
+        add("x-taji-chat: t1\r\n");
+        wire.agent.answering_request("c1", first);
+        assert!(served.set(wire.clone()).is_ok());
+        add("x-taji-chat: t1\r\n");
+        add("x-taji-chat: t1\r\n");
+        add("");
+        let asked = |request| {
+            Some(Asked {
+                session: "c1".into(),
+                request,
+            })
+        };
+        assert_eq!(
+            *heard.lock().unwrap(),
+            [None, asked(first), asked(second), None]
+        );
+        let (status, log) = http(
+            addr,
+            &format!(
+                "GET /read/events HTTP/1.1\r\nHost: localhost\r\nx-taji-token: {TOKEN}\r\n\r\n"
+            ),
+        );
+        assert_eq!(status, 200, "{log}");
+        let log: Value = serde_json::from_str(&log).unwrap();
+        let requests: Vec<&Value> = (log["rows"].as_array().expect("rows").iter())
+            .map(|row| &row["request"])
+            .collect();
+        assert_eq!(
+            requests,
+            [&Value::Null, &json!(first), &json!(second), &Value::Null]
+        );
+    }
+
     #[test]
     fn a_client_header_is_told_as_a_label_marked_by_the_adapter_its_name_holds() {
         let told = |json: &str| {
@@ -1827,8 +2190,11 @@ mod tests {
                 mark: None,
             })
         );
+        let plain = told(&json!({ "session": "s1", "name": "z\u{7}e\nd" }).to_string());
+        assert_eq!(plain.map(|client| client.name), Some("zed".into()));
         for bad in [
             json!({ "session": "s1", "name": "" }).to_string(),
+            json!({ "session": "s1", "name": "\n" }).to_string(),
             json!({ "session": "", "name": "zed" }).to_string(),
             json!({ "name": "zed" }).to_string(),
             json!({ "session": "s1", "name": "x".repeat(1024) }).to_string(),

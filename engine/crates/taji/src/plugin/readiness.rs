@@ -170,8 +170,13 @@ impl World {
     /// products of those written.
     #[must_use]
     pub fn now(registry: &super::Registry) -> Self {
-        let linked = crate::entitlements::link::data_linked();
-        let on = crate::entitlements::link::data_providers();
+        Self::over(registry, &crate::entitlements::link::data_linked())
+    }
+
+    /// [`Self::now`] with `linked` the device's links, as the kernel holds them.
+    #[must_use]
+    pub fn over(registry: &super::Registry, linked: &[ProviderId]) -> Self {
+        let off = crate::wire::settings::data_off(&taji_persist::state_dir());
         let manifests = registry.manifests();
         let servers = (taji_trading::hub::capped().into_iter())
             .map(|(p, _)| Server {
@@ -184,7 +189,7 @@ impl World {
                 unclassed: products::unclassed(p),
                 metered: products::metered(p),
                 linked: linked.contains(&p),
-                on: on.contains(&p),
+                on: linked.contains(&p) && !off.contains(&p),
             })
             .collect();
         let plugins = registry.enabled_manifests();
@@ -197,7 +202,7 @@ impl World {
                     reach: crate::badge::reach(&name, &hosts, &added),
                     checking: registry.checks(&m.id).map(|n| format!("{}@{n}", m.id)),
                     name,
-                    unlinked: unlinked(m, &linked),
+                    unlinked: unlinked(m, linked),
                 })
             })
             .collect();
@@ -719,6 +724,9 @@ pub mod words {
             DataProduct::OwnershipStakes => "ownership stakes",
             DataProduct::ExecutiveComp => "executive pay",
             DataProduct::PoliticalTrades => "politician trades",
+            DataProduct::Estimates => "analysts' estimates",
+            DataProduct::Ratings => "analysts' ratings",
+            DataProduct::Transcripts => "earnings calls",
             DataProduct::Search => "symbol search",
             DataProduct::Statistics => "option statistics",
             DataProduct::Imbalance => "auction imbalance",
@@ -729,7 +737,7 @@ pub mod words {
             DataProduct::Economic => "economic calendar",
             DataProduct::Ipos => "IPOs",
             DataProduct::IndexDaily => "daily index history",
-            DataProduct::Constituents => "index members",
+            DataProduct::Constituents => "index and fund members",
             DataProduct::OptionFlow => "option flow",
             DataProduct::Registered(_) => "a plugin's product",
         }
@@ -769,6 +777,9 @@ pub mod words {
 
     /// A need some class misses that no provider serves, in a list's words.
     pub const NOT_AVAILABLE: &str = "Not available";
+
+    /// A pane whose stored props this Taji cannot read.
+    pub const UNREAD: &str = "This Taji cannot read this pane as it was saved: it is kept as it was, and asking your agent to draw it again replaces it";
 
     /// `head` and at most two `names`, the rest counted:
     /// `Needs a source · Alpaca, Databento +2`; no names, `head` alone.
@@ -1476,7 +1487,7 @@ mod tests {
             [Readiness {
                 class: "index",
                 missing: vec![missing("constituents", "now", &["s"])],
-                sentence: "Needs index members on indexes: link S".into(),
+                sentence: "Needs index and fund members on indexes: link S".into(),
                 short: "Needs a source · S".into(),
             }]
         );

@@ -87,9 +87,31 @@ pub(crate) const READS: &[(InstrumentClass, DataProduct, Span)] = &[
     (InstrumentClass::Equity, DataProduct::Details, Span::History),
 ];
 
-/// A level-one quote's optional columns: the book, the halt and the last print.
+/// A quote's optional columns: the book, the halt, the last print and the day.
 const QUOTE: &[&str] = &[
-    "bid", "ask", "bid_size", "ask_size", "delayed", "halted", "last",
+    "bid",
+    "ask",
+    "bid_size",
+    "ask_size",
+    "delayed",
+    "halted",
+    "last",
+    "prev_close",
+    "change",
+    "change_pct",
+];
+
+/// [`QUOTE`] less the percent ([`quotes_row`]).
+const FUTURE_QUOTE: &[&str] = &[
+    "bid",
+    "ask",
+    "bid_size",
+    "ask_size",
+    "delayed",
+    "halted",
+    "last",
+    "prev_close",
+    "change",
 ];
 
 /// The optional columns its decoders fill, per class and product; the tests
@@ -98,13 +120,17 @@ const QUOTE: &[&str] = &[
 pub(crate) const FILLS: &[(InstrumentClass, DataProduct, &[&str])] = &[
     (InstrumentClass::Equity, DataProduct::Quotes, QUOTE),
     (InstrumentClass::Option, DataProduct::Quotes, QUOTE),
-    (InstrumentClass::Future, DataProduct::Quotes, QUOTE),
-    (InstrumentClass::FutureOption, DataProduct::Quotes, QUOTE),
-    // An index has no book, so no halt either: its status rides the quote.
+    (InstrumentClass::Future, DataProduct::Quotes, FUTURE_QUOTE),
+    (
+        InstrumentClass::FutureOption,
+        DataProduct::Quotes,
+        FUTURE_QUOTE,
+    ),
+    // An index has no book, so no halt either: its status rides the book.
     (
         InstrumentClass::Index,
         DataProduct::Quotes,
-        &["delayed", "last"],
+        &["delayed", "last", "prev_close", "change", "change_pct"],
     ),
     (
         InstrumentClass::Equity,
@@ -952,7 +978,7 @@ async fn quote_legs(schwab: &Schwab, cx: &Cx, rows: &mut [ChainRow]) -> Result<(
 /// One `/quotes` entry as `symbol`'s pair taken at `now`: the last trade at
 /// `tradeTime`, the book at `quoteTime` (each ms) when it has a bid or an ask,
 /// a price of `0` or Schwab's `-999` none, `delayed` off `realtime`, `halted`
-/// off `securityStatus` ([`halted`]).
+/// off `securityStatus` ([`halted`]), its day [`day_stated`]'s.
 fn quotes_row(symbol: &str, class: InstrumentClass, entry: &Value, now: i64) -> Pair {
     let q = &entry["quote"];
     let num = |key: &str| px::from_json(&q[key]);
@@ -983,7 +1009,50 @@ fn quotes_row(symbol: &str, class: InstrumentClass, entry: &Value, now: i64) -> 
         let times = (ns("tradeTime"), now);
         ticks::trade_tick(of, (price, num("lastSize")), times, Some(delayed))
     });
-    (quote, trade)
+    let regular = &entry["regular"];
+    // A future's percent is a fraction (`futurePercentChange`), and the
+    // specification leaves a future option's unit unsaid.
+    let net_pct = match class {
+        InstrumentClass::Future | InstrumentClass::FutureOption => &Value::Null,
+        _ => &q["netPercentChange"],
+    };
+    let day = day_stated(
+        class,
+        &q["closePrice"],
+        [
+            &regular["regularMarketNetChange"],
+            &regular["regularMarketPercentChange"],
+        ],
+        [&q["netChange"], net_pct],
+        trade.is_some(),
+    );
+    (
+        QuoteTick::with_day(quote, of, day, now, Some(delayed)),
+        trade,
+    )
+}
+
+/// The `[prev_close, change, change_pct]` Schwab states of the regular session
+/// ([`QuoteTick::with_day`]): `close` the previous day's; an equity's change
+/// `regular`'s, `net` following its extended-hours last; every other class's
+/// `net`, a `0` that states nothing where it has not `traded`.
+fn day_stated(
+    class: InstrumentClass,
+    close: &Value,
+    regular: [&Value; 2],
+    net: [&Value; 2],
+    traded: bool,
+) -> [Option<Decimal>; 3] {
+    let stated = |v: &Value| px::from_json(v).filter(|d| *d != Decimal::from(-999));
+    let [change, change_pct] = match class {
+        InstrumentClass::Equity => regular.map(stated),
+        _ => net.map(|v| stated(v).filter(|_| traded)),
+    };
+    [
+        stated(close).filter(|p| *p != Decimal::ZERO),
+        change,
+        change_pct,
+    ]
 }
 
 /// `ask`'s item as Schwab spells it.
@@ -1635,8 +1704,8 @@ fn level_one_events(
 
 /// A level-one row (the whole quote so far, its fields named) as `symbol`'s
 /// pair taken at `now`: the last trade at `TRADE_TIME_MILLIS`, the book at
-/// `QUOTE_TIME_MILLIS`, `halted` off `SECURITY_STATUS` ([`halted`]); the
-/// session's figures leave it.
+/// `QUOTE_TIME_MILLIS`, `halted` off `SECURITY_STATUS` ([`halted`]), its day
+/// [`day_stated`]'s less the percent, whose unit the streamer page leaves unsaid.
 pub fn level_one_row(symbol: &str, class: InstrumentClass, row: &Value, now: i64) -> Pair {
     let num = |key: &str| px::from_json(&row[key]);
     let ns = |key: &str| {
@@ -1669,7 +1738,17 @@ pub fn level_one_row(symbol: &str, class: InstrumentClass, row: &Value, now: i64
         let times = (ns("TRADE_TIME_MILLIS"), now);
         ticks::trade_tick(of, (price, num("LAST_SIZE")), times, Some(delayed))
     });
-    (quote, trade)
+    let day = day_stated(
+        class,
+        &row["CLOSE_PRICE"],
+        [&row["REGULAR_MARKET_NET_CHANGE"], &Value::Null],
+        [&row["NET_CHANGE"], &Value::Null],
+        trade.as_ref().is_some_and(|t| !t.price.is_zero()),
+    );
+    (
+        QuoteTick::with_day(quote, of, day, now, Some(delayed)),
+        trade,
+    )
 }
 
 /// Schwab's security status as a halt: `Halted` is one, `Normal` none; any
@@ -2198,7 +2277,7 @@ pub(crate) mod tests {
     const NOW: i64 = 1_790_000_000;
 
     /// A merged level-one equity row: the trade and the book each at their
-    /// own millisecond, the session's figures gone, the rest the quote's. A
+    /// own millisecond, the session's range gone, the rest the quote's. A
     /// row that moves only the bid sends the quote alone: the merged row's
     /// last trade went with the row that brought it.
     #[test]
@@ -2241,6 +2320,8 @@ pub(crate) mod tests {
             (Some(1_790_087_405_301_000_000), Some(false))
         );
         assert_eq!((quote.halted, quote.session), (None, None), "unstated");
+        let day = quote.day.expect("its day");
+        assert_eq!((day.prev_close, day.change), (Some(d("208.75")), None));
         let mut halt = row.clone();
         halt["SECURITY_STATUS"] = "Halted".into();
         let halted = level_one_row("AAPL", InstrumentClass::Equity, &halt, NOW).0;
@@ -2285,8 +2366,8 @@ pub(crate) mod tests {
     }
 
     /// `$SPX` on `LEVELONE_EQUITIES`, shaped as Schwab's with made-up figures (the
-    /// session closed): a last print at the trade's millisecond and no book, its bid and ask a
-    /// 100-point band of zero size.
+    /// session closed): a last print at the trade's millisecond, its day and no book, its bid
+    /// and ask a 100-point band of zero size.
     #[test]
     fn an_index_level_one_row_is_a_trade_and_no_book() {
         let row = json!({"ASK_ID": "\u{0}", "ASK_PRICE": 6050.0, "ASK_SIZE": 0,
@@ -2299,7 +2380,20 @@ pub(crate) mod tests {
             "assetMainType": "INDEX", "cusip": "000000AA0", "delayed": false, "key": "$SPX",
             "timestamp": 1_793_594_575_227_i64});
         let (quote, trade) = level_one_row("$SPX", InstrumentClass::Index, &row, NOW);
-        assert!(quote.is_none(), "{quote:?}");
+        let quote = quote.expect("its day");
+        assert_eq!(
+            [
+                quote.bid_price,
+                quote.ask_price,
+                quote.bid_size,
+                quote.ask_size
+            ],
+            [None; 4]
+        );
+        assert_eq!(
+            quote.day.and_then(|day| day.prev_close),
+            Some(Decimal::from(6000))
+        );
         let trade = trade.expect("the last print");
         assert_eq!(
             (trade.price, trade.ts_event, trade.delayed),
@@ -2414,6 +2508,83 @@ pub(crate) mod tests {
         assert_eq!(trade.delayed, Some(true));
     }
 
+    /// AAPL after hours: its day's change is the regular session's on both
+    /// decoders, never `netChange`, which has moved with the extended last; the
+    /// percent only off `/quotes`, where its unit is known. The other classes'
+    /// one session is `netChange`'s: an index states it with no book, a future's
+    /// percent (a fraction) is left out, and an option that has not traded
+    /// states no change, its `0` none.
+    #[test]
+    fn a_quotes_day_is_its_regular_sessions_else_its_net_change() {
+        use InstrumentClass::{Equity, Future, Index, Option as Opt};
+        let quote = |quote: Value| json!({"realtime": true, "quote": quote});
+        for (case, class, row, streamed, want) in [
+            (
+                "an equity's entry",
+                Equity,
+                json!({"realtime": true,
+                    "regular": {"regularMarketLastPrice": 102.0, "regularMarketNetChange": 2.0,
+                        "regularMarketPercentChange": 2.0},
+                    "quote": {"lastPrice": 105.0, "closePrice": 100.0, "netChange": 5.0,
+                        "netPercentChange": 5.0, "bidPrice": 104.9, "askPrice": 105.1}}),
+                false,
+                [Some("100"), Some("2"), Some("2")],
+            ),
+            (
+                "an equity's stream",
+                Equity,
+                json!({"key": "AAPL", "delayed": false, "BID_PRICE": 104.9,
+                    "ASK_PRICE": 105.1, "LAST_PRICE": 105.0, "CLOSE_PRICE": 100.0, "NET_CHANGE": 5.0,
+                    "NET_CHANGE_PERCENT": 5.0, "REGULAR_MARKET_NET_CHANGE": 2.0,
+                    "REGULAR_MARKET_CHANGE_PERCENT": 2.0}),
+                true,
+                [Some("100"), Some("2"), None],
+            ),
+            (
+                "an index's entry",
+                Index,
+                quote(
+                    json!({"lastPrice": 5050.0, "closePrice": 5000.0, "netChange": 50.0,
+                    "netPercentChange": 1.0}),
+                ),
+                false,
+                [Some("5000"), Some("50"), Some("1")],
+            ),
+            (
+                "a future's entry",
+                Future,
+                quote(
+                    json!({"lastPrice": 5050.0, "closePrice": 5000.0, "netChange": 50.0,
+                    "futurePercentChange": 0.01}),
+                ),
+                false,
+                [Some("5000"), Some("50"), None],
+            ),
+            (
+                "an untraded option's entry",
+                Opt,
+                quote(json!({"lastPrice": 0, "closePrice": 2.5, "netChange": 0,
+                    "netPercentChange": 0, "bidPrice": 1.0, "askPrice": 1.2})),
+                false,
+                [Some("2.5"), None, None],
+            ),
+            (
+                "an untraded option's stream",
+                Opt,
+                json!({"CLOSE_PRICE": 2.5, "LAST_PRICE": 0, "NET_CHANGE": 0,
+                    "BID_PRICE": 1.0, "ASK_PRICE": 1.2}),
+                true,
+                [Some("2.5"), None, None],
+            ),
+        ] {
+            let read = if streamed { level_one_row } else { quotes_row };
+            let day = read("X", class, &row, NOW).0.and_then(|q| q.day);
+            let day = day.unwrap_or_else(|| panic!("{case}: its day"));
+            let want = want.map(|n| n.map(|n| n.parse::<Decimal>().expect("a decimal")));
+            assert_eq!([day.prev_close, day.change, day.change_pct], want, "{case}");
+        }
+    }
+
     #[test]
     fn a_chain_is_each_contract_as_its_row() {
         // Schwab's chains send `bid`/`ask`/`last`/`mark`, not the OpenAPI's
@@ -2478,10 +2649,16 @@ pub(crate) mod tests {
         let streamed = |class, row: Value| level_one_row("X", class, &row, NOW);
         let quoted = |class, entry: Value| quotes_row("X", class, &entry, NOW);
         let book = json!({"BID_PRICE": 1.0, "ASK_PRICE": 1.1, "BID_SIZE": 3, "ASK_SIZE": 2,
+            "CLOSE_PRICE": 1.0, "NET_CHANGE": 0.05, "NET_CHANGE_PERCENT": 5.0,
+            "NET_PERCENT_CHANGE": 5.0, "FUTURE_CHANGE_PERCENT": 0.05,
+            "REGULAR_MARKET_NET_CHANGE": 0.05,
             "LAST_PRICE": 1.05, "LAST_SIZE": 1, "SECURITY_STATUS": "Normal",
             "QUOTE_TIME_MILLIS": 1_790_087_405_301_i64, "TRADE_TIME_MILLIS": 1_790_087_404_999_i64,
             "delayed": false});
-        let entry = json!({"realtime": true, "quote": {"bidPrice": 1.0, "askPrice": 1.1,
+        let entry = json!({"realtime": true,
+            "regular": {"regularMarketNetChange": 0.05, "regularMarketPercentChange": 5.0},
+            "quote": {"bidPrice": 1.0, "askPrice": 1.1, "closePrice": 1.0, "netChange": 0.05,
+            "netPercentChange": 5.0, "futurePercentChange": 0.05,
             "bidSize": 3, "askSize": 2, "lastPrice": 1.05, "lastSize": 1,
             "securityStatus": "Normal", "quoteTime": 1_790_087_405_301_i64,
             "tradeTime": 1_790_087_404_999_i64}});
@@ -2506,8 +2683,10 @@ pub(crate) mod tests {
         // `$SPX`'s level-one row, shaped as Schwab's: a 100-point band of zero size reads as no book.
         let index = json!({"BID_PRICE": 5950.0, "BID_SIZE": 0, "ASK_PRICE": 6050.0,
             "ASK_SIZE": 0, "LAST_PRICE": 6000.0, "LAST_SIZE": 0, "SECURITY_STATUS": "Normal",
+            "CLOSE_PRICE": 5900.0, "NET_CHANGE": 100.0,
             "TRADE_TIME_MILLIS": 1_793_393_263_152_i64, "delayed": false});
         let entry = json!({"realtime": true, "quote": {"lastPrice": 6000.0,
+            "closePrice": 5900.0, "netChange": 100.0, "netPercentChange": 1.6949,
             "securityStatus": "Normal", "tradeTime": 1_793_393_263_152_i64}});
         let pairs = [
             streamed(InstrumentClass::Index, index),

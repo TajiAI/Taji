@@ -115,7 +115,7 @@ GitHub cancels a job no runner took within 15 minutes. `retry.yml` reruns those 
 
 ## What happens when I tag a release?
 
-A release's last commit changes only the version and `CHANGELOG.md`, over a commit whose macOS tests passed: it then needs one macOS runner, the package's. Before the tag, a maintainer starts `platforms.yml` on `main` as three runs, so a macOS job no runner took waits for no other job:
+A release's last commit changes only the version and `CHANGELOG.md` and adds `engine/crates/taji/tests/fixtures/made/<version>/` ([the tools it leaves](testing.md#freeze-a-releases-tools)), over a commit whose macOS tests passed: it then needs one macOS runner, the package's. Before the tag, a maintainer starts `platforms.yml` on `main` as three runs, so a macOS job no runner took waits for no other job:
 
 ```sh
 for part in macos-tests macos-package rest; do gh workflow run platforms.yml --ref main -f part=$part; done

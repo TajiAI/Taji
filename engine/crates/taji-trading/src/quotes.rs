@@ -1,16 +1,20 @@
 //! A symbol's day as a quote header states it: the previous close, the
 //! day's change, the extended-hours change, the session word and the next
 //! session. [`day`] reads the closes once a session; [`figures`] is the one
-//! pure function over them and the last price, which `stream quotes` and
+//! pure function over them and the last price; [`stated_figures`] the same
+//! under the day a quote's own provider states, which `stream quotes` and
 //! `get/quotes` both serve; [`session_volume`] the session's volume so far.
 //!
 //! The reference session `S` of an equity or index flips at its regular open,
 //! so before it (pre-market, the overnight, a weekend) `change` is the last
 //! session's and an equity's `session_change` the move since its close (an
-//! index or option has no session but its regular one). A future's is its trade date. Every previous close is [`close_before`]'s: the daily bar of
-//! the trading day before, exactly as the vendor serves it, for the header,
-//! the watchlist and a chart's line (the day before its newest bar's
-//! [`trading_day`]) alike.
+//! index or option has no session but its regular one). A future's is its trade date. Every previous close
+//! Taji works out is [`close_before`]'s: the daily bar of the trading day before,
+//! exactly as the vendor serves it, for the header, the watchlist and a chart's
+//! line (the day before its newest bar's [`trading_day`]) alike. A quote whose
+//! provider states a previous close is on that one instead, where [`standing`]
+//! keeps it: one stated with no change beside it only on `S`'s own date and until
+//! it ends, as from there to the next open it may be `S`'s own close.
 
 use std::collections::BTreeMap;
 
@@ -18,6 +22,7 @@ use jiff::civil::Date;
 use rust_decimal::Decimal;
 use serde::Serialize;
 use taji_brokerage::calendar::{self, SessionCalendar};
+use taji_brokerage::read::StatedDay;
 use taji_brokerage::{
     DataProduct, EquitySession, Get, InstrumentClass, Policy, ReadError, Subject,
 };
@@ -150,6 +155,36 @@ pub async fn day(
 /// where nothing traded past it.
 #[must_use]
 pub fn figures(day: &Day, last: Option<(Decimal, i64)>, now: jiff::Timestamp) -> Figures {
+    stated_figures(day, StatedDay::default(), last, now)
+}
+
+/// What of `stated` is `day`'s at `now`. A previous close carries no date: with
+/// its change beside it the provider is on one base by itself; alone it is
+/// `S`'s on `S`'s own date in its market's zone (New York, a coin's UTC) until
+/// `S` ends, and nothing after it: Robinhood's is `S`'s own close from there.
+#[must_use]
+pub fn standing(day: &Day, stated: StatedDay, now: jiff::Timestamp) -> StatedDay {
+    let today = match day.cal {
+        Some(_) => ny_date(now),
+        None => now.to_zoned_datetime(jiff::tz::TimeZone::UTC).date(),
+    };
+    if stated.change.is_some() || (today == day.session_date && !ended(day, now)) {
+        stated
+    } else {
+        StatedDay::default()
+    }
+}
+
+/// [`figures`] under `stated`, the day the quote's provider states: its three
+/// day figures are [`on_one_base`]'s off what of it is [`standing`], the
+/// extended-hours change Taji's own.
+#[must_use]
+pub fn stated_figures(
+    day: &Day,
+    stated: StatedDay,
+    last: Option<(Decimal, i64)>,
+    now: jiff::Timestamp,
+) -> Figures {
     let (session, next) = match (day.class, day.cal) {
         (InstrumentClass::Future, Some(cal)) => future_session(cal, now),
         (_, Some(cal)) => equity_word(day, cal, now),
@@ -163,21 +198,40 @@ pub fn figures(day: &Day, last: Option<(Decimal, i64)>, now: jiff::Timestamp) ->
     } else {
         last.map(|(price, _)| price)
     };
-    let change = price.zip(day.prev_close).map(|(p, base)| p - base);
+    let regular = on_one_base(standing(day, stated, now), day.prev_close, price);
     let past = |at: i64| extended_from(day).is_some_and(|close| at > close.as_second());
     let session_change = last
         .filter(|&(_, at)| ended && past(at))
         .zip(session_close)
         .map(|((p, _), close)| p - close);
     Figures {
-        prev_close: day.prev_close,
-        change,
-        change_pct: pct(change, day.prev_close),
+        prev_close: regular.prev_close,
+        change: regular.change,
+        change_pct: regular.change_pct,
         session_close,
         session,
         session_change,
         session_change_pct: pct(session_change, session_close),
         next,
+    }
+}
+
+/// The day's change on one base: `stated`'s previous close, else `taji`'s. A
+/// change or percent is as stated where its base is stated with it, else
+/// worked out, `price` less that base: one stated alone names no base to share.
+#[must_use]
+pub fn on_one_base(stated: StatedDay, taji: Option<Decimal>, price: Option<Decimal>) -> StatedDay {
+    let prev_close = stated.prev_close.or(taji);
+    let beside = Some(stated).filter(|s| s.prev_close.is_some());
+    let change = beside
+        .and_then(|s| s.change)
+        .or_else(|| Some(price? - prev_close?));
+    StatedDay {
+        prev_close,
+        change,
+        change_pct: beside
+            .and_then(|s| s.change_pct)
+            .or_else(|| pct(change, prev_close)),
     }
 }
 
@@ -1268,6 +1322,171 @@ mod tests {
             !trades_past_close(&Day::of(&it(spy), at("2026-11-20T02:00:00Z"))),
             "an option makes no move past its close"
         );
+    }
+
+    fn equity(date: &str, prev: Option<&str>, close: Option<&str>) -> Day {
+        Day {
+            class: InstrumentClass::Equity,
+            symbol: "AAPL".into(),
+            session_date: date.parse().expect("a date"),
+            prev_close: prev.map(d),
+            regular_close: close.map(d),
+            cal: Some(SessionCalendar::UsEquities),
+        }
+    }
+
+    /// The provider's day in session and after it: its three figures as stated,
+    /// a missing one worked out on its base, never on Taji's, and the
+    /// extended-hours change Taji's own throughout. A base stated alone carries
+    /// no date: past `S`'s own it may be `S`'s close, so Taji's stands, or none.
+    #[test]
+    fn a_stated_day_wins_on_one_base_and_a_base_alone_on_its_sessions_date_only() {
+        let day = |prev_close: Option<&str>, change: Option<&str>, pct: Option<&str>| StatedDay {
+            prev_close: prev_close.map(d),
+            change: change.map(d),
+            change_pct: pct.map(d),
+        };
+        let base = |prev_close| day(Some(prev_close), None, None);
+        let (post, pre) = ("2026-10-21T21:00:00Z", "2026-10-22T12:00:00Z");
+        let ended = || equity("2026-10-21", Some("102"), Some("104"));
+        let night = || equity("2026-10-21", Some("198"), Some("200"));
+        let evening = "2026-10-25T02:00:00Z";
+        let coin = Day {
+            prev_close: Some(d("198")),
+            ..Day::of(&it("crypto:BTC/USD"), at(evening))
+        };
+        let tajis = [Some("102"), Some("2"), Some("1.9608")];
+        let nights = [Some("198"), Some("2"), Some("1.0101")];
+        let based = [Some("200"), Some("3"), Some("1.5")];
+        // The session's close and the last's move since it.
+        let (after, off) = (Some(("104", "1")), Some(("200", "3")));
+        for (case, held, stated, last, now, want, extended) in [
+            (
+                "a whole day",
+                ended(),
+                day(Some("100"), Some("4.01"), Some("4.0")),
+                "105",
+                post,
+                [Some("100"), Some("4.01"), Some("4.0")],
+                after,
+            ),
+            (
+                "no percent",
+                ended(),
+                day(Some("100"), Some("5"), None),
+                "105",
+                post,
+                [Some("100"), Some("5"), Some("5")],
+                after,
+            ),
+            (
+                "nothing",
+                ended(),
+                StatedDay::default(),
+                "105",
+                post,
+                tajis,
+                after,
+            ),
+            (
+                "a base alone past the close may be that close",
+                ended(),
+                base("104"),
+                "105",
+                post,
+                tajis,
+                after,
+            ),
+            (
+                "a change off an unnamed base joins no other",
+                ended(),
+                day(None, Some("5"), Some("5")),
+                "105",
+                post,
+                tajis,
+                after,
+            ),
+            (
+                "in session the last less that base",
+                equity("2026-10-21", Some("102"), None),
+                base("100"),
+                "101",
+                "2026-10-21T15:00:00Z",
+                [Some("100"), Some("1"), Some("1")],
+                None,
+            ),
+            (
+                "a base alone at 08:00 New York",
+                night(),
+                base("200"),
+                "203",
+                pre,
+                nights,
+                off,
+            ),
+            (
+                "a percent alone names no change",
+                night(),
+                day(Some("200"), None, Some("0")),
+                "203",
+                pre,
+                nights,
+                off,
+            ),
+            (
+                "a whole day at 08:00 New York",
+                night(),
+                day(Some("200"), Some("3"), Some("1.5")),
+                "203",
+                pre,
+                based,
+                off,
+            ),
+            (
+                "a base alone where Taji has none",
+                equity("2026-10-21", None, Some("200")),
+                base("200"),
+                "203",
+                pre,
+                [None; 3],
+                off,
+            ),
+            (
+                "a base alone in session",
+                equity("2026-10-22", Some("198"), None),
+                base("200"),
+                "203",
+                "2026-10-22T15:00:00Z",
+                based,
+                None,
+            ),
+            (
+                "a base alone on Saturday",
+                equity("2026-10-23", Some("198"), Some("200")),
+                base("200"),
+                "203",
+                "2026-10-24T15:00:00Z",
+                nights,
+                off,
+            ),
+            (
+                "a coin's date is UTC's, its evening before in New York",
+                coin,
+                base("200"),
+                "203",
+                evening,
+                based,
+                None,
+            ),
+        ] {
+            let now = at(now);
+            let f = stated_figures(&held, stated, Some((d(last), now.as_second())), now);
+            let figures = [f.prev_close, f.change, f.change_pct];
+            assert_eq!(figures, want.map(|n| n.map(d)), "{case}");
+            let since = f.session_close.zip(f.session_change);
+            let extended = extended.map(|(close, change)| (d(close), d(change)));
+            assert_eq!(since, extended, "{case}");
+        }
     }
 
     /// SPX's day ends 16:10 ET, not 16:00: with no daily bar yet its regular

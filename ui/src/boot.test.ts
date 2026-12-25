@@ -45,7 +45,7 @@ function staticImports(entry: string): Map<string, string[]> {
   return imports;
 }
 
-test("the page's first load carries no three: the chart, the morph and the hero import it when they first draw", () => {
+test("the page's first load carries no three: the chart and the hero import it when they first draw", () => {
   const loaded = [...staticImports(resolve(import.meta.dir, "app.tsx"))];
   expect(loaded.flatMap(([file, specs]) => specs.filter((spec) => /^three(\/|$)/.test(spec)).map((spec) => `${relative(REPO, file)} imports ${spec}`))).toEqual([]);
 });
@@ -62,6 +62,6 @@ test("the small panes' bodies and previews, and the connections page, load when 
   expect(LATE.filter((file) => loaded.includes(file))).toEqual([]);
 });
 
-test("a body loaded on first use reads the opening query from openedQuery(), as boot() has dropped it from the address by then", () => {
+test("a body loaded on first use reads the opening query from openedQuery(), as open() has dropped it from the address by then", () => {
   expect(LATE.filter((file) => readFileSync(resolve(REPO, file), "utf8").includes("location.search"))).toEqual([]);
 });

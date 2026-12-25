@@ -5,7 +5,7 @@ Usage: engine/crates/taji-open/scripts/economic_walk.py <port> unlinked|linked|a
 checkpoints and exits with the FAIL count. The operator owns the kernel (a headless
 boot); this script never boots one.
 
-`unlinked`: on a kernel with no FRED key, the week of 2026-10-27 holds Yahoo's
+`unlinked`: on a kernel with no FRED or FMP key, the week of 2026-10-27 holds Yahoo's
 rows of more than one country, each with an `estimate` column and `values`
 `yahoo`, `meta.providers` `["yahoo"]`; `countries=US` keeps the US alone and
 `releases=all` is 400. `linked` (after the FRED link): every landed headline

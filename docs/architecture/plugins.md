@@ -46,7 +46,7 @@ A compiled-in plugin has one more door, `taji::native::Native`, reached through 
 
 Desk moves, busy work and search are not on the door. A Desk made, restored or deleted reaches every plugin as `Plugin::on_desk`; what Quit would stop and what a Desk's search scores, a plugin frames itself (`Emit::busy`, `Emit::search`).
 
-A process plugin's promise is `schema/taji.json`: its manifest and every protocol message are `$defs` there, and nothing else is promised. Its manifest's `taji` range must match `taji_plugin::API` at admission. `API` versions the schema, never the Rust crate (`engine/crates/taji-plugin/tests/schema.rs`), and a breaking schema change raises it ([compatibility](../reference/compatibility.md)). So a manifest written for a later schema is refused by its range before it can fail on a key this kernel does not know.
+A process plugin's promise is `schema/taji.json`: its manifest and every protocol message are `$defs` there, and nothing else is promised. Its manifest's `taji` range must match `taji_plugin::API` at admission, a written plugin's at its write alone. `API` versions the schema, never the Rust crate (`engine/crates/taji-plugin/tests/schema.rs`), and a breaking schema change raises it ([compatibility](../reference/compatibility.md)). So a manifest written for a later schema is refused by its range before it can fail on a key this kernel does not know.
 
 ## How is a process plugin admitted?
 
@@ -65,7 +65,7 @@ A process plugin that declares `[orders]` may propose strategies, which trade on
 
 The full list of what a process plugin cannot declare or serve is the author's, in [the plugin guide](../plugins/README.md). A plugin that breaks one rule is listed refused with the sentence, and the rest of the kernel boots.
 
-A plugin your agent writes takes the same checks before its version is stored, beside its write's own, narrower refusals and its check, and again when `Registry::seat` places it (`engine/crates/taji/src/written.rs`). Its write seats it with no press from you, the one place it is looser than an install ([P6](constraints.md#p6-installing-a-plugin-is-your-act-a-plugin-your-agent-writes-starts-named-and-you-stop-it)).
+A plugin your agent writes takes the same checks before its version is stored, beside its write's own, narrower refusals and its check, and all but the `taji` range again when `Registry::seat` places it (`engine/crates/taji/src/written.rs`). Its write seats it with no press from you, the one place it is looser than an install ([P6](constraints.md#p6-installing-a-plugin-is-your-act-a-plugin-your-agent-writes-starts-named-and-you-stop-it)).
 
 ## What keeps a process plugin running?
 

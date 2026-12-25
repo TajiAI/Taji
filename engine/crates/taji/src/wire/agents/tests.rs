@@ -8,7 +8,10 @@ use serde_json::{Value, json};
 use taji_trading::ModelEvent;
 use tokio::sync::broadcast;
 
-use super::{Agents, Platform, Register, intercept, moves, must_move, registration, rest_after};
+use super::{
+    ALL_MARKS, Agents, Asker, Platform, Register, intercept, moves, must_move, registration,
+    rest_after,
+};
 use crate::wire::ws::{Stamped, Stamper};
 use crate::wire::{Reply, Request, Served};
 
@@ -58,6 +61,7 @@ fn post(verb: &str, body: &str) -> Request {
         chat: None,
         client: None,
         by: None,
+        asked: None,
         pane: None,
     }
 }
@@ -448,12 +452,13 @@ fn skill_resync_copies_only_to_rows_running_this_bridge() {
     );
 }
 
-/// Marks are distinct, a repeat moved up to the newest as it last served
-/// (a written version's hosts as its latest read said them), a Desk custom
-/// and a written version of one name two, the newest eight kept; `take`
-/// hands them oldest first and leaves none.
+/// An asker's marks are distinct, a repeat moved up to the newest as it last
+/// served (a written version's hosts as its latest read said them), a Desk
+/// custom and a written version of one name two, its newest eight kept;
+/// `take` hands them oldest first and leaves it none. Of all askers' the
+/// newest [`ALL_MARKS`] are kept.
 #[test]
-fn marks_are_the_newest_eight_distinct_and_taken_once() {
+fn an_askers_marks_are_its_newest_eight_distinct_and_taken_once() {
     let dir = tempfile::tempdir().expect("a temp dir");
     let agents = agents(dir.path(), None, EXE);
     let (a, b) = (
@@ -465,14 +470,16 @@ fn marks_are_the_newest_eight_distinct_and_taken_once() {
         name: "mine@1".into(),
         reach: Some(reach.into()),
     };
-    agents.mark(desk(a, "mine@1"));
-    agents.mark(written("Reaches a.example.com."));
-    agents.mark(desk(b, "mine@1"));
-    agents.mark(desk(a, "mine@2"));
-    agents.mark(desk(a, "mine@1"));
-    agents.mark(written("Reaches b.example.com."));
+    let (me, other) = (Asker::Unnamed, Asker::Client("zed".into()));
+    agents.mark(&other, desk(a, "mine@1"));
+    agents.mark(&me, desk(a, "mine@1"));
+    agents.mark(&me, written("Reaches a.example.com."));
+    agents.mark(&me, desk(b, "mine@1"));
+    agents.mark(&me, desk(a, "mine@2"));
+    agents.mark(&me, desk(a, "mine@1"));
+    agents.mark(&me, written("Reaches b.example.com."));
     assert_eq!(
-        agents.take(),
+        agents.take(&me),
         [
             desk(b, "mine@1"),
             desk(a, "mine@2"),
@@ -480,15 +487,29 @@ fn marks_are_the_newest_eight_distinct_and_taken_once() {
             written("Reaches b.example.com."),
         ]
     );
-    assert_eq!(agents.take(), []);
+    assert_eq!(agents.take(&me), []);
 
     for n in 0..10 {
-        agents.mark(desk(a, &format!("mine@{n}")));
+        agents.mark(&me, desk(a, &format!("mine@{n}")));
     }
     assert_eq!(
-        agents.take(),
+        agents.take(&me),
         (2..10)
             .map(|n| desk(a, &format!("mine@{n}")))
             .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        agents.peek(&other),
+        [desk(a, "mine@1")],
+        "another's same read, kept through all of these"
+    );
+    for n in 0..ALL_MARKS {
+        agents.mark(&Asker::Client(n.to_string()), desk(a, "mine@1"));
+    }
+    assert_eq!(agents.peek(&other), [], "the oldest of all is dropped");
+    assert_eq!(
+        agents.peek(&Asker::Client("0".into())),
+        [desk(a, "mine@1")],
+        "the newest of all are kept"
     );
 }

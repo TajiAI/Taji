@@ -5,9 +5,8 @@ import { FileText, Users } from "lucide-react";
 import { useState } from "react";
 import { Chart, figure } from "@taji/kit/financials/Chart";
 import { signedPct } from "@taji/kit/financials/rows";
-import { detailsQuery } from "../news/NewsPage";
 import { itemOf, symbolsWord } from "@taji/kit/state/item";
-import { useProduct, useRows, type DetailsRow, type RowsBody } from "@taji/plugin";
+import { useDetails, useRows, type RowsBody } from "@taji/plugin";
 import Table, { type Columns } from "@taji/kit/table/Table";
 import Logo from "@taji/kit/ui/Logo";
 import { dayWords } from "@taji/kit/filings/rows";
@@ -149,7 +148,7 @@ function RolePick({ role, onRole }: { role: Role; onRole: (role: Role) => void }
 const rowKey = (row: Trade) => `${row.accession}:${row.line}`;
 
 export function InsidersPage({ symbol }: { symbol: string }) {
-  const name = useProduct<DetailsRow | null>("details", detailsQuery(symbol)).data?.name ?? symbol;
+  const name = useDetails(symbol && itemOf("equity", symbol)).data?.name ?? symbol;
   const [kinds, setKinds] = useState<(typeof KINDS)[number][0]>("buy,sell");
   const [role, setRole] = useState<Role>("");
   const trades = useRows("insider_trades", `${symbolsWord(itemOf("equity", symbol))}${kinds && `&kinds=${kinds}`}${role && `&roles=${role}`}`);
@@ -161,6 +160,7 @@ export function InsidersPage({ symbol }: { symbol: string }) {
       symbol={symbol}
       name={name}
       word="Insider trades"
+      of={{ product: "insider_trades", data: trades.data }}
       acts={
         <Act eid="insiders-feed" onClick={() => showFilings({ page: "insiders-feed" })}>
           All companies
@@ -212,7 +212,7 @@ export function InsidersPage({ symbol }: { symbol: string }) {
 export function InsiderPage({ cik, name }: { cik: string; name: string }) {
   const trades = useRows("insider_trades", `class=equity&insider=${encodeURIComponent(cik)}`);
   return (
-    <Page eid="insider.page" label={`${name} insider trades`} name={name} word="Insider trades in every company">
+    <Page eid="insider.page" label={`${name} insider trades`} name={name} word="Insider trades in every company" of={{ product: "insider_trades", data: trades.data }}>
       <Rows<Trade> answer={trades} label="Insider trades" product="insider_trades" none={`No trades filed by ${name}.`} head={<Table columns={PERSON_COLUMNS} rows={[]} rowKey={rowKey} empty={null} label="Insider trades" />}>
         {(rows) => <Table columns={PERSON_COLUMNS} rows={rows} rowKey={rowKey} empty={null} label="Insider trades" />}
       </Rows>
@@ -234,7 +234,7 @@ export function InsidersFeed() {
   const [open, setOpen] = useState(true);
   const trades = useRows("insider_trades", `class=equity&kinds=${open ? "buy" : "buy,exercise"}${min && `&min_value=${min}`}${role && `&roles=${role}`}`);
   return (
-    <Page eid="insiders.feed" label="Latest insider buys" name="Insider buys" word="Every company">
+    <Page eid="insiders.feed" label="Latest insider buys" name="Insider buys" word="Every company" of={{ product: "insider_trades", data: trades.data }}>
       <p className="fl-purpose">The latest insider buys filed on Form 4, newest first.</p>
       <div className="fl-filters">
         <div className="fl-filter-row">

@@ -1241,7 +1241,9 @@ pub(crate) fn admit(
         }
     }
     crate::plugin::granted(m).map_err(|why| Reply::refusal(Code::Reads, why))?;
-    crate::plugin::process_admits(m).map_err(|why| Reply::refusal(Code::Manifest, why))?;
+    (m.runs_on(taji_plugin::API))
+        .and_then(|()| crate::plugin::process_admits(m))
+        .map_err(|why| Reply::refusal(Code::Manifest, why))?;
     taji_host::proxy::Hosts::installed(&m.grants.net.hosts)
         .map_err(|why| Reply::refusal(Code::Manifest, why))?;
     if let Some(sign_in) = &m.sign_in {
@@ -1295,12 +1297,12 @@ pub(crate) fn vacated(home: &Path) {
     }
 }
 
-/// Removes `home`, a plugin's `<state dir>/plugins/<id>/`, whole. A process
+/// Removes `home`, a plugin's `<state dir>/plugins/<id>/` or a directory in it, whole. A process
 /// plugin may have made a folder of its own `data/` unwritable from inside
 /// its sandbox, so on Unix each directory is first given back its owner's
 /// rwx through a handle opened in its parent's, never through a link. An
 /// absent `home` is removed already.
-fn removed(home: &Path) -> std::io::Result<()> {
+pub(crate) fn removed(home: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     match writable(rustix::fs::CWD, home) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -4014,6 +4016,26 @@ label = "Board"
         );
         assert!(rig.call("tiny/say").is_none());
         assert_eq!(rig.offer("tiny")["installed"]["enabled"], json!(true));
+
+        // One whose range this kernel is outside is refused on it: asked at each launch.
+        std::fs::write(
+            &manifest,
+            tiny("0.1.0", "").replace(">=0.4, <0.5", ">=0.1, <0.2"),
+        )
+        .unwrap();
+        rig.reboot();
+        let row = rig.row("tiny").expect("listed");
+        assert_eq!(
+            (&row["enabled"], &row["reason"]),
+            (
+                &json!(false),
+                &json!(format!(
+                    "its taji-plugin.toml asks for taji `>=0.1, <0.2`; this kernel speaks {}",
+                    taji_plugin::API
+                ))
+            )
+        );
+        assert!(rig.call("tiny/say").is_none());
 
         // One that no longer parses says why in the parser's own sentence.
         let unread = format!("later = true\n{}", tiny("0.1.0", ""));

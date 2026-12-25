@@ -6,19 +6,23 @@
 // A fact marked a note is drawn beside its found anchor instead (`Note.tsx`, placed by `noteAt`), and a fact's bars under it.
 // Beside it, the agent's proposal (`Proposal.tsx`), which a working card or the agent's float hides: the takeaway docks clear of
 // it, else folds over it to its head and headline until a dock clears it; clear of the float likewise, else folded beside it.
-// Where a dock clears those but none clears every anchor too, it folds in place, its rings and spotlight kept: the trader opens
-// it (its head) to the least covered dock, and folds it again the same way. No dock covers a chart's price axis: one that
+// The card is about its spotlight, its anchors' panes and the panes its turn wrote, and docks over as little of them as it can.
+// Where a dock clears those but none clears every anchor too, or each covers over a quarter of a pane it is about, it folds
+// in place, its rings and spotlight kept: the trader opens it (its head) to the least covered dock, and folds it again the
+// same way. No dock covers a chart's price axis: one that
 // would is narrowed to clear it. A dock is seated on the pane under its docked edge (center: its centre), covering it to its
-// top, so none of that pane shows past the card, unless the card anchors to that pane. Docked again whenever the window, the
+// top, so none of that pane shows past the card, unless the card is about that pane. Docked again whenever the window, the
 // canvas, the proposal or the float changes.
 // Both live on `body`: a glass ancestor would capture `position: fixed`.
 import { settle } from "@taji/kit/shell/motion";
 import IconAct from "@taji/kit/ui/IconAct";
-import { useNode, verb } from "@taji/plugin";
+import { asOfIn, useNow } from "@taji/kit/state/time";
+import { useDisplayTz, useNode, verb } from "@taji/plugin";
+import { whenText } from "@taji/plugin/kit/view/figures";
 import type { components } from "@taji/wire";
 import { X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { Fragment, type ReactNode, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ChatAsk } from "../chats";
 import { draftOf, keepDraft } from "../drafts";
@@ -39,11 +43,11 @@ export type Dock = "center" | "left" | "right";
 
 /** The card's least width: at 320 px its head, a fact row and its asks wrap to two lines at most (310 puts a fact on three). */
 const LEAST = 320;
-/** Folded, it holds its head and headline alone: its head wraps to two lines at most down to 220 px. */
+/** Folded, it holds its head and headline alone: its head wraps to three lines at most down to 220 px. */
 const FOLDED_LEAST = 220;
 
-/** The card's box at each dock, first center, left, right, its bottom at `bottom`: center on the canvas's centre, left at `canvas.left + 6`, right ending at `canvas.right - 6`; each seated on the pane of `panes` under its docked edge (center: its centre, and only where the seat meets no strip) at its foot, as wide as it, the docked edge's gutter (center: 6 px) kept on each side, and its top the pane's, where that is between `least` and its own width; each narrowed, its docked edge (center: its centre) kept, until it meets no strip its rows meet, and dropped when that leaves it under `least`. Of those overlapping nothing in `clear`, the first that overlaps no obstacle, else the least overlapped area (ties: the earlier), with its width and a seat's top; null when none clears `clear`. */
-export function dockOf([w, h]: [w: number, h: number], canvas: { left: number; right: number }, bottom: number, obstacles: Box[], clear: Box[] = [], strips: Box[] = [], least = LEAST, panes: Box[] = []): { dock: Dock; width: number; top?: number } | null {
+/** The card's box at each dock, first center, left, right, its bottom at `bottom`: center on the canvas's centre, left at `canvas.left + 6`, right ending at `canvas.right - 6`; each seated on the pane of `panes` under its docked edge (center: its centre, and only where the seat meets no strip) at its foot, as wide as it, the docked edge's gutter (center: 6 px) kept on each side, and its top the pane's, where that is between `least` and its own width; each narrowed, its docked edge (center: its centre) kept, until it meets no strip its rows meet, and dropped when that leaves it under `least`. Of those overlapping nothing in `clear` nor over a quarter of any pane of `about`, the first that overlaps no obstacle, else the least overlapped area (ties: the earlier), with its width and a seat's top; null when there is none. */
+export function dockOf([w, h]: [w: number, h: number], canvas: { left: number; right: number }, bottom: number, obstacles: Box[], clear: Box[] = [], strips: Box[] = [], least = LEAST, panes: Box[] = [], about: Box[] = []): { dock: Dock; width: number; top?: number } | null {
   const mid = (canvas.left + canvas.right) / 2;
   const span = (dock: Dock): [number, number, number?] | null => {
     let [l, r] = dock === "left" ? [canvas.left + 6, canvas.left + 6 + w] : dock === "right" ? [canvas.right - 6 - w, canvas.right - 6] : [mid - w / 2, mid + w / 2];
@@ -78,7 +82,7 @@ export function dockOf([w, h]: [w: number, h: number], canvas: { left: number; r
     return [{ dock, box: [at[0], y, at[1] - at[0], bottom - y] as Box, top: at[2] }];
   });
   const covered = (box: Box, boxes: Box[]) => boxes.reduce((sum, one) => sum + overlap(box, one), 0);
-  const open = placed.filter(({ box }) => !covered(box, clear));
+  const open = placed.filter(({ box }) => !covered(box, clear) && !about.some((pane) => overlap(box, pane) > (pane[2] * pane[3]) / 4));
   if (!open.length) return null;
   const best = open.reduce((best, one) => (covered(one.box, obstacles) < covered(best.box, obstacles) ? one : best));
   return { dock: best.dock, width: best.box[2], ...(best.top !== undefined && { top: best.top }) };
@@ -108,6 +112,20 @@ const boxOf = (el: Element | null): Box[] => {
 export function litOf(takeaway: Node): number[] {
   if (!takeaway.spotlight.length) return [];
   return [...new Set([...takeaway.spotlight, ...takeaway.facts.flatMap((fact) => fact.to.map((anchor) => anchor.pane))])];
+}
+
+/** By desk, the panes its takeaway's own turn wrote, kept for that takeaway (`at`): the page may drop the turn first. */
+const written = new Map<string, { at: number | null; panes: number[] }>();
+
+/** The panes the turn that posted `takeaway` wrote: `turn`'s while it is that turn, else those kept from when it was; [] for a turn the page never followed. */
+function useWritten(desk: string, takeaway: Node | null, turn: Turn): number[] {
+  const at = takeaway?.at_utc ?? null;
+  const own = turn.answered && takeaway?.chat != null && takeaway.chat.session === turn.chat?.session;
+  useEffect(() => {
+    if (own) written.set(desk, { at, panes: turn.wrote });
+  }, [desk, own, at, turn.wrote]);
+  const kept = written.get(desk);
+  return own ? turn.wrote : kept?.at === at ? kept.panes : [];
 }
 
 const PANE = ".pane[data-pane-id]:not([inert])";
@@ -193,7 +211,18 @@ function Grow({ still, children }: { still: boolean; children: ReactNode }) {
   );
 }
 
-function Card({ takeaway, onAsk }: { takeaway: Node; onAsk: (text: string) => Promise<boolean> }) {
+/** When the takeaway was posted, the time its figures are from. */
+function When({ at }: { at: number }) {
+  const zone = useDisplayTz();
+  const now = useNow(30_000);
+  return (
+    <time className="ta-when" dateTime={new Date(at * 1000).toISOString()} data-tip={asOfIn(zone)(at)}>
+      {whenText(at, zone, now / 1000)}
+    </time>
+  );
+}
+
+function Card({ takeaway, wrote, onAsk }: { takeaway: Node; wrote: number[]; onAsk: (text: string) => Promise<boolean> }) {
   const section = useRef<HTMLElement>(null);
   const chips = useRef<(HTMLElement | null)[]>([]).current;
   const notes = useRef<(HTMLElement | null)[]>([]).current;
@@ -211,7 +240,7 @@ function Card({ takeaway, onAsk }: { takeaway: Node; onAsk: (text: string) => Pr
   }, []);
   // Folded over the agent's proposal, or beside the agent's float, where no dock clears it at the card's last unfolded size:
   // the folded card's smaller box would clear one. Folded in place ("anchor") where a dock clears those but none clears every
-  // anchor too, until the trader opens it.
+  // anchor too, or each covers over a quarter of a pane the card is about, until the trader opens it.
   const [cleared, setCleared] = useState<"proposal" | "float" | "anchor" | null>(null);
   const [opened, setOpened] = useState(false);
   const folded = cleared === "anchor" && opened ? null : cleared;
@@ -232,12 +261,13 @@ function Card({ takeaway, onAsk }: { takeaway: Node; onAsk: (text: string) => Pr
   const tail = step === steps && !folded;
 
   const anchors = takeaway.facts.flatMap((fact) => fact.to);
-  const boxes = useMeasured<Anchor>([...anchors, ...anchors.map((anchor) => ({ pane: anchor.pane, price: null }))], target, measure, watched);
+  const about = [...new Set([...takeaway.spotlight, ...anchors.map((anchor) => anchor.pane), ...wrote])];
+  const boxes = useMeasured<Anchor>([...anchors, ...[...anchors.map((anchor) => anchor.pane), ...about].map((pane) => ({ pane, price: null }))], target, measure, watched);
   const rings = boxes.slice(0, anchors.length);
   const glows = anchors.map((anchor, i) => (anchor.price == null ? null : boxes[anchors.length + i]!));
   const obstacles = [...rings.flatMap((at) => (at ? [ringed(at)] : [])), ...rings.flatMap((at, i) => (at && glows[i] ? [glowOf(at, glows[i])] : []))];
-  // A row's table, read around the row: docked off, never routed round.
-  const tables = anchors.flatMap((anchor, i) => (anchor.row && rings[i] && boxes[anchors.length + i] ? [boxes[anchors.length + i]!] : []));
+  // The panes the card is about, whole: docked off, never routed round.
+  const subjects = boxes.slice(anchors.length * 2).flatMap((at) => (at ? [at] : []));
   // Each fact's slice of the anchors, whether it is drawn as a note (its anchor found), and the last revealed row that
   // points: an earlier connector fades once it shows.
   let from = 0;
@@ -265,18 +295,19 @@ function Card({ takeaway, onAsk }: { takeaway: Node; onAsk: (text: string) => Pr
       const now = { dock: at.dock, width: at.width < full.current[0] ? at.width : null, rise: at.top === undefined ? null : bottom - at.top, shift };
       setDock((was) => (was.dock === now.dock && was.width === now.width && was.rise === now.rise && was.shift === now.shift ? was : now));
     };
-    // No dock is seated on a pane it anchors to: opened over it, the card covers as little of it as it can.
-    const anchored = boxes.slice(anchors.length).flatMap((at) => (at ? [at.join()] : []));
-    const panes = [...document.querySelectorAll(`.fr-center ${PANE}`)].flatMap(boxOf).filter((pane) => !anchored.includes(pane.map(Math.round).join()));
+    // No dock is seated on a pane the card is about: opened over it, the card covers as little of it as it can.
+    const unseated = subjects.map((at) => at.join());
+    const panes = [...document.querySelectorAll(`.fr-center ${PANE}`)].flatMap(boxOf).filter((pane) => !unseated.includes(pane.map(Math.round).join()));
     const clear = [...proposal, ...float];
     const pointsAt = rings.flatMap((at) => (at ? [ringed(at)] : []));
-    const soft = [...obstacles, ...tables];
+    const soft = [...obstacles, ...subjects];
     // With nothing to clear and no dock wide enough beside the axes, the least covered at its full width, seated nowhere: a seat
     // narrower than `LEAST` wraps the card taller, into the axes it was meant to skip.
-    const clearing = (also: Box[]) => dockOf(full.current, canvas, bottom, soft, [...clear, ...also], axes, LEAST, panes) ?? (clear.length ? null : dockOf(full.current, canvas, bottom, soft, also, [], 0));
-    const clean = pointsAt.length ? clearing(pointsAt) : null;
-    const docked = clean ?? clearing([]);
-    const anchor = !clean && docked !== null && pointsAt.length > 0;
+    const clearing = (also: Box[], about: Box[]) =>
+      dockOf(full.current, canvas, bottom, soft, [...clear, ...also], axes, LEAST, panes, about) ?? (clear.length ? null : dockOf(full.current, canvas, bottom, soft, also, [], 0, [], about));
+    const clean = clearing(pointsAt, subjects);
+    const docked = clean ?? clearing([], []);
+    const anchor = !clean && docked !== null;
     if (anchor && !opened) {
       // Folded where its folded box clears the proposal, the float and every anchor: at a dock, else on the proposal, else at the least covered dock.
       const h = folded ? card.height : full.current[1];
@@ -288,7 +319,7 @@ function Card({ takeaway, onAsk }: { takeaway: Node; onAsk: (text: string) => Pr
     } else if (docked) fit(docked);
     else if (!proposal.length) {
       // Beside the float, 8 px off it, narrowed down to the folded card's least.
-      const beside = dockOf([full.current[0], folded ? card.height : full.current[1]], canvas, card.bottom, [...obstacles, ...tables, ...float], [], [...axes, ...float.map(([x, y, w, h]): Box => [x - 8, y, w + 16, h])], FOLDED_LEAST);
+      const beside = dockOf([full.current[0], folded ? card.height : full.current[1]], canvas, card.bottom, [...soft, ...float], [], [...axes, ...float.map(([x, y, w, h]): Box => [x - 8, y, w + 16, h])], FOLDED_LEAST);
       if (beside) fit(beside);
     }
     setCleared(anchor ? "anchor" : docked ? null : proposal.length ? "proposal" : "float");
@@ -305,6 +336,12 @@ function Card({ takeaway, onAsk }: { takeaway: Node; onAsk: (text: string) => Pr
   });
 
   const dismiss = () => void verb("ui/takeaway", { desk: takeaway.desk, at_utc: takeaway.at_utc });
+  const who = (
+    <>
+      {takeaway.chat?.name ?? "Agent"}
+      {takeaway.at_utc !== null && <When at={takeaway.at_utc} />}
+    </>
+  );
   return (
     <>
       <section
@@ -322,11 +359,11 @@ function Card({ takeaway, onAsk }: { takeaway: Node; onAsk: (text: string) => Pr
       >
         <div className="ta-head">
           {cleared === "anchor" ? (
-            <button type="button" className="ta-toggle" data-eid="agent.takeaway.open" aria-expanded={opened} onClick={() => setOpened((was) => !was)}>
-              {takeaway.chat?.name ?? "Agent"}
+            <button type="button" className="ta-who ta-toggle" data-eid="agent.takeaway.open" aria-expanded={opened} onClick={() => setOpened((was) => !was)}>
+              {who}
             </button>
           ) : (
-            <span>{takeaway.chat?.name ?? "Agent"}</span>
+            <span className="ta-who">{who}</span>
           )}
           {takeaway.tally && <span className="ta-tally">{takeaway.tally}</span>}
           <IconAct className="ta-dismiss" label="Dismiss" eid="agent.takeaway.dismiss" icon={X} onClick={dismiss} />
@@ -448,6 +485,7 @@ export default function Takeaway({
   const { proposed, forget } = useProposed();
   const floating = useFloating();
   const held = takeaway && takeaway.headline !== null && !(turn.live && !turn.answered) ? takeaway : null;
+  const wrote = useWritten(deskId, takeaway ?? null, turn);
   const working = turn.live && !conversation && !held && turn.row !== null;
   const proposal = working || floating ? null : proposed;
   // A recount's card lights its takeaway's panes until the turn names one of its own.
@@ -456,7 +494,7 @@ export default function Takeaway({
     <>
       <AnimatePresence>{working && <Thread key="thread" turn={turn} sources={sources} onOpen={onOpen} />}</AnimatePresence>
       {proposal && <ProposalCard key={proposal.account} proposed={proposal} onForget={forget} />}
-      {held && <Card key={held.at_utc} takeaway={held} onAsk={(text) => askNext(deskId, held.chat, text, onShow)} />}
+      {held && <Card key={held.at_utc} takeaway={held} wrote={wrote} onAsk={(text) => askNext(deskId, held.chat, text, onShow)} />}
       {working && <Attention at={turn.at} />}
       {working && <Spotlight panes={recount ? litOf(takeaway) : turn.lit} />}
     </>,
@@ -467,6 +505,9 @@ export default function Takeaway({
 /** The shown desk's agent surface: the takeaway and the working card, from the desk's chat, and the book account's agent proposal. */
 export function Island({ deskId, conversation, onChat, onShow }: { deskId: string; conversation: boolean; onChat: (ask: ChatAsk) => void; onShow: () => void }) {
   const turn = useTurn(deskId);
-  const onOpen = () => void (turn.chat && onChat({ desk: deskId, ...turn.chat }));
-  return <Takeaway deskId={deskId} turn={turn} conversation={conversation} onShow={onShow} onOpen={onOpen} />;
+  // The turn is read again each frame of the chat: the island is drawn again only once it moves.
+  return useMemo(
+    () => <Takeaway deskId={deskId} turn={turn} conversation={conversation} onShow={onShow} onOpen={() => void (turn.chat && onChat({ desk: deskId, ...turn.chat }))} />,
+    [deskId, turn, conversation, onChat, onShow],
+  );
 }

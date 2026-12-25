@@ -76,7 +76,7 @@ pub(super) async fn step(
 }
 
 /// One run's answer to each of `bodies`, its home `<name>` where `with` writes.
-async fn answers(
+pub(super) async fn answers(
     dir: &Path,
     m: &Manifest,
     fixtures: &Fixtures,

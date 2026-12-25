@@ -1,5 +1,5 @@
 // The asks that open the page or reach it later: `taji ui --form` and the agent's opens, as the query the page opened
-// on and each later `#form=…`, read before `boot()` drops them from the address.
+// on and each later `#form=…`, read before `open()` drops them from the address.
 import type { Form } from "@taji/kit/link/forms";
 
 let form: Form | null = null;
@@ -56,7 +56,7 @@ export function openedForm(): Form | null {
   return form;
 }
 
-/** The query the page opened on, for a body loaded on first use, after `boot()` has dropped it. */
+/** The query the page opened on, for a body loaded on first use, after `open()` has dropped it. */
 export function openedQuery(): URLSearchParams {
   return opening;
 }

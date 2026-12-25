@@ -26,7 +26,7 @@ afterEach(() => {
 /** The host's `item` call on `plugin`'s frame, its `hello` already agreed. */
 function home(plugin: Plugin) {
   const offer = offerOf(plugin);
-  const seat: Seat = { plugin: plugin.id, grant: { name: plugin.id, verbs: [], claims: [], reads: [], offer, written: false, trades: false }, chart: () => null, linked: () => false, mount() {}, off() {}, focused: () => true, key() {}, overlay() {}, pointer() {}, picked: () => () => {}, kept: () => null, keep() {} };
+  const seat: Seat = { plugin: plugin.id, grant: { name: plugin.id, verbs: [], claims: [], reads: [], offer, written: false, trades: false }, chart: () => null, linked: () => false, mount() {}, off() {}, fault() {}, focused: () => true, key() {}, overlay() {}, pointer() {}, picked: () => () => {}, kept: () => null, keep() {} };
   const { port1, port2 } = new MessageChannel();
   const toFrame = connect(port1, serve(seat, new Set()));
   const toHost = connect(port2, served(plugin, () => {}, Promise.resolve()));

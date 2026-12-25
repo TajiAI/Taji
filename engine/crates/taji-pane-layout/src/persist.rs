@@ -530,7 +530,8 @@ fn capture_layout(desk: &Desk) -> (DeskLayoutRecord, Option<u32>) {
 /// (frozen-only) visible range + indicators; a [`KindPane`] → its kind and props.
 /// Any other pane has no persistable state and is skipped. Output is
 /// `pane_id`-sorted for determinism (golden fixtures).
-fn capture_panes(desk: &Desk) -> Vec<PaneRecord> {
+#[must_use]
+pub fn capture_panes(desk: &Desk) -> Vec<PaneRecord> {
     let Some(grid) = desk.layout.as_grid() else {
         return Vec::new();
     };
@@ -1241,7 +1242,7 @@ fn settle_chart(shelf: &mut ShelvedLayout) {
         shelf.chart_pane_id = focused;
         return;
     }
-    if shelf.chart_pane_id.is_some_and(&chart) {
+    if shelf.chart_pane_id.is_some_and(chart) {
         return;
     }
     shelf.chart_pane_id = shelf.pane_ids().into_iter().find(|&id| chart(id));
@@ -1704,6 +1705,8 @@ mod tests {
                         params: serde_json::json!({ "study": "s1" }),
                     }],
                 }),
+                redrawn: 0,
+                unread: None,
             }],
         }
     }
@@ -2068,6 +2071,7 @@ mod tests {
                         id: pr.pane_id,
                         kind: kind.clone(),
                         props: pr.props.clone(),
+                        unread: None,
                     }),
                 };
                 (pr.pane_id, pane)
@@ -2755,6 +2759,7 @@ mod tests {
                 id,
                 kind: PaneKindRecord::Book,
                 props: serde_json::Value::Null,
+                unread: None,
             })
         });
         layout
@@ -2769,6 +2774,7 @@ mod tests {
                     id: 4,
                     kind: PaneKindRecord::Ladder,
                     props: serde_json::Value::Null,
+                    unread: None,
                 }),
             )
         })
@@ -2864,6 +2870,7 @@ mod tests {
                 id,
                 kind: PaneKindRecord::Book,
                 props: serde_json::Value::Null,
+                unread: None,
             })
         });
         layout
@@ -2878,6 +2885,7 @@ mod tests {
                     id: 4,
                     kind: PaneKindRecord::Ladder,
                     props: serde_json::Value::Null,
+                    unread: None,
                 }),
             )
         })
@@ -3125,6 +3133,7 @@ mod tests {
                 id,
                 kind: PaneKindRecord::Watchlist,
                 props: serde_json::Value::Null,
+                unread: None,
             })
         });
         layout
@@ -3168,6 +3177,7 @@ mod tests {
                 id,
                 kind: PaneKindRecord::Book,
                 props: serde_json::Value::Null,
+                unread: None,
             })
         });
         layout

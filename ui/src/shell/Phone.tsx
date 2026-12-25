@@ -8,17 +8,16 @@ import { Toolbar } from "@base-ui/react/toolbar";
 import { ChartCandlestick, ChevronRight, List, Lock, Menu as MenuGlyph, MessageSquare, Plus, Shrink } from "lucide-react";
 import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
-import { invalidate, switchDesk, useDayQuote, useDisplayTz, useNode, type LinkNode, type ToolbarProps, type View } from "@taji/plugin";
+import { invalidate, SourceMark, switchDesk, useDayQuote, useDisplayTz, useNode, type LinkNode, type ToolbarProps, type View } from "@taji/plugin";
 import { panes } from "@taji/plugin/host";
 import { Reloadable } from "../failed";
-import { refuse, Slot, unlockAgain } from "@taji/plugin/window";
+import { kernelNow, refuse, Slot, unlockAgain } from "@taji/plugin/window";
 import { percent } from "@taji/kit/book/rows";
 import { ago } from "@taji/kit/news/rows";
 import { textOf } from "@taji/kit/state/item";
 import { priceOf } from "@taji/kit/state/quote";
 import { clockIn, useNow } from "@taji/kit/state/time";
-import { words } from "@taji/kit/trade/refusal";
-import DelayedChip from "@taji/kit/ui/DelayedChip";
+import { said } from "@taji/kit/trade/refusal";
 import { MenuPop } from "@taji/kit/ui/Pop";
 import { Updown } from "@taji/kit/ui/Select";
 import { LINK, useLink } from "@taji/kit/state/link";
@@ -28,8 +27,8 @@ import { freshAsk, useChats, type ChatAsk } from "../agent/chats";
 import { STATE_LABEL, type Hand } from "../link/flows";
 import type { AgentRow } from "../link/Ask";
 import { PhoneAnswers } from "./Answers";
-import { askApprovals } from "./Approvals";
-import { openApps } from "./Apps";
+import { askApprovals, useAsked } from "./Approvals";
+import { openApps } from "./apps/store";
 import { pickLayout } from "./LayoutTabs";
 import { followedChartOf, intoView, panesOf, tabWord } from "./layout";
 import NotBuilt from "./NotBuilt";
@@ -66,20 +65,20 @@ export const holdsScreen = (deskShown: boolean, node: LayoutNode | undefined, fr
 /** The front chart's symbol. */
 const useSymbol = (chart: string | null) => useNode<{ symbol?: string | null }>(chart && `${chart}/view`).data?.symbol ?? null;
 
-/** The symbol's price beside its day's change (`priceOf`), and its D where the kernel says it is delayed; while the link is
- *  down or the figures stale, the last and the time it was seen. */
+/** The symbol's price beside its day's change (`priceOf`), whose it is, and how late where the kernel says it is delayed; while the link is
+ *  down, the figures stale or its feed lapsed, the last and the time it was seen. */
 function Last({ symbol }: { symbol: string | null }) {
   const day = useDayQuote(symbol);
   const link = useLink();
-  const old = link.state !== "on" || link.stale;
+  const old = link.state !== "on" || link.stale || day?.lapsed !== undefined;
   const zone = useDisplayTz();
   if (day?.last == null) return null;
   const at = day.as_of == null ? null : clockIn(zone)(day.as_of * 1000);
   return (
     <span className="cf-px num">
       <span>{old ? day.last : priceOf(day)}</span>
-      {day.delayed && <DelayedChip eid="ph.header.delayed" delay={day.delay} short />}
       {old ? at && <span className="cf-age">as of {at}</span> : day.change_pct !== null && <span data-sign={day.change_pct.startsWith("-") ? "down" : "up"}>{percent(Number(day.change_pct))}</span>}
+      <SourceMark plain eid="ph.header.source" product="quotes" item={symbol} by={[day.provider]} delay={day.delayed ? (day.delay ?? { provider: null, delay_s: null }) : null} />
     </span>
   );
 }
@@ -165,7 +164,7 @@ async function switchTo(desk: DeskRow): Promise<boolean> {
   if (desk.active) return true;
   const answer = await switchDesk(desk.id);
   if (answer.status !== 200) {
-    refuse({ account: "Taji", line: `Switch to ${desk.name ?? "Untitled desk"}`, words: words(answer.body) });
+    refuse({ account: "Taji", line: `Switch to ${desk.name ?? "Untitled desk"}`, words: said(answer.body) });
     return false;
   }
   await invalidate("ui");
@@ -223,16 +222,17 @@ export function Strip({ deskId, node, front, onFront }: { deskId: string; node: 
 export function useSaid(): { said: Said; needs: number } {
   const { state } = useLink();
   const down = state === "on" ? null : LINK[state];
-  const now = Date.now() / 1000;
+  const now = kernelNow() / 1000;
   const needs = (useNode<{ state: string; expires_at: number }[]>("approvals").data ?? []).filter((one) => one.state === "pending" && one.expires_at > now).length;
   const working = useNode<{ hands?: Hand[] }>("agent").data?.hands?.find((hand) => hand.state === "working");
   const busy = useChat().chat.busy;
   return { said: attention({ down, needs, working, busy }), needs };
 }
 
-/** The chip over the orb: unreachable or working it shows the conversation, needing the user the approvals. */
+/** The chip over the orb: unreachable or working it shows the conversation, needing the user the approvals, whose column takes its place. */
 export function Chip({ said, onConversation }: { said: Said; onConversation: () => void }) {
-  if (said.kind === "rest") return null;
+  const asked = useAsked();
+  if (said.kind === "rest" || asked) return null;
   return (
     <div className="cf-float">
       <button type="button" className="cf-chip" data-eid="ph.chip" data-kind={said.kind} onClick={() => (said.kind === "needs" ? askApprovals(true) : onConversation())}>

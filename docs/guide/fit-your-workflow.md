@@ -29,7 +29,8 @@ The whole setup is one list of [wire](../reference/glossary.md#wire) requests. `
   "node": "desk/01a241ad-34c0-75ea-b767-427c00000002/layout",
   "pane_ids": [
     8
-  ]
+  ],
+  "short": []
 }
 ```
 
@@ -62,7 +63,7 @@ CSV
 ```json file="examples/fit-your-workflow/pin.json"
 {
   "node": "desk/01a241ad-34c0-75ea-b767-427c00000002/chart/1/view",
-  "seq": 1796398200000027
+  "seq": 1796398200000033
 }
 ```
 
@@ -229,7 +230,8 @@ By hand, click the source chip in chart 1's legend and pick **CSV source** ([Cha
   "node": "desk/01a241ad-34c0-75ea-b767-427c00000002/layout",
   "pane_ids": [
     10
-  ]
+  ],
+  "short": []
 }
 ```
 
@@ -282,6 +284,7 @@ taji::export!(Typical);
 ```json file="examples/fit-your-workflow/write.json"
 {
   "definition": "typical@1",
+  "expected_changed": [],
   "report": {
     "bars": 1024,
     "ms": 0.0,
@@ -341,7 +344,7 @@ taji::export!(Typical);
 ```json file="examples/fit-your-workflow/bind.json"
 {
   "node": "desk/01a241ad-34c0-75ea-b767-427c00000002/chart/1/indicators/01a241ad-34c0-7dfe-af99-50df00000005",
-  "seq": 1796398200000031
+  "seq": 1796398200000042
 }
 ```
 

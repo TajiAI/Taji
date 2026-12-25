@@ -1,12 +1,14 @@
 // The kernel's added columns: drawn after the figures in served order under their labels, a null cell empty, a refused
 // one its refusal, a sort on raw values with nulls last, a remove row per column in the column menu, the label and table
-// in a cell's stamps.
+// in a cell's stamps; and each row's company its own symbol's, whatever the order.
 import { afterEach, expect, test } from "bun:test";
 import { fixture as kernel, install } from "@taji/plugin/test";
+import { setProviders } from "@taji/kit/link/forms";
 import { press, registerDom, until } from "@taji/kit/test/dom";
 
 registerDom();
-window.matchMedia = ((media: string) => ({ media, matches: false, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
+let compact = false;
+window.matchMedia = ((media: string) => ({ media, matches: compact && media.includes("max-width"), addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
 const posted: { path: string; body: unknown }[] = [];
 globalThis.fetch = (async (url: string, init?: RequestInit) => {
   if (String(url).startsWith("/verb/")) posted.push({ path: String(url), body: JSON.parse(String(init?.body ?? "null")) });
@@ -17,8 +19,10 @@ const { createRoot } = await import("react-dom/client");
 const { QueryClientProvider } = await import("@tanstack/react-query");
 const { queryClient } = await import("@taji/plugin/window");
 const { default: Watchlist } = await import("./Watchlist");
+const { queryOf } = await import("./hotlists");
 const { dayQuotesArrow, live, sent } = await import("@taji/plugin/test");
 
+setProviders([{ id: "one", name: "One Data" }, { id: "two", name: "Two Data" }]);
 const PATH = "desk/d/watchlist";
 type Node = { columns: unknown[]; rows: { symbol: string; added?: unknown[] }[] };
 const FIXTURE = kernel("wire/desk-watchlist.json") as Node;
@@ -57,6 +61,7 @@ afterEach(async () => {
   document.body.innerHTML = "";
   queryClient.clear();
   posted.length = 0;
+  compact = false;
   Element.prototype.getBoundingClientRect = realRect;
   globalThis.ResizeObserver = realObserver;
 });
@@ -74,6 +79,21 @@ test("a list carrying added columns mounts and draws them after the figures, in 
   expect(product![0]).toBe("Call wall");
   expect(product).toContain("From toy");
   expect(tool!.slice(0, 2)).toEqual(["Movers · Gap", `Table ${TABLE}`]);
+});
+
+test("the foot names each provider its rows are read from, once, and a row's tip its own by name", async () => {
+  const by: Record<string, string> = { "equity:AAPL": "one", "crypto:BTC/USD": "two", "index:$SPX": "one" };
+  await mount({ ...FIXTURE, rows: FIXTURE.rows.map((one) => ("section" in one ? one : { ...one, refused: null, source: by[one.symbol] ?? null })) });
+  expect(document.querySelector('[data-eid="watchlist.source"]')?.textContent).toBe("One Data and Two Data");
+  expect(row("crypto:BTC/USD").querySelector(".wl-live")?.getAttribute("data-tip")).toBe("Live from Two Data");
+});
+
+test("an added cell's tip names its provider, and Taji where the kernel worked it out", async () => {
+  const cell = (provider: string) => ({ value: 1, provider, at_utc: 1_800_000_000 });
+  await mount({ ...FIXTURE, rows: FIXTURE.rows.map((one) => (one.symbol === "equity:AAPL" ? { ...one, added: [cell("one"), cell("taji")] } : one)) });
+  const [stated, worked] = added("equity:AAPL").map((one) => one.getAttribute("data-tip")!.split("\n"));
+  expect(stated).toContain("From One Data");
+  expect(worked).toContain("Worked out by Taji");
 });
 
 test("a null cell draws empty, never a dash or a zero", async () => {
@@ -124,4 +144,38 @@ test("a row whose quote the kernel marks delayed wears the D, named by its provi
   expect([mark()!.textContent, mark()!.getAttribute("aria-label")]).toEqual(["D", "Delayed data: yahoo is 15 min delayed"]);
   await act(async () => live().frame({ type: "status", id, symbol: "AAPL", provider: "yahoo", liveness: "live", delay_s: null }));
   await until(() => mark() === null);
+});
+
+const COMPANIES: Record<string, string> = { "equity:AAPL": "Apple Inc.", "equity:MSFT": "Microsoft Corporation" };
+/** A list of AAPL then MSFT shown by name, each one's details read. */
+async function named() {
+  for (const [symbol, name] of Object.entries(COMPANIES)) queryClient.setQueryData(["read", `get/details?symbols=${encodeURIComponent(symbol)}`], { rows: [{ symbol, name }] });
+  const stock = FIXTURE.rows.find((one) => one.symbol === "equity:AAPL")!;
+  await mount({ ...FIXTURE, show: "name", columns: ["last"], rows: Object.keys(COMPANIES).map((symbol) => ({ ...stock, symbol, added: [] })) } as Node);
+}
+const companies = () => [...document.querySelectorAll('[data-eid="watchlist.row"]')].map((one) => [one.getAttribute("data-symbol"), Object.values(COMPANIES).filter((name) => one.textContent!.includes(name))]);
+
+test("a list sorted another way keeps each symbol its own company's name", async () => {
+  await named();
+  const head = document.querySelector('[data-col="symbol"] button')!;
+  await press(head);
+  await press(head);
+  expect(companies()).toEqual([["equity:MSFT", ["Microsoft Corporation"]], ["equity:AAPL", ["Apple Inc."]]]);
+});
+
+test.each([
+  ["the window", false],
+  ["the phone", true],
+])("a hotlist on %s names the companies of the list's own symbols, and none on another", async (_, onPhone) => {
+  compact = onPhone;
+  await named();
+  queryClient.setQueryData(["screener", queryOf("Percent Change Gainers", "US Exchanges")], { rows: ["ABCD", "MSFT"].map((symbol) => ({ symbol, item: `equity:${symbol}`, price: 4.12 })), provider: "one" });
+  await press(document.querySelector('[data-eid="watchlist.lists"]')!);
+  await until(() => document.querySelector(".wl-menu") !== null);
+  await press([...document.querySelectorAll(".wl-menu [role=menuitem]")].find((one) => one.textContent!.startsWith("Open list"))!);
+  await until(() => document.querySelector('[data-eid="watchlists.hotlists"]') !== null);
+  await press(document.querySelector('[data-eid="watchlists.hotlists"]')!);
+  await press(document.querySelector('[data-name="Percent Change Gainers"]')!);
+  await until(() => symbols().includes("equity:ABCD"));
+  expect(companies()).toEqual([["equity:ABCD", []], ["equity:MSFT", ["Microsoft Corporation"]]]);
 });

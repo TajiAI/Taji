@@ -50571,6 +50571,20 @@
           ],
           "sentence": "Needs quotes on future options: link Interactive Brokers, Schwab or TradeStation",
           "short": "Needs a source · Interactive Brokers, Schwab +1"
+        },
+        {
+          "class": "forex",
+          "missing": [
+            {
+              "product": "quotes",
+              "providers": [
+                "fmp"
+              ],
+              "span": "live"
+            }
+          ],
+          "sentence": "Needs quotes on forex: link Financial Modeling Prep",
+          "short": "Needs a source · Financial Modeling Prep"
         }
       ],
       "title": "Ladder",
@@ -50665,13 +50679,14 @@
             {
               "product": "quotes",
               "providers": [
+                "fmp",
                 "massive"
               ],
               "span": "now"
             }
           ],
-          "sentence": "Needs quotes on forex: link Massive",
-          "short": "Needs a source · Massive"
+          "sentence": "Needs quotes on forex: link Financial Modeling Prep or Massive",
+          "short": "Needs a source · Financial Modeling Prep, Massive"
         }
       ],
       "title": "Watchlist",
@@ -50877,6 +50892,10 @@
         {
           "product": "statistics",
           "span": "history"
+        },
+        {
+          "product": "quotes",
+          "span": "live"
         }
       ]
     },
@@ -50945,13 +50964,14 @@
             {
               "product": "quotes",
               "providers": [
+                "fmp",
                 "massive"
               ],
               "span": "now"
             }
           ],
-          "sentence": "Needs quotes on forex: link Massive",
-          "short": "Needs a source · Massive"
+          "sentence": "Needs quotes on forex: link Financial Modeling Prep or Massive",
+          "short": "Needs a source · Financial Modeling Prep, Massive"
         }
       ],
       "title": "Order ticket",
@@ -51512,7 +51532,7 @@
               }
             ]
           },
-          "ProductColumn": {
+          "ColumnRead": {
             "additionalProperties": false,
             "description": "One column of a product's rows.",
             "properties": {
@@ -51547,7 +51567,7 @@
           "regime": {
             "anyOf": [
               {
-                "$ref": "#/$defs/ProductColumn"
+                "$ref": "#/$defs/ColumnRead"
               },
               {
                 "type": "null"
@@ -51673,41 +51693,7 @@
       "readiness": [],
       "schema": {
         "$defs": {
-          "Dir": {
-            "description": "A sort's direction.",
-            "enum": [
-              "asc",
-              "desc"
-            ],
-            "type": "string"
-          },
-          "Format": {
-            "description": "How a cell prints.",
-            "oneOf": [
-              {
-                "enum": [
-                  "price",
-                  "percent",
-                  "ratio",
-                  "int",
-                  "date",
-                  "text"
-                ],
-                "type": "string"
-              },
-              {
-                "const": "time",
-                "description": "HH:MM:SS in the display zone.",
-                "type": "string"
-              },
-              {
-                "const": "dollars",
-                "description": "Signed and compact: `+$1.84B`.",
-                "type": "string"
-              }
-            ]
-          },
-          "ProductColumn": {
+          "ColumnRead": {
             "additionalProperties": false,
             "description": "One column of a product's rows.",
             "properties": {
@@ -51734,59 +51720,7 @@
             ],
             "type": "object"
           },
-          "ProductRead": {
-            "additionalProperties": false,
-            "description": "A product read: `GET /get/<product>` with these words.",
-            "properties": {
-              "product": {
-                "description": "Its word, `bars` or `<plugin>.<name>`.",
-                "type": "string"
-              },
-              "words": {
-                "additionalProperties": {
-                  "type": "string"
-                },
-                "default": {},
-                "description": "Its query words, `symbols` among them, each as the query string carries it.",
-                "type": "object"
-              }
-            },
-            "required": [
-              "product"
-            ],
-            "type": "object"
-          },
-          "Sort": {
-            "additionalProperties": false,
-            "description": "A sort on one column.",
-            "properties": {
-              "column": {
-                "type": "string"
-              },
-              "dir": {
-                "$ref": "#/$defs/Dir"
-              }
-            },
-            "required": [
-              "column",
-              "dir"
-            ],
-            "type": "object"
-          },
-          "StoredTable": {
-            "additionalProperties": false,
-            "description": "A stored table, `GET /read/desk/<id>/tables/<table>`.",
-            "properties": {
-              "table": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "table"
-            ],
-            "type": "object"
-          },
-          "TableColumn": {
+          "DrawnColumn": {
             "additionalProperties": false,
             "description": "One drawn column.",
             "properties": {
@@ -51820,6 +51754,103 @@
             ],
             "type": "object"
           },
+          "Format": {
+            "description": "How a cell prints.",
+            "oneOf": [
+              {
+                "enum": [
+                  "price",
+                  "ratio",
+                  "int",
+                  "date",
+                  "text"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "percent",
+                "description": "A value already in percent: `7.14` is `7.14%`.",
+                "type": "string"
+              },
+              {
+                "const": "fraction",
+                "description": "A part of one as a percent: `0.0714` is `7.14%`, as `implied_move` is served.",
+                "type": "string"
+              },
+              {
+                "const": "time",
+                "description": "HH:MM:SS in the display zone.",
+                "type": "string"
+              },
+              {
+                "const": "dollars",
+                "description": "Signed and compact: `+$1.84B`.",
+                "type": "string"
+              }
+            ]
+          },
+          "ProductRead": {
+            "additionalProperties": false,
+            "description": "A product read: `GET /get/<product>` with these words.",
+            "properties": {
+              "product": {
+                "description": "Its word, `bars` or `<plugin>.<name>`.",
+                "type": "string"
+              },
+              "words": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "default": {},
+                "description": "Its query words, `symbols` among them, each as the query string carries it.",
+                "type": "object"
+              }
+            },
+            "required": [
+              "product"
+            ],
+            "type": "object"
+          },
+          "Sort": {
+            "additionalProperties": false,
+            "description": "A sort on one column.",
+            "properties": {
+              "column": {
+                "description": "The served column's name.",
+                "type": "string"
+              },
+              "dir": {
+                "$ref": "#/$defs/SortDir"
+              }
+            },
+            "required": [
+              "column",
+              "dir"
+            ],
+            "type": "object"
+          },
+          "SortDir": {
+            "description": "A sort's direction.",
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "type": "string"
+          },
+          "StoredTable": {
+            "additionalProperties": false,
+            "description": "A stored table, `GET /read/desk/<id>/tables/<table>`.",
+            "properties": {
+              "table": {
+                "description": "Its id.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "table"
+            ],
+            "type": "object"
+          },
           "TableSource": {
             "anyOf": [
               {
@@ -51842,14 +51873,14 @@
             "default": [],
             "description": "Drawn in order; empty, every served column in its order.",
             "items": {
-              "$ref": "#/$defs/TableColumn"
+              "$ref": "#/$defs/DrawnColumn"
             },
             "type": "array"
           },
           "line": {
             "anyOf": [
               {
-                "$ref": "#/$defs/ProductColumn"
+                "$ref": "#/$defs/ColumnRead"
               },
               {
                 "type": "null"
@@ -51958,12 +51989,14 @@
             "additionalProperties": false,
             "properties": {
               "columns": {
+                "description": "The served columns drawn, by name, in order.",
                 "items": {
                   "type": "string"
                 },
                 "type": "array"
               },
               "product": {
+                "description": "Its word, `bars` or `<plugin>.<name>`.",
                 "type": "string"
               },
               "words": {
@@ -51971,6 +52004,7 @@
                   "type": "string"
                 },
                 "default": {},
+                "description": "Its query words, `symbols` among them, each as the query string carries it.",
                 "type": "object"
               }
             },
@@ -52000,6 +52034,7 @@
               },
               "table": {
                 "default": null,
+                "description": "The table it was run over, `GET /read/desk/<id>/tables/<table>`, drawn\nabove the whole card.",
                 "type": [
                   "string",
                   "null"
@@ -52045,18 +52080,61 @@
       "readiness": [],
       "schema": {
         "$defs": {
+          "DrawnColumn": {
+            "additionalProperties": false,
+            "description": "One drawn column.",
+            "properties": {
+              "column": {
+                "description": "The served column's name.",
+                "type": "string"
+              },
+              "format": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Format"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "How its cells print; by the column's unit when unset."
+              },
+              "label": {
+                "default": null,
+                "description": "Its head; the column's name when unset.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "column"
+            ],
+            "type": "object"
+          },
           "Format": {
             "description": "How a cell prints.",
             "oneOf": [
               {
                 "enum": [
                   "price",
-                  "percent",
                   "ratio",
                   "int",
                   "date",
                   "text"
                 ],
+                "type": "string"
+              },
+              {
+                "const": "percent",
+                "description": "A value already in percent: `7.14` is `7.14%`.",
+                "type": "string"
+              },
+              {
+                "const": "fraction",
+                "description": "A part of one as a percent: `0.0714` is `7.14%`, as `implied_move` is served.",
                 "type": "string"
               },
               {
@@ -52078,7 +52156,7 @@
               "aside": {
                 "anyOf": [
                   {
-                    "$ref": "#/$defs/TableColumn"
+                    "$ref": "#/$defs/DrawnColumn"
                   },
                   {
                     "type": "null"
@@ -52090,14 +52168,14 @@
               "columns": {
                 "description": "Price columns of its latest row, a mark each, labelled by `label`, else by the price.",
                 "items": {
-                  "$ref": "#/$defs/TableColumn"
+                  "$ref": "#/$defs/DrawnColumn"
                 },
                 "type": "array"
               },
               "foot": {
                 "anyOf": [
                   {
-                    "$ref": "#/$defs/TableColumn"
+                    "$ref": "#/$defs/DrawnColumn"
                   },
                   {
                     "type": "null"
@@ -52170,40 +52248,6 @@
             },
             "required": [
               "product",
-              "column"
-            ],
-            "type": "object"
-          },
-          "TableColumn": {
-            "additionalProperties": false,
-            "description": "One drawn column.",
-            "properties": {
-              "column": {
-                "description": "The served column's name.",
-                "type": "string"
-              },
-              "format": {
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/Format"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "default": null,
-                "description": "How its cells print; by the column's unit when unset."
-              },
-              "label": {
-                "default": null,
-                "description": "Its head; the column's name when unset.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "required": [
               "column"
             ],
             "type": "object"
@@ -52289,6 +52333,7 @@
                 "type": "string"
               },
               "label": {
+                "description": "The level's name.",
                 "type": "string"
               },
               "product": {
@@ -52296,7 +52341,7 @@
                 "type": "string"
               },
               "tone": {
-                "$ref": "#/$defs/Tone"
+                "$ref": "#/$defs/LevelTone"
               },
               "words": {
                 "additionalProperties": {
@@ -52323,6 +52368,7 @@
                 "type": "string"
               },
               "label": {
+                "description": "The level's name.",
                 "type": "string"
               },
               "output": {
@@ -52330,7 +52376,7 @@
                 "type": "string"
               },
               "tone": {
-                "$ref": "#/$defs/Tone"
+                "$ref": "#/$defs/LevelTone"
               }
             },
             "required": [
@@ -52341,7 +52387,18 @@
             ],
             "type": "object"
           },
-          "Level": {
+          "LevelTone": {
+            "description": "A level's swatch colour.",
+            "enum": [
+              "up",
+              "down",
+              "accent",
+              "blue",
+              "muted"
+            ],
+            "type": "string"
+          },
+          "PaneLevel": {
             "anyOf": [
               {
                 "$ref": "#/$defs/ColumnLevel",
@@ -52353,17 +52410,6 @@
               }
             ],
             "description": "One level: a product's column, or a chart binding's output."
-          },
-          "Tone": {
-            "description": "A level's swatch colour.",
-            "enum": [
-              "up",
-              "down",
-              "accent",
-              "blue",
-              "muted"
-            ],
-            "type": "string"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -52379,7 +52425,7 @@
           "levels": {
             "description": "One to twelve levels.",
             "items": {
-              "$ref": "#/$defs/Level"
+              "$ref": "#/$defs/PaneLevel"
             },
             "maxItems": 12,
             "minItems": 1,
@@ -52402,6 +52448,1328 @@
         "type": "object"
       },
       "title": "Levels",
+      "uses": [],
+      "version": "0.1.0"
+    },
+    {
+      "about": "Figures, tables and charts your agent lays out over live data, with controls to change them.",
+      "forkable": false,
+      "id": "taji.view",
+      "kind": "pane",
+      "needs": [],
+      "origin": "taji",
+      "plugin": "taji",
+      "readiness": [],
+      "schema": {
+        "$defs": {
+          "DrawnColumn": {
+            "additionalProperties": false,
+            "description": "One drawn column.",
+            "properties": {
+              "column": {
+                "description": "The served column's name.",
+                "type": "string"
+              },
+              "format": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Format"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "How its cells print; by the column's unit when unset."
+              },
+              "label": {
+                "default": null,
+                "description": "Its head; the column's name when unset.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "column"
+            ],
+            "type": "object"
+          },
+          "Format": {
+            "description": "How a cell prints.",
+            "oneOf": [
+              {
+                "enum": [
+                  "price",
+                  "ratio",
+                  "int",
+                  "date",
+                  "text"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "percent",
+                "description": "A value already in percent: `7.14` is `7.14%`.",
+                "type": "string"
+              },
+              {
+                "const": "fraction",
+                "description": "A part of one as a percent: `0.0714` is `7.14%`, as `implied_move` is served.",
+                "type": "string"
+              },
+              {
+                "const": "time",
+                "description": "HH:MM:SS in the display zone.",
+                "type": "string"
+              },
+              {
+                "const": "dollars",
+                "description": "Signed and compact: `+$1.84B`.",
+                "type": "string"
+              }
+            ]
+          },
+          "LevelTone": {
+            "description": "A level's swatch colour.",
+            "enum": [
+              "up",
+              "down",
+              "accent",
+              "blue",
+              "muted"
+            ],
+            "type": "string"
+          },
+          "Marks": {
+            "additionalProperties": false,
+            "description": "A product's latest row as marks on a profile's price axis.",
+            "properties": {
+              "aside": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/DrawnColumn"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "A second figure of that row, right-aligned in the foot after `foot`'s."
+              },
+              "columns": {
+                "description": "Price columns of its latest row, a mark each, labelled by `label`, else by the price.",
+                "items": {
+                  "$ref": "#/$defs/DrawnColumn"
+                },
+                "type": "array"
+              },
+              "foot": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/DrawnColumn"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "One column of that row, printed in the foot."
+              },
+              "product": {
+                "description": "Its word, `<plugin>.<name>`.",
+                "type": "string"
+              },
+              "words": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "default": {},
+                "description": "Its query words, `symbols` among them.",
+                "type": "object"
+              }
+            },
+            "required": [
+              "product",
+              "columns"
+            ],
+            "type": "object"
+          },
+          "ParamValue": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "format": "double",
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "description": "A param's value."
+          },
+          "ProductRead": {
+            "additionalProperties": false,
+            "description": "A product read: `GET /get/<product>` with these words.",
+            "properties": {
+              "product": {
+                "description": "Its word, `bars` or `<plugin>.<name>`.",
+                "type": "string"
+              },
+              "words": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "default": {},
+                "description": "Its query words, `symbols` among them, each as the query string carries it.",
+                "type": "object"
+              }
+            },
+            "required": [
+              "product"
+            ],
+            "type": "object"
+          },
+          "ProfileLine": {
+            "additionalProperties": false,
+            "description": "A profile product's list column drawn as a line against its `price` list.",
+            "properties": {
+              "column": {
+                "description": "The list column drawn.",
+                "type": "string"
+              },
+              "product": {
+                "description": "Its word, `<plugin>.<name>`; the latest row holds a `price` list, ascending, beside `column`.",
+                "type": "string"
+              },
+              "words": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "default": {},
+                "description": "Its query words, `symbols` among them.",
+                "type": "object"
+              }
+            },
+            "required": [
+              "product",
+              "column"
+            ],
+            "type": "object"
+          },
+          "RowColumn": {
+            "additionalProperties": false,
+            "description": "A column of the enclosing `repeat`'s row.",
+            "properties": {
+              "column": {
+                "description": "The served column's name.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "column"
+            ],
+            "type": "object"
+          },
+          "Sort": {
+            "additionalProperties": false,
+            "description": "A sort on one column.",
+            "properties": {
+              "column": {
+                "description": "The served column's name.",
+                "type": "string"
+              },
+              "dir": {
+                "$ref": "#/$defs/SortDir"
+              }
+            },
+            "required": [
+              "column",
+              "dir"
+            ],
+            "type": "object"
+          },
+          "SortDir": {
+            "description": "A sort's direction.",
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "type": "string"
+          },
+          "StackDir": {
+            "description": "Which way a `stack` runs.",
+            "enum": [
+              "column",
+              "row"
+            ],
+            "type": "string"
+          },
+          "ViewAction": {
+            "description": "What a press does. None sends a message or an order: `ask_draft` and\n`stage_draft` leave a draft for the person to send.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "Sets a param.",
+                "properties": {
+                  "param": {
+                    "description": "The param's name.",
+                    "type": "string"
+                  },
+                  "type": {
+                    "const": "set_param",
+                    "type": "string"
+                  },
+                  "value": {
+                    "$ref": "#/$defs/ParamValue",
+                    "description": "One the param takes."
+                  }
+                },
+                "required": [
+                  "type",
+                  "param",
+                  "value"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Moves the chart to a symbol.",
+                "properties": {
+                  "symbol": {
+                    "$ref": "#/$defs/ViewSymbol"
+                  },
+                  "type": {
+                    "const": "set_symbol",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "symbol"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Fills the agent's composer.",
+                "properties": {
+                  "text": {
+                    "description": "What it says.",
+                    "type": "string"
+                  },
+                  "type": {
+                    "const": "ask_draft",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "text"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Fills the ticket.",
+                "properties": {
+                  "price": {
+                    "default": null,
+                    "description": "The entry price, a decimal above zero, or `$<param>` of a `number` param.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "qty": {
+                    "default": null,
+                    "description": "A decimal above zero, or `$<param>` of a `number` param.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "side": {
+                    "$ref": "#/$defs/ViewSide"
+                  },
+                  "symbol": {
+                    "$ref": "#/$defs/ViewSymbol"
+                  },
+                  "type": {
+                    "const": "stage_draft",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "symbol",
+                  "side"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "ViewBinding": {
+            "additionalProperties": false,
+            "description": "One figure: a column of a product's latest row, or of the row the enclosing `repeat` is at.",
+            "properties": {
+              "column": {
+                "description": "The served column's name.",
+                "type": "string"
+              },
+              "product": {
+                "default": null,
+                "description": "Its word, `bars` or `<plugin>.<name>`; the `repeat`'s row when unset.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "words": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "default": {},
+                "description": "Its query words, `symbols` among them; `$<param>` in one is that param's value.",
+                "type": "object"
+              }
+            },
+            "required": [
+              "column"
+            ],
+            "type": "object"
+          },
+          "ViewFigure": {
+            "additionalProperties": false,
+            "description": "One figure of a `text`.",
+            "properties": {
+              "format": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Format"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "How it prints; as served when unset."
+              },
+              "value": {
+                "$ref": "#/$defs/ViewBinding"
+              }
+            },
+            "required": [
+              "value"
+            ],
+            "type": "object"
+          },
+          "ViewLevel": {
+            "additionalProperties": false,
+            "description": "One named price of a view's `levels` or `candles`.",
+            "properties": {
+              "label": {
+                "description": "The price's name.",
+                "type": "string"
+              },
+              "tone": {
+                "$ref": "#/$defs/LevelTone"
+              },
+              "value": {
+                "$ref": "#/$defs/ViewBinding"
+              }
+            },
+            "required": [
+              "label",
+              "tone",
+              "value"
+            ],
+            "type": "object"
+          },
+          "ViewNode": {
+            "description": "One part of a view.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "Its children in a line.",
+                "properties": {
+                  "children": {
+                    "items": {
+                      "$ref": "#/$defs/ViewNode"
+                    },
+                    "type": "array"
+                  },
+                  "dir": {
+                    "$ref": "#/$defs/StackDir",
+                    "default": "column"
+                  },
+                  "type": {
+                    "const": "stack",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "children"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Its children in columns.",
+                "properties": {
+                  "children": {
+                    "items": {
+                      "$ref": "#/$defs/ViewNode"
+                    },
+                    "type": "array"
+                  },
+                  "columns": {
+                    "default": null,
+                    "description": "As many as fit when unset.",
+                    "format": "uint8",
+                    "maximum": 12,
+                    "minimum": 1,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "type": {
+                    "const": "grid",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "children"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Its children on a card.",
+                "properties": {
+                  "action": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/ViewAction"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "What a press does."
+                  },
+                  "children": {
+                    "items": {
+                      "$ref": "#/$defs/ViewNode"
+                    },
+                    "type": "array"
+                  },
+                  "title": {
+                    "default": null,
+                    "description": "Its heading; none when unset.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "type": {
+                    "const": "card",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "children"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Its children under a heading.",
+                "properties": {
+                  "children": {
+                    "items": {
+                      "$ref": "#/$defs/ViewNode"
+                    },
+                    "type": "array"
+                  },
+                  "title": {
+                    "description": "The heading.",
+                    "type": "string"
+                  },
+                  "type": {
+                    "const": "section",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "title",
+                  "children"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Sets a `number` param that has both bounds.",
+                "properties": {
+                  "label": {
+                    "default": null,
+                    "description": "The control's words; the param's name when unset.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "param": {
+                    "description": "The param's name.",
+                    "type": "string"
+                  },
+                  "type": {
+                    "const": "slider",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "param"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Sets a `number` param.",
+                "properties": {
+                  "label": {
+                    "default": null,
+                    "description": "The control's words; the param's name when unset.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "param": {
+                    "description": "The param's name.",
+                    "type": "string"
+                  },
+                  "type": {
+                    "const": "number_input",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "param"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Sets a `select` param.",
+                "properties": {
+                  "label": {
+                    "default": null,
+                    "description": "The control's words; the param's name when unset.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "param": {
+                    "description": "The param's name.",
+                    "type": "string"
+                  },
+                  "type": {
+                    "const": "segmented",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "param"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Sets a `toggle` param.",
+                "properties": {
+                  "label": {
+                    "default": null,
+                    "description": "The control's words; the param's name when unset.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "param": {
+                    "description": "The param's name.",
+                    "type": "string"
+                  },
+                  "type": {
+                    "const": "switch",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "param"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Sets a `symbol` param from Taji's symbol search.",
+                "properties": {
+                  "label": {
+                    "default": null,
+                    "description": "The control's words; the param's name when unset.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "param": {
+                    "description": "The param's name.",
+                    "type": "string"
+                  },
+                  "type": {
+                    "const": "symbol_input",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "param"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A paragraph with live figures in it.",
+                "properties": {
+                  "figures": {
+                    "additionalProperties": {
+                      "$ref": "#/$defs/ViewFigure"
+                    },
+                    "default": {},
+                    "description": "At most 8, each by the name the text's braces hold.",
+                    "maxProperties": 8,
+                    "type": "object"
+                  },
+                  "text": {
+                    "description": "At most 500 characters: `{<name>}` prints that figure, `$<param>` that param as its control shows it.",
+                    "maxLength": 500,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "type": {
+                    "const": "text",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "text"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A labelled figure.",
+                "properties": {
+                  "action": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/ViewAction"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "What a press does."
+                  },
+                  "delta": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/ViewBinding"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "A signed figure beside it."
+                  },
+                  "delta_format": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/Format"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null
+                  },
+                  "format": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/Format"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "How it prints; as served when unset."
+                  },
+                  "label": {
+                    "description": "What the figure is.",
+                    "type": "string"
+                  },
+                  "type": {
+                    "const": "stat",
+                    "type": "string"
+                  },
+                  "value": {
+                    "$ref": "#/$defs/ViewBinding"
+                  }
+                },
+                "required": [
+                  "type",
+                  "label",
+                  "value"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A bare figure that flashes as it moves.",
+                "properties": {
+                  "action": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/ViewAction"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "What a press does."
+                  },
+                  "format": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/Format"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "How it prints; as served when unset."
+                  },
+                  "type": {
+                    "const": "tick",
+                    "type": "string"
+                  },
+                  "value": {
+                    "$ref": "#/$defs/ViewBinding"
+                  }
+                },
+                "required": [
+                  "type",
+                  "value"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A product's rows.",
+                "properties": {
+                  "columns": {
+                    "default": [],
+                    "description": "Drawn in order; empty, every served column in its order.",
+                    "items": {
+                      "$ref": "#/$defs/DrawnColumn"
+                    },
+                    "type": "array"
+                  },
+                  "sort": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/Sort"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "The order rows are drawn in; `null`, as served."
+                  },
+                  "source": {
+                    "$ref": "#/$defs/ProductRead"
+                  },
+                  "type": {
+                    "const": "table",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "source"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A spread's profit and loss by price.",
+                "properties": {
+                  "source": {
+                    "$ref": "#/$defs/ProductRead",
+                    "description": "`options/payoff`, `GET /read/options/payoff` with these words."
+                  },
+                  "type": {
+                    "const": "payoff",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "source"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Implied volatility by strike, a line an expiry.",
+                "properties": {
+                  "source": {
+                    "$ref": "#/$defs/ProductRead",
+                    "description": "`options/surface`, `GET /read/options/surface` with these words."
+                  },
+                  "type": {
+                    "const": "smile",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "source"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Implied volatility by strike and expiry.",
+                "properties": {
+                  "source": {
+                    "$ref": "#/$defs/ProductRead",
+                    "description": "`options/surface`, `GET /read/options/surface` with these words."
+                  },
+                  "type": {
+                    "const": "surface",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "source"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Columns drawn as lines over one symbol's rows of a product, as served.",
+                "properties": {
+                  "columns": {
+                    "items": {
+                      "$ref": "#/$defs/DrawnColumn"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "source": {
+                    "$ref": "#/$defs/ProductRead"
+                  },
+                  "type": {
+                    "const": "paths",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "source",
+                  "columns"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "One column's values over a product's rows, counted in bins.",
+                "properties": {
+                  "column": {
+                    "description": "The served column's name.",
+                    "type": "string"
+                  },
+                  "source": {
+                    "$ref": "#/$defs/ProductRead"
+                  },
+                  "type": {
+                    "const": "histogram",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "source",
+                  "column"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A product's latest row as bars by price, as a `taji.profile` pane draws it.",
+                "properties": {
+                  "columns": {
+                    "description": "One or two list columns: the first drawn left of the price axis, the second right.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "maxItems": 2,
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "line": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/ProfileLine"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null
+                  },
+                  "marks": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/Marks"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null
+                  },
+                  "source": {
+                    "$ref": "#/$defs/ProductRead",
+                    "description": "A product whose latest row holds a `price` list, ascending, beside list columns."
+                  },
+                  "type": {
+                    "const": "profile",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "source",
+                  "columns"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Named prices and their distance from `price`.",
+                "properties": {
+                  "levels": {
+                    "items": {
+                      "$ref": "#/$defs/ViewLevel"
+                    },
+                    "maxItems": 12,
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "price": {
+                    "$ref": "#/$defs/ViewBinding"
+                  },
+                  "type": {
+                    "const": "levels",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "price",
+                  "levels"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "One symbol's bars as candles.",
+                "properties": {
+                  "levels": {
+                    "default": [],
+                    "description": "Prices drawn as lines across them, at most 4.",
+                    "items": {
+                      "$ref": "#/$defs/ViewLevel"
+                    },
+                    "maxItems": 4,
+                    "type": "array"
+                  },
+                  "source": {
+                    "$ref": "#/$defs/ProductRead",
+                    "description": "`bars` of one symbol, `GET /get/bars` with these words."
+                  },
+                  "type": {
+                    "const": "candles",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "source"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "`template` once a row of a product.",
+                "properties": {
+                  "source": {
+                    "$ref": "#/$defs/ProductRead"
+                  },
+                  "template": {
+                    "$ref": "#/$defs/ViewNode",
+                    "description": "Its bindings that name no product read the row."
+                  },
+                  "type": {
+                    "const": "repeat",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "source",
+                  "template"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "ViewOption": {
+            "additionalProperties": false,
+            "description": "One choice of a `select` param.",
+            "properties": {
+              "label": {
+                "default": null,
+                "description": "What the control shows; the value when unset.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "value": {
+                "description": "What the param becomes.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "value"
+            ],
+            "type": "object"
+          },
+          "ViewParam": {
+            "description": "A named value: a word of a read, or a `text`, spells it `$<name>`.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "A `slider`'s, which needs both bounds, or a `number_input`'s.",
+                "properties": {
+                  "default": {
+                    "description": "Its value now.",
+                    "format": "double",
+                    "type": "number"
+                  },
+                  "max": {
+                    "default": null,
+                    "description": "The most it takes.",
+                    "format": "double",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "min": {
+                    "default": null,
+                    "description": "The least it takes.",
+                    "format": "double",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "step": {
+                    "default": null,
+                    "description": "Above zero.",
+                    "format": "double",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "type": {
+                    "const": "number",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "default"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A `segmented`'s.",
+                "properties": {
+                  "default": {
+                    "description": "Its value now, one of the options'.",
+                    "type": "string"
+                  },
+                  "options": {
+                    "items": {
+                      "$ref": "#/$defs/ViewOption"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "type": {
+                    "const": "select",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "default",
+                  "options"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A `switch`'s: `true` or `false` in a word.",
+                "properties": {
+                  "default": {
+                    "description": "Its value now.",
+                    "type": "boolean"
+                  },
+                  "type": {
+                    "const": "toggle",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "default"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A `symbol_input`'s: any one item.",
+                "properties": {
+                  "default": {
+                    "description": "Its value now, an item as `equity:SPY`.",
+                    "type": "string"
+                  },
+                  "type": {
+                    "const": "symbol",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "default"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "ViewSide": {
+            "description": "A staged draft's side.",
+            "enum": [
+              "buy",
+              "sell"
+            ],
+            "type": "string"
+          },
+          "ViewSymbol": {
+            "anyOf": [
+              {
+                "description": "An item, `equity:SPY`, or `$<param>` of a `symbol` or `select` param.",
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/RowColumn",
+                "description": "The item in a column of the enclosing `repeat`'s row."
+              }
+            ],
+            "description": "The symbol an action names."
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "A `taji.view` pane's props: a tree of parts over kernel reads.",
+        "properties": {
+          "params": {
+            "additionalProperties": {
+              "$ref": "#/$defs/ViewParam"
+            },
+            "default": {},
+            "description": "Each named value a control sets, by name: a lowercase letter or `_`, then those and digits.",
+            "type": "object"
+          },
+          "root": {
+            "$ref": "#/$defs/ViewNode"
+          },
+          "title": {
+            "default": null,
+            "description": "The head's words; the kind's label when unset.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "v": {
+            "default": null,
+            "description": "The version of this shape; 1 when unset.",
+            "format": "uint32",
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "root"
+        ],
+        "title": "ViewProps",
+        "type": "object"
+      },
+      "title": "View",
       "uses": [],
       "version": "0.1.0"
     },
@@ -52569,6 +53937,10 @@
               "integer",
               "string"
             ]
+          },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
           },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
@@ -52822,6 +54194,10 @@
               "integer",
               "string"
             ]
+          },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
           },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
@@ -53087,6 +54463,12 @@
           "nullable": true,
           "type": "Timestamp(µs, \"UTC\")",
           "watch": true
+        },
+        {
+          "name": "computed",
+          "nullable": false,
+          "type": "List(Utf8)",
+          "watch": false
         }
       ],
       "id": "quotes",
@@ -53151,13 +54533,14 @@
             {
               "product": "quotes",
               "providers": [
+                "fmp",
                 "massive"
               ],
               "span": "now"
             }
           ],
-          "sentence": "Needs quotes on forex: link Massive",
-          "short": "Needs a source · Massive"
+          "sentence": "Needs quotes on forex: link Financial Modeling Prep or Massive",
+          "short": "Needs a source · Financial Modeling Prep, Massive"
         }
       ],
       "schema": {
@@ -53169,6 +54552,10 @@
               "integer",
               "string"
             ]
+          },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
           },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
@@ -53436,6 +54823,10 @@
               "0",
               "1"
             ],
+            "type": "string"
+          },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
             "type": "string"
           },
           "class": {
@@ -53986,6 +55377,10 @@
               "string"
             ]
           },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
             "enum": [
@@ -54044,7 +55439,7 @@
             "type": "integer"
           },
           "period": {
-            "description": "A named span: `chains`' expiries (`this_week`, `this_month`, `next_30_days`, …), a `statistics` or `filings` period.",
+            "description": "A named span: `chains`' expiries (`this_week`, `this_month`, `next_30_days`, …), a `statistics` or `filings` period, or `estimates`' `annual` or `quarterly` (both without it).",
             "type": "string"
           },
           "provider": {
@@ -54263,6 +55658,10 @@
               "string"
             ]
           },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
             "enum": [
@@ -54465,6 +55864,10 @@
               "integer",
               "string"
             ]
+          },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
           },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
@@ -54676,6 +56079,10 @@
               "integer",
               "string"
             ]
+          },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
           },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
@@ -54895,6 +56302,10 @@
               "integer",
               "string"
             ]
+          },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
           },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
@@ -55125,6 +56536,10 @@
               "string"
             ]
           },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
             "enum": [
@@ -55334,6 +56749,10 @@
               "string"
             ]
           },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
             "enum": [
@@ -55373,7 +56792,7 @@
             "type": "integer"
           },
           "period": {
-            "description": "A named span: `chains`' expiries (`this_week`, `this_month`, `next_30_days`, …), a `statistics` or `filings` period.",
+            "description": "A named span: `chains`' expiries (`this_week`, `this_month`, `next_30_days`, …), a `statistics` or `filings` period, or `estimates`' `annual` or `quarterly` (both without it).",
             "type": "string"
           },
           "provider": {
@@ -55512,6 +56931,10 @@
               "integer",
               "string"
             ]
+          },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
           },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
@@ -55774,6 +57197,10 @@
               "string"
             ]
           },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
             "enum": [
@@ -56009,6 +57436,10 @@
               "string"
             ]
           },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
             "enum": [
@@ -56221,6 +57652,10 @@
               "string"
             ]
           },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
             "enum": [
@@ -56414,6 +57849,10 @@
               "string"
             ]
           },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
             "enum": [
@@ -56576,13 +58015,14 @@
             {
               "product": "political_trades",
               "providers": [
+                "fmp",
                 "robinhood-agentic"
               ],
               "span": "history"
             }
           ],
-          "sentence": "Needs politician trades on equities: link Robinhood",
-          "short": "Needs a source · Robinhood"
+          "sentence": "Needs politician trades on equities: link Financial Modeling Prep or Robinhood",
+          "short": "Needs a source · Financial Modeling Prep, Robinhood"
         }
       ],
       "schema": {
@@ -56594,6 +58034,10 @@
               "integer",
               "string"
             ]
+          },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
           },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
@@ -56669,6 +58113,523 @@
         "type": "object"
       },
       "title": "Politician trades",
+      "uses": []
+    },
+    {
+      "about": "Analysts' revenue, profit and EPS estimates for the quarters and years ahead.",
+      "columns": [
+        {
+          "name": "symbol",
+          "nullable": false,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "item",
+          "nullable": false,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "knowable_utc",
+          "nullable": false,
+          "type": "Int64",
+          "watch": false
+        },
+        {
+          "name": "period",
+          "nullable": false,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "period_end_date",
+          "nullable": false,
+          "type": "Date32",
+          "watch": false
+        },
+        {
+          "name": "fiscal_year",
+          "nullable": true,
+          "type": "Int64",
+          "watch": false
+        },
+        {
+          "name": "fiscal_quarter",
+          "nullable": true,
+          "type": "Int64",
+          "watch": false
+        },
+        {
+          "name": "line",
+          "nullable": false,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "low",
+          "nullable": true,
+          "type": "Decimal128(38, 10)",
+          "watch": false
+        },
+        {
+          "name": "mean",
+          "nullable": true,
+          "type": "Decimal128(38, 10)",
+          "watch": false
+        },
+        {
+          "name": "high",
+          "nullable": true,
+          "type": "Decimal128(38, 10)",
+          "watch": false
+        },
+        {
+          "name": "analysts",
+          "nullable": true,
+          "type": "Int64",
+          "watch": false
+        },
+        {
+          "name": "unit",
+          "nullable": true,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "provider",
+          "nullable": true,
+          "type": "Utf8",
+          "watch": false
+        }
+      ],
+      "id": "estimates",
+      "kind": "product",
+      "needs": [
+        {
+          "product": "estimates",
+          "span": "history"
+        }
+      ],
+      "origin": "taji",
+      "readiness": [
+        {
+          "class": "equity",
+          "missing": [],
+          "sentence": "Ready: analysts' estimates from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
+        }
+      ],
+      "schema": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "description": "Answer as of this instant: only what was knowable then.",
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
+          "class": {
+            "description": "The class read where no item names one; beside `symbols` 400.",
+            "enum": [
+              "crypto",
+              "equity",
+              "forex",
+              "future",
+              "future_option",
+              "index",
+              "option"
+            ],
+            "type": "string"
+          },
+          "cursor": {
+            "description": "A page's `cursor` metadata, alone: the next page of the read that minted it.",
+            "type": "string"
+          },
+          "period": {
+            "description": "A named span: `chains`' expiries (`this_week`, `this_month`, `next_30_days`, …), a `statistics` or `filings` period, or `estimates`' `annual` or `quarterly` (both without it).",
+            "type": "string"
+          },
+          "provider": {
+            "description": "One source alone: a provider word (`x-taji.words.provider`) or an account handle off `link.accounts`.",
+            "type": "string"
+          },
+          "refresh": {
+            "description": "`1` asks the vendor for the window whatever the store holds.",
+            "enum": [
+              "0",
+              "1"
+            ],
+            "type": "string"
+          },
+          "symbols": {
+            "description": "A comma list of items, each `kind:text`: `equity:AAPL`, `index:$SPX`, `future:ESZ26`, `continuous:ES.c.0`, `parent:ES.FUT`, `option:<OCC>`, `spread:` and its legs, `series:<table>`.",
+            "type": "string"
+          },
+          "wait": {
+            "description": "`1`: a joined read answers once every candidate is read, never `pending`.",
+            "enum": [
+              "0",
+              "1"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "symbols"
+        ],
+        "type": "object"
+      },
+      "title": "Analysts' estimates",
+      "uses": []
+    },
+    {
+      "about": "Analysts' upgrades, downgrades and price target changes.",
+      "columns": [
+        {
+          "name": "symbol",
+          "nullable": false,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "item",
+          "nullable": false,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "knowable_utc",
+          "nullable": false,
+          "type": "Int64",
+          "watch": false
+        },
+        {
+          "name": "date",
+          "nullable": true,
+          "type": "Date32",
+          "watch": false
+        },
+        {
+          "name": "firm",
+          "nullable": false,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "analyst",
+          "nullable": true,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "action",
+          "nullable": true,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "grade_from",
+          "nullable": true,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "grade_to",
+          "nullable": true,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "target_from",
+          "nullable": true,
+          "type": "Decimal128(38, 10)",
+          "watch": false
+        },
+        {
+          "name": "target_to",
+          "nullable": true,
+          "type": "Decimal128(38, 10)",
+          "watch": false
+        },
+        {
+          "name": "price_then",
+          "nullable": true,
+          "type": "Decimal128(38, 10)",
+          "watch": false
+        },
+        {
+          "name": "url",
+          "nullable": true,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "provider",
+          "nullable": true,
+          "type": "Utf8",
+          "watch": false
+        }
+      ],
+      "id": "ratings",
+      "kind": "product",
+      "needs": [
+        {
+          "product": "ratings",
+          "span": "history"
+        }
+      ],
+      "origin": "taji",
+      "readiness": [
+        {
+          "class": "equity",
+          "missing": [],
+          "sentence": "Ready: analysts' ratings from Yahoo Finance",
+          "short": "Ready · Yahoo Finance"
+        }
+      ],
+      "schema": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "description": "Answer as of this instant: only what was knowable then.",
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
+          "class": {
+            "description": "The class read where no item names one; beside `symbols` 400.",
+            "enum": [
+              "crypto",
+              "equity",
+              "forex",
+              "future",
+              "future_option",
+              "index",
+              "option"
+            ],
+            "type": "string"
+          },
+          "cursor": {
+            "description": "A page's `cursor` metadata, alone: the next page of the read that minted it.",
+            "type": "string"
+          },
+          "from": {
+            "description": "The start, inclusive: epoch seconds, a `YYYY-MM-DD` New York date, or RFC 3339.",
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
+          "limit": {
+            "description": "Rows per page (per symbol on a span, default 5,000); on a point product a top-N.",
+            "maximum": 10000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "provider": {
+            "description": "One source alone: a provider word (`x-taji.words.provider`) or an account handle off `link.accounts`.",
+            "type": "string"
+          },
+          "refresh": {
+            "description": "`1` asks the vendor for the window whatever the store holds.",
+            "enum": [
+              "0",
+              "1"
+            ],
+            "type": "string"
+          },
+          "symbols": {
+            "description": "A comma list of items, each `kind:text`: `equity:AAPL`, `index:$SPX`, `future:ESZ26`, `continuous:ES.c.0`, `parent:ES.FUT`, `option:<OCC>`, `spread:` and its legs, `series:<table>`.",
+            "type": "string"
+          },
+          "to": {
+            "description": "The end, exclusive, as `from`; a date runs through its end.",
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
+          "wait": {
+            "description": "`1`: a joined read answers once every candidate is read, never `pending`.",
+            "enum": [
+              "0",
+              "1"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "title": "Analysts' ratings",
+      "uses": []
+    },
+    {
+      "about": "A company's earnings calls, and what was said on each.",
+      "columns": [
+        {
+          "name": "symbol",
+          "nullable": false,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "item",
+          "nullable": false,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "knowable_utc",
+          "nullable": false,
+          "type": "Int64",
+          "watch": false
+        },
+        {
+          "name": "fiscal_year",
+          "nullable": true,
+          "type": "Int64",
+          "watch": false
+        },
+        {
+          "name": "fiscal_quarter",
+          "nullable": true,
+          "type": "Int64",
+          "watch": false
+        },
+        {
+          "name": "date",
+          "nullable": true,
+          "type": "Date32",
+          "watch": false
+        },
+        {
+          "name": "turn",
+          "nullable": true,
+          "type": "Int64",
+          "watch": false
+        },
+        {
+          "name": "speaker",
+          "nullable": true,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "text",
+          "nullable": true,
+          "type": "Utf8",
+          "watch": false
+        },
+        {
+          "name": "provider",
+          "nullable": true,
+          "type": "Utf8",
+          "watch": false
+        }
+      ],
+      "id": "transcripts",
+      "kind": "product",
+      "needs": [
+        {
+          "product": "transcripts",
+          "span": "history"
+        }
+      ],
+      "origin": "taji",
+      "readiness": [
+        {
+          "class": "equity",
+          "missing": [
+            {
+              "product": "transcripts",
+              "providers": [
+                "fmp"
+              ],
+              "span": "history"
+            }
+          ],
+          "sentence": "Needs earnings calls on equities: link Financial Modeling Prep",
+          "short": "Needs a source · Financial Modeling Prep"
+        }
+      ],
+      "schema": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "description": "Answer as of this instant: only what was knowable then.",
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
+          "call": {
+            "description": "One earnings call by its fiscal quarter (`2025Q3`), a row per speaker's turn; without it, the list of calls.",
+            "type": "string"
+          },
+          "class": {
+            "description": "The class read where no item names one; beside `symbols` 400.",
+            "enum": [
+              "crypto",
+              "equity",
+              "forex",
+              "future",
+              "future_option",
+              "index",
+              "option"
+            ],
+            "type": "string"
+          },
+          "cursor": {
+            "description": "A page's `cursor` metadata, alone: the next page of the read that minted it.",
+            "type": "string"
+          },
+          "provider": {
+            "description": "One source alone: a provider word (`x-taji.words.provider`) or an account handle off `link.accounts`.",
+            "type": "string"
+          },
+          "refresh": {
+            "description": "`1` asks the vendor for the window whatever the store holds.",
+            "enum": [
+              "0",
+              "1"
+            ],
+            "type": "string"
+          },
+          "symbols": {
+            "description": "A comma list of items, each `kind:text`: `equity:AAPL`, `index:$SPX`, `future:ESZ26`, `continuous:ES.c.0`, `parent:ES.FUT`, `option:<OCC>`, `spread:` and its legs, `series:<table>`.",
+            "type": "string"
+          },
+          "wait": {
+            "description": "`1`: a joined read answers once every candidate is read, never `pending`.",
+            "enum": [
+              "0",
+              "1"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "symbols"
+        ],
+        "type": "object"
+      },
+      "title": "Earnings calls",
       "uses": []
     },
     {
@@ -56832,6 +58793,10 @@
               "integer",
               "string"
             ]
+          },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
           },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
@@ -57098,6 +59063,10 @@
               "string"
             ]
           },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
             "enum": [
@@ -57133,7 +59102,7 @@
             "type": "integer"
           },
           "period": {
-            "description": "A named span: `chains`' expiries (`this_week`, `this_month`, `next_30_days`, …), a `statistics` or `filings` period.",
+            "description": "A named span: `chains`' expiries (`this_week`, `this_month`, `next_30_days`, …), a `statistics` or `filings` period, or `estimates`' `annual` or `quarterly` (both without it).",
             "type": "string"
           },
           "provider": {
@@ -57275,6 +59244,10 @@
               "integer",
               "string"
             ]
+          },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
           },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
@@ -57459,6 +59432,10 @@
               "integer",
               "string"
             ]
+          },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
           },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
@@ -57797,6 +59774,10 @@
               "integer",
               "string"
             ]
+          },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
           },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
@@ -58270,6 +60251,10 @@
               "string"
             ]
           },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
             "enum": [
@@ -58393,6 +60378,10 @@
               "string"
             ]
           },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
             "enum": [
@@ -58459,7 +60448,7 @@
       "uses": []
     },
     {
-      "about": "An index's members and their weights.",
+      "about": "An index's or a fund's members and their weights.",
       "columns": [
         {
           "name": "symbol",
@@ -58539,15 +60528,25 @@
       "origin": "taji",
       "readiness": [
         {
+          "class": "equity",
+          "missing": [],
+          "sentence": "Ready: index and fund members from SSGA",
+          "short": "Ready · SSGA"
+        },
+        {
           "class": "index",
           "missing": [],
-          "sentence": "Ready: index members from SSGA",
+          "sentence": "Ready: index and fund members from SSGA",
           "short": "Ready · SSGA"
         }
       ],
       "schema": {
         "additionalProperties": false,
         "properties": {
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
             "enum": [
@@ -58564,6 +60563,12 @@
           "cursor": {
             "description": "A page's `cursor` metadata, alone: the next page of the read that minted it.",
             "type": "string"
+          },
+          "limit": {
+            "description": "Rows per page (per symbol on a span, default 5,000); on a point product a top-N.",
+            "maximum": 10000,
+            "minimum": 1,
+            "type": "integer"
           },
           "provider": {
             "description": "One source alone: a provider word (`x-taji.words.provider`) or an account handle off `link.accounts`.",
@@ -58595,7 +60600,7 @@
         ],
         "type": "object"
       },
-      "title": "Index members",
+      "title": "Index and fund members",
       "uses": []
     },
     {
@@ -58782,6 +60787,10 @@
               "string"
             ]
           },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "class": {
             "description": "The class read where no item names one; beside `symbols` 400.",
             "enum": [
@@ -58882,6 +60891,10 @@
               "string"
             ]
           },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "countries": {
             "description": "Two-letter country codes, a comma list, any case; every one where absent.",
             "type": "string"
@@ -58934,6 +60947,10 @@
       "schema": {
         "additionalProperties": false,
         "properties": {
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "from": {
             "description": "The start, inclusive: epoch seconds, a `YYYY-MM-DD` New York date, or RFC 3339.",
             "type": [
@@ -58989,6 +61006,10 @@
               "integer",
               "string"
             ]
+          },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
           },
           "from": {
             "description": "The start, inclusive: epoch seconds, a `YYYY-MM-DD` New York date, or RFC 3339.",
@@ -59146,6 +61167,10 @@
             ],
             "type": "string"
           },
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "from": {
             "description": "The start, inclusive: epoch seconds, a `YYYY-MM-DD` New York date, or RFC 3339.",
             "type": [
@@ -59292,6 +61317,10 @@
       "schema": {
         "additionalProperties": false,
         "properties": {
+          "calc": {
+            "description": "Sums the kernel works out, `name = formula` joined by `;`, each a column the answer gains (`off_high = quotes.last / high_52w - 1`).",
+            "type": "string"
+          },
           "from": {
             "description": "The start, inclusive: epoch seconds, a `YYYY-MM-DD` New York date, or RFC 3339.",
             "type": [
@@ -59546,7 +61575,7 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs index members on indexes: no provider serves it",
+          "sentence": "Needs index and fund members on indexes: no provider serves it",
           "short": "Not available"
         },
         {
@@ -59932,18 +61961,18 @@
       "kind": "playbook",
       "needs": [
         {
-          "class": "equity",
+          "class": "index",
           "product": "statistics",
           "span": "history"
         },
         {
-          "class": "equity",
+          "class": "index",
           "fresh": "close",
           "product": "bars",
           "span": "history"
         },
         {
-          "class": "equity",
+          "class": "index",
           "fresh": "close",
           "product": "statistics",
           "span": "history"
@@ -59952,24 +61981,10 @@
       "origin": "taji",
       "readiness": [
         {
-          "class": "equity",
-          "missing": [
-            {
-              "product": "statistics",
-              "providers": [
-                "alpaca",
-                "databento",
-                "ibkr",
-                "massive",
-                "robinhood-agentic",
-                "tradestation",
-                "unusual-whales"
-              ],
-              "span": "history"
-            }
-          ],
-          "sentence": "Needs option statistics on equities: link Alpaca, Databento, Interactive Brokers, Massive, Robinhood, TradeStation or Unusual Whales",
-          "short": "Needs a source · Alpaca, Databento +5"
+          "class": "index",
+          "missing": [],
+          "sentence": "Ready: option statistics from Cboe; bars from Yahoo Finance",
+          "short": "Ready · Cboe, Yahoo Finance"
         }
       ],
       "schema": {
@@ -59982,7 +61997,7 @@
             "description": "Sessions after each like day"
           },
           "symbol": {
-            "default": "equity:SPY",
+            "default": "index:$SPX",
             "description": "The underlying"
           },
           "within": {
@@ -60036,7 +62051,7 @@
               "span": "history"
             }
           ],
-          "sentence": "Needs index members on indexes: no provider serves it",
+          "sentence": "Needs index and fund members on indexes: no provider serves it",
           "short": "Not available"
         },
         {
@@ -60093,6 +62108,20 @@
             ],
             "description": "Sessions held after each year's ranking"
           },
+          "tests": {
+            "default": {
+              "debt_to_equity": {
+                "below": 0.5
+              },
+              "profitable_years": {
+                "above": 9
+              },
+              "roe": {
+                "above": 15
+              }
+            },
+            "description": "What a name must pass to be kept; `{}` keeps every one, for names the user gave to compare"
+          },
           "top": {
             "default": 20,
             "description": "How many of the best scores each year's record holds"
@@ -60101,7 +62130,7 @@
             "default": {
               "constituents": "index:$SPX"
             },
-            "description": "The names screened: an index's members as of today, a list, or a watchlist (which no record replays yet)"
+            "description": "The names screened: an index's members as of today, the user's own (`{\"list\": [\"equity:KO\"]}`), or a watchlist (`{\"watchlist\": null}`, which no record replays yet)"
           },
           "weights": {
             "default": {
@@ -60156,7 +62185,7 @@
       "version": "0.1.0"
     },
     {
-      "about": "State Street's free daily holdings file of its SPDR S&P 500 ETF, with no account: the members of the S&P 500 and each one's weight, as of the last business day.",
+      "about": "State Street's free daily holdings files of its SPDR funds, with no account: the US-listed stocks a fund such as XLK holds and each one's weight, and off SPY's the members of the S&P 500, as of the last business day.",
       "id": "ssga",
       "kind": "plugin",
       "needs": [],
@@ -60236,6 +62265,18 @@
       "plugin": "unusual-whales",
       "readiness": [],
       "title": "Unusual Whales",
+      "uses": [],
+      "version": "0.1.0"
+    },
+    {
+      "about": "Company and market data from Financial Modeling Prep on your own API key: financial statements, analyst targets, earnings, news, insider and congressional trades, the economic calendar, and prices.",
+      "id": "fmp",
+      "kind": "plugin",
+      "needs": [],
+      "origin": "taji",
+      "plugin": "fmp",
+      "readiness": [],
+      "title": "Financial Modeling Prep",
       "uses": [],
       "version": "0.1.0"
     },

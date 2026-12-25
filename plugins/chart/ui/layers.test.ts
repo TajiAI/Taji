@@ -9,6 +9,7 @@ import type { Builder, Columns, ShaderModule } from "@taji/plugin/layer";
 import { STOCK } from "@taji/plugin/layer/stock";
 import { BUDGET_MS, NO_ROW, NOT_RECORDED, OUT_OF_BOOK, STRIKES, WINDOW, columnsOf, fresh, tipLines } from "@taji/plugin/layer";
 import {
+  LOADING_MS,
   PHONE_CUSTOM_REASON,
   SHADER_CAP,
   appendable,
@@ -44,6 +45,7 @@ import {
   pickAt,
   projected,
   boxTexts,
+  readingText,
   refusedBy,
   shapedBy,
   shaderOffText,
@@ -269,6 +271,15 @@ test("a stream is refused by an error frame or a status carrying an error, and a
   expect(refusedBy({ type: "rows", id: "l1", seq: 1 } as unknown as Frame)).toBeUndefined();
 });
 
+test("a plugin's refusal is its own sentence, without the id, status and code the kernel leads it with", () => {
+  const reason = "taji-gex: 409 not_quoted: This symbol's options have no quotes right now.";
+  expect(refusedBy({ type: "error", id: "g1", seq: 1, error: { reason } } as unknown as Frame)).toBe("This symbol's options have no quotes right now.");
+});
+
+test("a layer says what it reads, off the kernel's Ready sentence", () => {
+  expect(["Ready: option chains from Yahoo Finance", "mine@2: Ready: bars from Alpaca", "Ready", undefined].map(readingText)).toEqual(["Reading option chains from Yahoo Finance…", "Reading bars from Alpaca…", "Reading its data…", "Reading its data…"]);
+});
+
 test("an axis tag's code: two words' initials, one word's first letter and the consonant after it, a letter and its number whole", () => {
   expect(["flip", "call_wall", "put_wall", "magnet", "max_pain", "spot"].map(codeOf)).toEqual(["FL", "CW", "PW", "MG", "MP", "SP"]);
   expect(["p10", "p25", "median", "p75", "p90"].map(codeOf)).toEqual(["P10", "P25", "MD", "P75", "P90"]);
@@ -335,11 +346,39 @@ function held(symbol: string, kind: Kind) {
   const shown = () => layerData(read);
   const column = (name: string) => [...(shown().columns as unknown as Record<string, Float64Array>)[name]!];
   const say = (header: Record<string, unknown>) => hear!.frame({ ...header, id: ask.id, seq: 1 } as unknown as Frame, null);
-  return { read, stop, stream: (t: Uint8Array) => push(ask.id, t), answer: (t: Uint8Array) => push(got.id, t), push, say, shown, column };
+  const refuse = (reason: string) => hear!.frame({ type: "error", id: got.id, seq: 1, error: { reason } } as unknown as Frame, null);
+  return { read, stop, stream: (t: Uint8Array) => push(ask.id, t), answer: (t: Uint8Array) => push(got.id, t), refuse, push, say, shown, column };
 }
 /** Rows at `[ts_utc s, v, forming]`, as an `every` read or stream frames them. */
 const slices = (...rows: [number, number, boolean][]) => tableToIPC(tableFromArrays({ ts_utc: Float64Array.from(rows, ([t]) => t), v: Float64Array.from(rows, ([, v]) => v), forming: rows.map(([, , f]) => f) }));
 const CELLS: Kind = { shape: "cells", columns: ["ts_utc", "v"], streams: true };
+
+test("a layer waits from 100 ms into its first read until that read answers, is refused or a row streams", () => {
+  jest.useFakeTimers();
+  try {
+    const waits = (symbol: string, end: (one: ReturnType<typeof held>) => void) => {
+      const one = held(symbol, CELLS);
+      const seen = [one.shown().waiting];
+      jest.advanceTimersByTime(LOADING_MS);
+      seen.push(one.shown().waiting);
+      end(one);
+      seen.push(one.shown().waiting);
+      one.answer(slices());
+      one.stop();
+      return seen;
+    };
+    expect(waits("W1", (one) => one.answer(slices()))).toEqual([false, true, false]);
+    expect(waits("W2", (one) => one.stream(slices([OPEN, 1, false])))).toEqual([false, true, false]);
+    expect(waits("W3", (one) => one.refuse("no quotes"))).toEqual([false, true, false]);
+    const quick = held("W4", CELLS);
+    quick.answer(slices());
+    jest.advanceTimersByTime(LOADING_MS);
+    expect(quick.shown().waiting).toBe(false);
+    quick.stop();
+  } finally {
+    jest.useRealTimers();
+  }
+});
 
 test("a string column reaches the builders' rows beside the numbers, \"\" where null; a string list stays out", () => {
   const one = held("H0", CELLS);

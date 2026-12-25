@@ -9,7 +9,7 @@ import Act from "@taji/kit/ui/Act";
 import { within, type Point } from "@taji/kit/ui/drag";
 import Float from "@taji/kit/ui/Float";
 import IconAct from "@taji/kit/ui/IconAct";
-import { PopoverPop } from "@taji/kit/ui/Pop";
+import { PopoverPop, PopoverTrigger } from "@taji/kit/ui/Pop";
 import { Updown } from "@taji/kit/ui/Select";
 import { LiveOrb } from "../shell/Orb";
 import { Dots } from "./Dots";
@@ -192,7 +192,7 @@ function Speed() {
   const named = useId();
   return (
     <Popover.Root>
-      <Popover.Trigger className="select vb-speed" data-eid="agent.voice.speed" aria-labelledby={`${named}-word ${named}-shown`} data-tip="Voice speed">
+      <PopoverTrigger className="select vb-speed" data-eid="agent.voice.speed" aria-labelledby={`${named}-word ${named}-shown`} data-tip="Voice speed">
         <span id={`${named}-word`} hidden>
           Voice speed
         </span>
@@ -200,7 +200,7 @@ function Speed() {
           {word}
         </span>
         <Updown />
-      </Popover.Trigger>
+      </PopoverTrigger>
       <PopoverPop side="top" align="end" className="vb-speeds" data-eid="agent.voice.speed.pop">
         <div className="vb-speeds-head">
           <Popover.Title className="vb-speeds-title">Voice speed</Popover.Title>

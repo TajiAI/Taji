@@ -27,9 +27,21 @@ use super::Batch;
 /// reply.
 ///
 /// # Errors
+/// [`record`]'s.
+pub(super) fn ipc(product: &str, item: &str, batch: Option<&Batch>) -> Result<Vec<u8>, String> {
+    record(product, item, batch).map(|batch| taji_brokerage::read::encode_ipc(&batch))
+}
+
+/// `batch` (none, no row) of `product` on `item` in the kernel's schema.
+///
+/// # Errors
 /// No schema for `product`, or a row off it (a key no column of it, a
 /// non-null column missing, a cell off its column's type), in words.
-pub(super) fn ipc(product: &str, item: &str, batch: Option<&Batch>) -> Result<Vec<u8>, String> {
+pub(super) fn record(
+    product: &str,
+    item: &str,
+    batch: Option<&Batch>,
+) -> Result<RecordBatch, String> {
     let schema = DataProduct::of_wire(product)
         .and_then(taji_trading::hub::answer_schema)
         .ok_or_else(|| {
@@ -66,8 +78,7 @@ pub(super) fn ipc(product: &str, item: &str, batch: Option<&Batch>) -> Result<Ve
         metadata.insert("scope".to_string(), json!(scope).to_string());
     }
     let schema = Arc::new(schema.as_ref().clone().with_metadata(metadata));
-    let batch = RecordBatch::try_new(schema, columns).map_err(|e| e.to_string())?;
-    Ok(taji_brokerage::read::encode_ipc(&batch))
+    RecordBatch::try_new(schema, columns).map_err(|e| e.to_string())
 }
 
 /// `field`'s column of `cells` (none, null).

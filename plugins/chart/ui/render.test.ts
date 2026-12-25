@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
-import { Color, InstancedBufferAttribute, Line2NodeMaterial, InstancedInterleavedBuffer, InstancedMesh, InterleavedBufferAttribute, Matrix4, MeshBasicNodeMaterial, PlaneGeometry, Quaternion, Vector3, Vector4 } from "three/webgpu";
+import { Color, InstancedBufferAttribute, Line2NodeMaterial, InstancedInterleavedBuffer, InstancedMesh, InterleavedBufferAttribute, Matrix4, MeshBasicNodeMaterial, PlaneGeometry, Quaternion, Vector3, Vector4, WebGPUBackend } from "three/webgpu";
 import { uniform } from "three/tsl";
 // @ts-expect-error -- @types/three types no renderer internals
 import WebGLAttributeUtils from "three/src/renderers/webgl-fallback/utils/WebGLAttributeUtils.js";
-import { attachShadeAttributes, buildShadeMaterial, emptyLine, circleInstances, sphereShade, planLayerPasses, rasterColumns, rasterEntry, rasterInstances, passMs, rectMesh, sendPart, sendWhole, runShaderPass } from "./render";
+import { attachShadeAttributes, buildShadeMaterial, emptyLine, circleInstances, sphereShade, planLayerPasses, rasterColumns, rasterEntry, rasterInstances, passMs, rectMesh, sendPart, sendWhole, stamper, runShaderPass } from "./render";
 import type { LayerDraw, LayerShader } from "./draw";
 import { NOT_RECORDED, OUT_OF_BOOK, type ShaderModule } from "@taji/plugin/layer";
 import { entry } from "@taji/plugin/layer/stock";
@@ -459,6 +459,19 @@ test("a pass is timed from the later of its own start and the end of the render 
   const idle = new BigUint64Array([0, 0.2, 0, 0, 5, 5.5, 5.5, 5.6].map(ns));
   expect(passMs(idle, 1)).toBeCloseTo(0.5, 6);
   expect(passMs(idle, 0)).toBeCloseTo(0.2, 6);
+});
+
+test("three hands a pass's descriptor where the chart writes its timestamps", () => {
+  const set = {} as GPUQuerySet;
+  const begun = (next: number | null) => {
+    let writes: unknown;
+    const encoder = { beginComputePass: (pass: { timestampWrites?: unknown }) => void (writes = pass.timestampWrites) };
+    const backend = { get: () => ({}), device: { createCommandEncoder: () => encoder }, initTimestampQuery: stamper(set, () => next) };
+    (WebGPUBackend.prototype as unknown as { beginCompute(group: object): void }).beginCompute.call(backend, { id: 1 });
+    return writes;
+  };
+  expect(begun(3)).toEqual({ querySet: set, beginningOfPassWriteIndex: 6, endOfPassWriteIndex: 7 });
+  expect(begun(null)).toBeUndefined();
 });
 
 test("a disc is lit as a sphere: its centre lighter than its rim, the glint up and left lighter than the centre, the lower right rim darkest", () => {

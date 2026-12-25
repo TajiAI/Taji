@@ -139,7 +139,7 @@ export function paneBox(panes: Iterable<PaneEl>, pane: string): Rect | null {
 
 /** Answers each capture ask from the kernel, one at a time. */
 export function answerCaptures(): () => void {
-  const taji = (window as unknown as { taji?: { snapshot?: { png?: Shot }; frames?: unknown } }).taji;
+  const taji = (window as unknown as { taji?: { snapshot?: { png?: Shot; awake?: (on: boolean) => Promise<void> }; frames?: unknown } }).taji;
   const panes = () => document.querySelectorAll<HTMLElement>("[data-pane-id]");
   const box = (pane: string) => ready(() => paneBox(panes(), pane), () => loading() || entering(shownPane(panes(), pane)));
   const focused = () => {
@@ -147,12 +147,18 @@ export function answerCaptures(): () => void {
     const layout = desk && queryClient.getQueryData<LayoutNode>(["read", `desk/${desk.id}/layout`]);
     return layout ? focusedPaneOf(layout.layout) : null;
   };
+  const answer = (ask: Ask): Promise<{ id: string }> => {
+    if (ask.as === "text") return told(ask, taji?.frames === true, async (pane) => ((await box(pane)) ? shownPane(panes(), pane) : null), focused, rendered);
+    // Only the page's own webContents is captured: the link sheet is its own view and never appears.
+    const png = taji?.snapshot?.png;
+    return captured(ask, png && ((rect, opts) => shooting(() => png(rect, opts))), box, focused);
+  };
+  // Held awake for the whole answer, hidden or not: whether the page is hidden still follows the last answer's release.
+  const awake = taji?.snapshot?.awake;
   const take = serial<Ask, { id: string }>(
-    (ask) => {
-      if (ask.as === "text") return told(ask, taji?.frames === true, async (pane) => ((await box(pane)) ? shownPane(panes(), pane) : null), focused, rendered);
-      // Only the page's own webContents is captured: the link sheet is its own view and never appears.
-      const png = taji?.snapshot?.png;
-      return captured(ask, png && ((rect, opts) => shooting(() => png(rect, opts))), box, focused);
+    async (ask) => {
+      await awake?.(true);
+      return answer(ask).finally(() => awake?.(false));
     },
     (body) => verb("ui/captured", body),
   );

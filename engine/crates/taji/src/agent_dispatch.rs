@@ -870,6 +870,19 @@ pub enum PanePlan {
     },
 }
 
+impl PanePlan {
+    /// The kinds it puts in the layout or the popup, no answer's.
+    pub fn docks(&self) -> Vec<&PaneKindRecord> {
+        match self {
+            Self::SetLayout { slots, .. } => slots.iter().filter_map(|s| s.kind.as_ref()).collect(),
+            Self::AddPane { kind, .. } | Self::SetKind { kind, .. } | Self::Popup { kind, .. } => {
+                vec![kind]
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
 /// Resolve + validate a pane-structure command into its [`PanePlan`]
 /// Returns `None` for non-pane commands.
 ///
@@ -1002,9 +1015,10 @@ pub fn plan_agent_pane(
             if let Some(rejection) = undeclared(kind, Some(&pane_kind), "/kind".into(), kinds) {
                 return Some(Err(rejection));
             }
-            if let Err(refused) =
-                crate::stock_panes::check(&crate::stock_panes::word(&pane_kind), &cmd.props)
-            {
+            let word = crate::stock_panes::word(&pane_kind);
+            if let Err(refused) = crate::stock_panes::check(&word, &cmd.props).and_then(|()| {
+                crate::stock_panes::answerable(&word, &cmd.props, &serde_json::Value::Null)
+            }) {
                 return Some(Err(props_refused(kind, &refused).into()));
             }
             if cmd.provisional {
@@ -1566,9 +1580,9 @@ fn apply_error_rejection(kind: &str, err: &ChartCommandError) -> IngestRejection
         // An indicator command dispatched without a registry — this engine
         // path cannot apply it (the App always supplies one in production).
         ChartCommandError::RegistryRequired => (ViolationCode::UnsupportedCommand, ""),
-        // DuplicateObject / Locked / SpatialIndexInvariantViolation:
-        // structurally valid commands the engine could not apply to the
-        // current state. `#[non_exhaustive]` requires the wildcard regardless.
+        // DuplicateObject / Locked: structurally valid commands the engine
+        // could not apply to the current state. `#[non_exhaustive]` requires
+        // the wildcard regardless.
         _ => (ViolationCode::CrossFieldInvariant, ""),
     };
     IngestRejection::single(kind, SchemaViolation::new(code, pointer, err.to_string()))
@@ -3329,6 +3343,7 @@ mod tests {
                     id: second,
                     kind: PaneKindRecord::Book,
                     props: serde_json::Value::Null,
+                    unread: None,
                 }),
             );
         stack

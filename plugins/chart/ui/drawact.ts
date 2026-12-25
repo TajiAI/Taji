@@ -5,7 +5,7 @@
 // kernel's (its frame usually lands before the reply).
 import { notifyManager } from "@tanstack/react-query";
 import { ACK_MS, act, invalidate, rereadWhere, schedule, whenSeen, written } from "@taji/plugin";
-import { queryClient, type Post } from "@taji/plugin/window";
+import { queryClient, send, type Post } from "@taji/plugin/window";
 import { WIDTHS, annotations, type DrawnObject, type ObjectBody, type ObjectRow } from "./objects";
 import { relabel, restyle, type Anchors, type Style } from "./acts";
 
@@ -126,18 +126,21 @@ export function onAck(seq: number, ack: () => void, ackMs = ACK_MS): Promise<voi
   });
 }
 
-/** Removes drawing `id` (`post` its `delete_object`): its row leaves the chart's list before the post, and a refusal puts it back. */
+/** Removes drawing `id` (`post` its `delete_object`): its row leaves the chart's list before the post, and a refusal, said (`send`), puts it back. */
 export function deleteDrawing(chart: string, id: string, post: Post): Promise<{ status: number; body: unknown }> {
-  return act(post.path, post.body, [
-    {
-      key: `${chart}/objects`,
-      field: [],
-      apply: (prior) => {
-        const rows = prior as ObjectRow[] | undefined;
-        return rows?.some((row) => row.id === id) ? rows.filter((row) => row.id !== id) : prior;
+  return send({
+    ...post,
+    patches: [
+      {
+        key: `${chart}/objects`,
+        field: [],
+        apply: (prior) => {
+          const rows = prior as ObjectRow[] | undefined;
+          return rows?.some((row) => row.id === id) ? rows.filter((row) => row.id !== id) : prior;
+        },
       },
-    },
-  ]);
+    ],
+  });
 }
 
 /** `post` (a `set_anchors` of drawing `id`) with the body's anchors moved to `anchors` first, the rest of its payload kept as the kernel keeps it. */

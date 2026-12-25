@@ -19,9 +19,9 @@ test("the kernel's earnings map to rows: the report date, bmo and amc as before 
     ),
   );
   expect(rows).toEqual([
-    { date: "2026-10-15", session: "pre", symbol: "FHN", item: "equity:FHN", name: null, primary: false, epsEstimate: 0.5, epsActual: 0.55, epsSurprise: 0.05, epsSurprisePct: 10, knowableUtc: expect.any(Number), revenueEstimate: null, revenueActual: null, revenueSurprise: null, revenueSurprisePct: null },
-    { date: "2026-10-16", session: "post", symbol: "AAPL", item: "equity:AAPL", name: null, primary: false, epsEstimate: 2, epsActual: 1.5, epsSurprise: -0.5, epsSurprisePct: -25, knowableUtc: expect.any(Number), revenueEstimate: null, revenueActual: null, revenueSurprise: null, revenueSurprisePct: null },
-    { date: "2026-10-14", session: null, symbol: "MSFT", item: "equity:MSFT", name: null, primary: false, epsEstimate: null, epsActual: null, epsSurprise: null, epsSurprisePct: null, knowableUtc: expect.any(Number), revenueEstimate: null, revenueActual: null, revenueSurprise: null, revenueSurprisePct: null },
+    { date: "2026-10-15", session: "pre", symbol: "FHN", item: "equity:FHN", name: null, primary: false, fiscalYear: null, fiscalPeriod: null, epsEstimate: 0.5, epsActual: 0.55, epsSurprise: 0.05, epsSurprisePct: 10, knowableUtc: expect.any(Number), revenueEstimate: null, revenueActual: null, revenueSurprise: null, revenueSurprisePct: null },
+    { date: "2026-10-16", session: "post", symbol: "AAPL", item: "equity:AAPL", name: null, primary: false, fiscalYear: null, fiscalPeriod: null, epsEstimate: 2, epsActual: 1.5, epsSurprise: -0.5, epsSurprisePct: -25, knowableUtc: expect.any(Number), revenueEstimate: null, revenueActual: null, revenueSurprise: null, revenueSurprisePct: null },
+    { date: "2026-10-14", session: null, symbol: "MSFT", item: "equity:MSFT", name: null, primary: false, fiscalYear: null, fiscalPeriod: null, epsEstimate: null, epsActual: null, epsSurprise: null, epsSurprisePct: null, knowableUtc: expect.any(Number), revenueEstimate: null, revenueActual: null, revenueSurprise: null, revenueSurprisePct: null },
   ]);
 });
 
@@ -67,14 +67,14 @@ test("the kernel's cash dividends (`DVCA`) map to rows; splits are left out", ()
       { id: "E2", symbol: "KO", item: "equity:KO", knowable_utc: 0, caev: "SPLF", ex_date: "2026-10-14", pay_date: null, amount: null, ratio_from: "1", ratio_to: "2" },
     ],
   };
-  expect(inWeek(dividendsOf(answer), MONDAY)).toEqual([{ date: "2026-10-14", symbol: "KO", item: "equity:KO", name: null, primary: false, amount: 0.5, paid: "2026-10-28", yield: null }]);
+  expect(inWeek(dividendsOf(answer), MONDAY)).toEqual([{ date: "2026-10-14", symbol: "KO", item: "equity:KO", name: null, primary: false, amount: 0.5, currency: "USD", paid: "2026-10-28", recorded: "2026-10-14", declared: null, yield: null }]);
 });
 
 test("the wire fixture's corporate actions read as dividends", () => {
   const answer = rowsBodyOf(tableFromIPC(ROW_ARROWS["get/corporate_actions"]({ rows: fixtureRows(actionsFixture) })));
   expect(dividendsOf(answer)).toEqual([
-    { date: "2026-06-20", symbol: "SPY", item: "equity:SPY", name: null, primary: false, amount: 1.5, paid: "2026-07-31", yield: null },
-    { date: "2026-09-19", symbol: "SPY", item: "equity:SPY", name: null, primary: false, amount: 1.75, paid: "2026-10-30", yield: null },
+    { date: "2026-06-20", symbol: "SPY", item: "equity:SPY", name: null, primary: false, amount: 1.5, currency: "USD", paid: "2026-07-31", recorded: "2026-06-20", declared: "2026-06-19", yield: null },
+    { date: "2026-09-19", symbol: "SPY", item: "equity:SPY", name: null, primary: false, amount: 1.75, currency: "USD", paid: "2026-10-30", recorded: "2026-09-19", declared: "2026-09-18", yield: null },
   ]);
 });
 
@@ -141,5 +141,8 @@ test("economic figures are written in their unit", () => {
   expect(economicText(0.6, null, null)).toBe("0.6");
   expect(economicText(1926, null, null)).toBe("1926");
   expect(economicText(-59.6, null, null)).toBe("-59.6");
+  expect(economicText(51.1, null, null)).toBe("51.1");
+  expect(economicText(-60_000_000_000, null, 0)).toBe("-60B");
+  expect(economicText(218_000, null, 0)).toBe("218K");
   expect(economicText(null, "percent", 1)).toBeNull();
 });

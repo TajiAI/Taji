@@ -15,6 +15,7 @@ You end with a desk laid out your way: panes placed, charts synced, layouts name
 3. Drag a pane by its head or a tab onto another pane: drop it on an outer third to place it beside, on the middle to place it above or below, or on the head to stack it as a tab. A preview marks where it lands. **⋮** moves or maximizes it too (**Place** on a popup places it), and **✕** (**⌘ W**) closes it.
 4. Drag the gap between two panes to resize them; double-click it to even them.
 5. With more than one pane, ⌥-click a chart (Toggle maximize chart, **⌥ ↵**) to show the focused pane alone; again to return.
+6. Click **Pop out** in a pane's head to open that pane alone in a small window that stays on top of your other apps; its pin lets it go behind. It draws while the desk shows the layout the pane is on, and otherwise names that layout. Up to four at once; each closes with its own title bar, and all of them with the main window, and leaves the pane on the desk.
 
 Each pane's controls are on its own page:
 
@@ -29,6 +30,14 @@ Each pane's controls are on its own page:
 | Options | pane | [Options](../../plugins/options/README.md) |
 | Reference | pages in place of the chart | [Reference](../../plugins/reference/README.md) |
 
+## See whose a figure is, and change it
+
+A pane names who its figures are from in its head or foot: `Schwab`, or `Yahoo Finance D · Delayed 15m` where they are late. `Taji` there means the kernel worked the figure out, because no source stated it.
+
+1. Click the name. **Auto** follows the order of your data sources; below it are the linked providers that serve this kind of data, one that cannot saying why, then those you could link.
+2. Pick one. The pane reads from it alone, and a pin beside the name says so. The Watchlist, Details, the order ticket and the Calendar's earnings, dividends and IPO tabs take no pin: a pick there is for that kind of data in every pane without one. If the provider cannot answer, the pane says why and offers **Use Auto** or the way to link it: it never shows another provider's figures unsaid.
+3. To use it in every pane, click the name again, then **Use … for news everywhere** (or chains, or quotes: the kind of data the pane shows). Your agent can ask for the same order with `POST /verb/link/prefer`; it waits for your yes.
+
 ## Sync charts
 
 1. In the active layout tab's **⋮** menu, switch on what this layout's charts share under **Sync in layout**: **Symbol**, **Interval**, **Crosshair**, **Time** or **Date range**.
@@ -42,7 +51,7 @@ Each pane's controls are on its own page:
 
 ## Lay out a desk over the wire
 
-Each act above is a request to the kernel's wire, and the window and your agent send the same ones ([the wire](../reference/wire.md)). `calls.json` lists eight: it renames the desk, adds a layout named Compare, places a QQQ chart and a watchlist in it, syncs symbol and crosshair, lists QQQ on the watchlist and unlists it, and reads the layouts back. `{desk}` stands for the desk's id, which `GET /read/desks` lists. A layout's `panes` and a new pane's id are numbers the kernel hands out, so each request that needs one takes it from the answer before.
+Each act above is a request to the kernel's wire, and the window and your agent send the same ones ([the wire](../reference/wire.md)). `calls.json` lists eight: it renames the desk, adds a layout named Compare, places a QQQ chart and a watchlist in it, syncs symbol and crosshair, lists NVDA on the watchlist and unlists it, and reads the layouts back. `{desk}` stands for the desk's id, which `GET /read/desks` lists. A layout's `panes` and a new pane's id are numbers the kernel hands out, so each request that needs one takes it from the answer before.
 
 ```json file="examples/desks/calls.json" title="calls.json"
 [
@@ -51,8 +60,8 @@ Each act above is a request to the kernel's wire, and the window and your agent 
   {"name": "chart", "method": "POST", "route": "/verb/desk/{desk}/layout/add_pane", "body": {"kind": "chart", "symbol": "equity:QQQ", "position": "right"}},
   {"name": "watchlist", "method": "POST", "route": "/verb/desk/{desk}/layout/add_pane", "body": {"kind": "watchlist", "anchor_pane_id": "{chart.pane_ids[0]}", "position": "below"}},
   {"name": "sync", "method": "POST", "route": "/verb/desk/{desk}/layout/set_sync", "body": {"symbol": true, "crosshair": true}},
-  {"name": "listed", "method": "POST", "route": "/verb/desk/{desk}/watchlist/add", "body": {"symbol": "equity:QQQ"}},
-  {"method": "POST", "route": "/verb/desk/{desk}/watchlist/remove", "body": {"symbol": "equity:QQQ"}},
+  {"name": "listed", "method": "POST", "route": "/verb/desk/{desk}/watchlist/add", "body": {"symbol": "equity:NVDA"}},
+  {"method": "POST", "route": "/verb/desk/{desk}/watchlist/remove", "body": {"symbol": "equity:NVDA"}},
   {"name": "layouts", "method": "GET", "route": "/read/desk/{desk}/layouts", "shot": "{chart.pane_ids[0]}"}
 ]
 ```
@@ -85,7 +94,8 @@ The picture is the QQQ chart pane the calls placed: the capture photographs one 
   "node": "desk/01a241ad-34c0-75ea-b767-427c00000002/layout",
   "pane_ids": [
     9
-  ]
+  ],
+  "short": []
 }
 ```
 
@@ -96,7 +106,8 @@ The picture is the QQQ chart pane the calls placed: the capture photographs one 
   "node": "desk/01a241ad-34c0-75ea-b767-427c00000002/layout",
   "pane_ids": [
     11
-  ]
+  ],
+  "short": []
 }
 ```
 
@@ -113,7 +124,7 @@ The picture is the QQQ chart pane the calls placed: the capture photographs one 
 ```json file="examples/desks/listed.json"
 {
   "node": "desk/01a241ad-34c0-75ea-b767-427c00000002/watchlist",
-  "seq": 1796398200000038
+  "seq": 1796398200000048
 }
 ```
 
@@ -154,7 +165,7 @@ The picture is the QQQ chart pane the calls placed: the capture photographs one 
 
 *Captured 2026-12-04 on a headless kernel, its chart a made-up daily series for SPY.*
 
-The other layout verbs are `move_pane` (a drag; with `layout` it lands in another layout of the desk), `resize {split, at}`, `set_kind`, `set_props` (a pane's or an answer's props, replaced whole), `close_pane`, `set_link`, `popup` and `keep` (docks an answer your agent opened in the active layout); the layout's own are `layouts/pick`, `rename`, `remove`, `copy` and `order`. Each, with its body and refusals, is a row of the wire's route table ([the wire](../reference/wire.md)).
+The other layout verbs are `move_pane` (a drag; with `layout` it lands in another layout of the desk), `resize {split, at}`, `set_kind`, `set_props` (a pane's or an answer's props, replaced whole or edited in place), `close_pane`, `set_link`, `popup` and `keep` (docks an answer your agent opened in the active layout); the layout's own are `layouts/pick`, `rename`, `remove`, `copy` and `order`. Each, with its body and refusals, is a row of the wire's route table ([the wire](../reference/wire.md)).
 
 ## If it fails
 

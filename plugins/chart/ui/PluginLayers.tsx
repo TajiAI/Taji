@@ -45,6 +45,7 @@ import {
   pickAt,
   pluginOf,
   projected,
+  readingText,
   revive,
   shaderCacheKey,
   shaderUnused,
@@ -159,7 +160,7 @@ export type Drawn = {
   pace: number | null;
   /** A raster layer's legend key: its column span (ms), its cut-offs, its `value` column's unit and its ramp as a CSS gradient (`gradient`). */
   raster: { spanMs: number; lo: number; hi: number; unit: Unit | undefined; ramp: string } | null;
-  /** The builder's one-line `note`, the legend's after the name. */
+  /** What it reads while its first read waits, else the builder's one-line `note`: the legend's, after the name. */
   note: string | null;
   /** The quads its raster was last uploaded as (`projected`), what a pick reads. */
   quads: RasterQuads | null;
@@ -729,8 +730,9 @@ export function useLayers(p: {
   );
 
   return layers.map((one): Drawn => {
-    // A layer's binding read is never held itself: before a windowed read answers, its data is none.
-    const read = windows.current.get(one.id)?.drawn?.read ?? one.read;
+    // A layer's binding read is never held itself: before a windowed read is drawn, the one asked says that it waits.
+    const w = windows.current.get(one.id);
+    const read = (w?.drawn ?? w?.want)?.read ?? one.read;
     const data = layerData(read);
     const build =
       one.custom && phone
@@ -751,7 +753,7 @@ export function useLayers(p: {
       model: one.model,
       cols: one.cols,
       built: shown,
-      note: onBars(one.decl) && !barsOf(p.timeframe, p.session) ? INTRADAY_NOTE : (shown?.shapes.note ?? null),
+      note: onBars(one.decl) && !barsOf(p.timeframe, p.session) ? INTRADAY_NOTE : data.waiting ? readingText(ready?.sentence) : (shown?.shapes.note ?? null),
       raster: r && cut ? { spanMs: (r.x1 - r.x0) / r.w, lo: cut.lo, hi: cut.hi, unit: one.cols.units.value, ramp: gradient((one.style.ramp as Ramp | undefined) ?? "thermal", tokens) } : null,
       quads: drawnQuads.current.get(one.id) ?? null,
       band: one.band,

@@ -26,7 +26,7 @@ fn api_moves_with_the_schema() {
         (API, sha.as_str()),
         (
             "0.4.0",
-            "853dbf45bf9cf5e15a980949bd0bbc86802c03e3ca9a8cf28dab55a6ed0a96ad"
+            "e2bf6c7392c7afbd25690083f3a98f1f857a2ab28e3ed5dd86d29d48fb9b5a1c"
         ),
         "schema/taji.json moved: removing or retyping a member, or adding a required one, bumps API's minor while 0.x (and `version` with it); an optional addition re-pins the hash only"
     );
@@ -128,6 +128,18 @@ fn a_read_its_rows_and_its_refusal_validate() {
             panic!("{message}: {e}");
         }
     }
+    let mut with_bodies = read("index_daily", "index", "$TOY");
+    with_bodies["read"]["bodies"] =
+        json!({ "short_interest.csv": "settlement_date,short_interest\n" });
+    if let Err(e) = of("KernelMessage").validate(&with_bodies) {
+        panic!("{e}");
+    }
+    let mut bad_bodies = read("index_daily", "index", "$TOY");
+    bad_bodies["read"]["bodies"] = json!({ "short_interest.csv": 1500 });
+    assert!(
+        of("KernelMessage").validate(&bad_bodies).is_err(),
+        "bodies must map strings to strings"
+    );
     let days = [
         json!({ "symbol": "$TOY", "ts_utc": 1_704_153_600, "open": "10.0", "high": "11.0",
             "low": "9.5", "close": "10.5", "knowable_utc": 1_704_254_400 }),
@@ -146,7 +158,7 @@ fn a_read_its_rows_and_its_refusal_validate() {
         json!({ "symbol": "TOY", "ts_utc": 1_706_140_800, "report_date": "2024-01-25",
             "knowable_utc": 1_706_216_700, "timing": "amc", "fiscal_year": 2023, "fiscal_period": "Q4",
             "eps_estimate": "2.00", "eps_actual": "2.10", "revenue_estimate": "2150000000",
-            "revenue_actual": "2210000000", "verified": true }),
+            "revenue_actual": "2210000000", "verified": true, "eps_surprise_pct": "5" }),
         json!({ "symbol": "TOY", "ts_utc": 1_714_003_200, "report_date": "2024-04-25",
             "knowable_utc": 1_706_216_700, "eps_actual": null }),
     ];
@@ -175,10 +187,7 @@ fn a_read_its_rows_and_its_refusal_validate() {
             "EarningsRow",
             &reports,
             vec![
-                (
-                    with(report, "eps_surprise", json!("0.10")),
-                    "a kernel column",
-                ),
+                (with(report, "provider", json!("toy")), "a kernel column"),
                 (
                     with(report, "eps_actual", json!(2.1)),
                     "a decimal as a JSON number",

@@ -6,9 +6,8 @@
 //! ObjectIds for an annotation (engine validates uniqueness on apply via
 //! the `ChartCommand` bus at apply time).
 //!
-//! `Copy` because `Uuid` is 16 bytes and `ObjectId` appears in spatial-index +
-//! logging hot paths. `#[serde(transparent)]` so JSON emits the bare UUID
-//! string (`"01918f7e-6cf1-7a3a-8b5b-..."`) rather than a 1-element tuple.
+//! `Copy` because `Uuid` is 16 bytes. `#[serde(transparent)]` so JSON emits the
+//! bare UUID string (`"01918f7e-6cf1-7a3a-8b5b-..."`) rather than a 1-element tuple.
 //! Mirrors the `DeskId` / `TurnId` precedent in `taji-types::ids`.
 
 use serde::{Deserialize, Serialize};

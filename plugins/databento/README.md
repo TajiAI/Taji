@@ -38,7 +38,7 @@ Vendor-stated as of September 2026; measured lines are marked.
 
 A future's daily bar cannot be `ohlcv-1d`: it buckets by UTC date ("Our `ohlcv-1d` schema is based on UTC dates", OHLCV docs, fetched 2026-10-30), so it holds the next session's 18:00 ET to 00:00Z trades. `ohlcv-eod` is not in `GLBX.MDP3`'s `list_schemas`, and `get_cost` for it answered 422 `dataset_schema_not_supported` (measured 2026-09-28). Option bars from `OPRA.PILLAR` `trades` cost $0.0015 a contract-minute (measured). No continuous `@ES`/`ES1!`.
 
-`ohlcv-1h` is "aggregated from trades", `ts_event` "marks the start of each interval", an empty interval prints no record (D, docs read 2026-11-02, https://databento.com/docs/schemas-and-data-formats/ohlcv); the page states no alignment, but the vendor's fixture (databento-rs 0.65.0 `tests/data/test_data.ohlcv-1h.dbn`) stamps 13:00Z and 14:00Z, so UTC top of hour.
+`ohlcv-1h` is "aggregated from trades", `ts_event` "marks the start of each interval", an empty interval prints no record (D, docs read 2026-11-02, https://databento.com/docs/schemas-and-data-formats/ohlcv); the page states no alignment, but the vendor's fixture (databento-rs 0.66.0 `tests/data/test_data.ohlcv-1h.dbn`) stamps 13:00Z and 14:00Z, so UTC top of hour.
 
 No forming day: `EQUS.SUMMARY` `ohlcv-1d` is the 20:15 ET end-of-day summary only (vendor dataset page, fetched 2026-10-30), `EQUS.MINI`'s daily and minute bars are not the consolidated regular session (below), and history can lag hours.
 
@@ -51,7 +51,7 @@ Live replay (`from`) older than 24 hours is 422 `no_replay`; docs/api-reference-
 - `stype_in` `continuous` spells the roll letter lower case (`ES.c.0`). Not measured on a parent or continuous ask.
 - `metadata.get_cost` answers a float in USD.
 - Rate limits per team (docs/api-reference-historical/basics/rate-limits, read 2026-12-02): "each team" gets "100 concurrent connections"; a 429 hides its `Retry-After` from the vendor's client.
-- Batch serves "larger data requests, typically over 5 GB" ([blog, fetched 2026-09-24](https://databento.com/blog/streaming-vs-batch-download-historical-market-data)); the 422 that sends an ask to batch is not measured, and a second submit bills twice. A download is a free GET of a paid job; the vendor's client retries one up to 5 times, resuming by `Range` (`databento-0.65.0/src/historical/batch.rs`).
+- Batch serves "larger data requests, typically over 5 GB" ([blog, fetched 2026-09-24](https://databento.com/blog/streaming-vs-batch-download-historical-market-data)); the 422 that sends an ask to batch is not measured, and a second submit bills twice. A download is a free GET of a paid job; the vendor's client retries one up to 5 times, resuming by `Range` (`databento-0.66.0/src/historical/batch.rs`).
 
 Idle close, 2026-10-31 (keyless GET, idle N s, GET again): `hist.databento.com` keeps a connection 9 s and drops it by 10 s, the same after `/`'s 200 and `metadata.list_datasets`' 401 (a 401 does not close it); HTTP/1.1 only. A key's own is unmeasured.
 

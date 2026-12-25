@@ -33,13 +33,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use arrow::array::RecordBatch;
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use rust_decimal::Decimal;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 pub(crate) use taji_brokerage::data_request::ADJUSTMENTS;
 use taji_brokerage::read::meta as read_meta;
-use taji_brokerage::read::{open_end, takes};
+use taji_brokerage::read::{QUOTE_DAY, StatedDay, open_end, takes};
 use taji_brokerage::{
     Answer, DataProduct, DataRequest, EquitySession, Get, Got, InstrumentClass, Interval, Miss,
     Missing, Need, Part, Policy, ProviderId, ReadError, Rows, StreamAsk, Subject, Update,
@@ -108,7 +109,7 @@ pub(crate) const DATED: [DataProduct; 4] = [
 ];
 
 /// The one refusal for a word a read cannot run without.
-fn needs(read: &str, word: &str) -> Reply {
+pub(super) fn needs(read: &str, word: &str) -> Reply {
     bad_ask(format!("get/{read} needs {word}"))
 }
 
@@ -150,6 +151,11 @@ impl<'a> Words<'a> {
     /// The words of a read of `product`.
     fn of(product: DataProduct, query: &'a str) -> Self {
         Self(Self::new(query).0, DATED.contains(&product))
+    }
+
+    /// Each word and its value, as they are written.
+    pub(super) fn pairs(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0.iter().map(|(word, value)| (*word, value.as_str()))
     }
 
     pub(super) fn field(&self, key: &str) -> Option<&str> {
@@ -315,7 +321,7 @@ fn tail(words: &Words) -> bool {
 
 /// The reference and tick products keyed by `symbols`, a list: one answer,
 /// each row naming its symbol (`news`, `earnings` and the [`DISCLOSED`] feeds without `symbols` are the market's).
-pub(crate) const KEYED: [DataProduct; 18] = [
+pub(crate) const KEYED: [DataProduct; 21] = [
     DataProduct::CorporateActions,
     DataProduct::News,
     DataProduct::Fundamentals,
@@ -326,6 +332,9 @@ pub(crate) const KEYED: [DataProduct; 18] = [
     DataProduct::OwnershipStakes,
     DataProduct::ExecutiveComp,
     DataProduct::PoliticalTrades,
+    DataProduct::Estimates,
+    DataProduct::Ratings,
+    DataProduct::Transcripts,
     DataProduct::Instrument,
     DataProduct::Details,
     DataProduct::Depth,
@@ -336,15 +345,16 @@ pub(crate) const KEYED: [DataProduct; 18] = [
     DataProduct::Constituents,
 ];
 
-/// The SEC forms' and Congress's disclosures: US equities, so `class`
-/// defaults to equity.
-const DISCLOSED: [DataProduct; 6] = [
+/// The SEC forms' and Congress's disclosures and analysts' ratings: US
+/// equities, so `class` defaults to equity.
+const DISCLOSED: [DataProduct; 7] = [
     DataProduct::FilingSections,
     DataProduct::InsiderTrades,
     DataProduct::Holdings,
     DataProduct::OwnershipStakes,
     DataProduct::ExecutiveComp,
     DataProduct::PoliticalTrades,
+    DataProduct::Ratings,
 ];
 
 /// One `get/bars`, `get/quotes` or `get/trades` query over `symbols`,
@@ -586,10 +596,11 @@ pub fn parse_product(
         _ => (None, words.seconds("to")?),
     };
     // A text search keeps its own cut (25), the insider feed its own count
-    // (100 filings) and a fund's holdings its whole report, unless `limit` is
-    // named.
+    // (100 filings), and a fund's holdings its whole report and an index or a
+    // fund its every member, unless `limit` is named.
     let found = (product == DataProduct::Search && text
         || product == DataProduct::InsiderTrades
+        || product == DataProduct::Constituents
         || product == DataProduct::Holdings && words.field("filer").is_some())
         && words.field("limit").is_none();
     // A filings page is the hundred newest, EFTS's page; a stakes page a
@@ -661,6 +672,7 @@ pub fn parse_product(
         ..Get::new(product, symbols, to.unwrap_or(now))
     };
     products::fundamental_kind(&g).map_err(read_refusal)?;
+    products::period_and_call(&g).map_err(read_refusal)?;
     Ok((g, policy))
 }
 
@@ -935,9 +947,9 @@ pub(super) fn provider_word(state_dir: &Path, word: &str) -> Result<ProviderId, 
     })
 }
 
-/// The first of `link.prefer.data[class]`, the ask's own lift.
-pub(crate) fn preferred(class: InstrumentClass) -> Option<ProviderId> {
-    taji_trading::hub::preferred(&taji_persist::state_dir(), class)
+/// The first of the user's list for `product` of `class`, the ask's own lift.
+pub(crate) fn preferred(product: DataProduct, class: InstrumentClass) -> Option<ProviderId> {
+    taji_trading::hub::preferred(&taji_persist::state_dir(), product, class)
         .first()
         .copied()
 }
@@ -1253,11 +1265,6 @@ impl Days {
         self.0.remove(item);
     }
 
-    /// The previous close of `item`'s held day, nothing read.
-    pub(super) fn prev_close(&self, item: &Subject) -> Option<rust_decimal::Decimal> {
-        self.0.get(item)?.0.prev_close
-    }
-
     /// The earliest UTC second a held day is read again.
     pub(super) fn due(&self) -> Option<i64> {
         self.0.values().filter_map(|(_, next, _)| *next).min()
@@ -1279,9 +1286,11 @@ impl Days {
         }
     }
 
-    /// `row`, of `item`, an equity, index, future, coin or option, with its
-    /// day figures in place: [`taji_trading::quotes::figures`] over its
-    /// [`Self::day`] and its `last`.
+    /// `row`, of `item`, with its day figures in place: what its provider
+    /// states of the day, where it is [`taji_trading::quotes::standing`], the
+    /// rest [`taji_trading::quotes`]' over its [`Self::day`] and its `last`, each
+    /// named in `computed`. A class with no day has the change off a stated
+    /// previous close alone.
     pub(super) async fn figure(
         &mut self,
         row: &mut taji_brokerage::read::QuoteRow,
@@ -1289,61 +1298,117 @@ impl Days {
         hub: &dyn HistoryPlane,
         now: jiff::Timestamp,
     ) {
-        let Some(day) = self.day(item, hub, now).await else {
-            return;
+        use taji_trading::quotes::{on_one_base, standing, stated_figures};
+        let mut stated = StatedDay {
+            prev_close: row.prev_close,
+            change: row.change,
+            change_pct: row.change_pct,
         };
-        let last = row
-            .last
-            .map(|price| (price, row.last_ts.unwrap_or(row.ts) / 1_000_000));
-        let figures = taji_trading::quotes::figures(day, last, now);
-        row.prev_close = figures.prev_close;
-        row.change = figures.change;
-        row.change_pct = figures.change_pct;
-        row.session_close = figures.session_close;
-        row.session_change = figures.session_change;
-        row.session_change_pct = figures.session_change_pct;
-        row.market_session = figures.session.map(str::to_string);
-        row.next_session = figures.next.map(|next| next.session.to_string());
-        row.next_at = figures.next.map(|next| next.at * 1_000_000);
+        let served = if let Some(day) = self.day(item, hub, now).await {
+            let last = row
+                .last
+                .map(|price| (price, row.last_ts.unwrap_or(row.ts) / 1_000_000));
+            stated = standing(day, stated, now);
+            let figures = stated_figures(day, stated, last, now);
+            row.session_close = figures.session_close;
+            row.session_change = figures.session_change;
+            row.session_change_pct = figures.session_change_pct;
+            row.market_session = figures.session.map(str::to_string);
+            row.next_session = figures.next.map(|next| next.session.to_string());
+            row.next_at = figures.next.map(|next| next.at * 1_000_000);
+            StatedDay {
+                prev_close: figures.prev_close,
+                change: figures.change,
+                change_pct: figures.change_pct,
+            }
+        } else {
+            on_one_base(stated, None, row.last)
+        };
+        (row.prev_close, row.change, row.change_pct) =
+            (served.prev_close, served.change, served.change_pct);
+        // A change stated beside no base was not served: Taji's is.
+        let kept = stated.prev_close.map(|_| stated).unwrap_or_default();
+        let figures = [
+            (kept.prev_close, row.prev_close),
+            (kept.change, row.change),
+            (kept.change_pct, row.change_pct),
+            (None, row.session_close),
+            (None, row.session_change),
+            (None, row.session_change_pct),
+        ];
+        row.computed = (QUOTE_DAY.iter().zip(figures))
+            .filter(|(_, (stated, served))| stated.is_none() && served.is_some())
+            .map(|(name, _)| (*name).to_string())
+            .collect();
     }
 }
 
 /// A quotes stream's ticks folded per symbol: each a row of the symbol's
-/// newest book beside its newest print ([`QuoteRow::of_ticks`]).
+/// newest book beside its newest print ([`QuoteRow::of_ticks`]). A tick that
+/// states no day keeps the previous close its provider stated last, so its
+/// change is worked out on that base while it is
+/// [`standing`](taji_trading::quotes::standing).
 ///
 /// [`QuoteRow::of_ticks`]: taji_brokerage::read::QuoteRow::of_ticks
 #[derive(Default)]
-pub(super) struct Quoted(
-    BTreeMap<
-        String,
-        (
-            Option<taji_brokerage::QuoteTick>,
-            Option<taji_brokerage::TradeTick>,
-        ),
-    >,
-);
+pub(super) struct Quoted(BTreeMap<String, Ticked>);
+
+/// One symbol's newest ticks.
+#[derive(Default)]
+struct Ticked {
+    quote: Option<taji_brokerage::QuoteTick>,
+    trade: Option<taji_brokerage::TradeTick>,
+    /// The previous close stated last, by whom and when (ns).
+    base: Option<(Decimal, ProviderId, i64)>,
+}
 
 impl Quoted {
     /// The row of `update`'s symbol after it; `None` for an update no tick.
     pub(super) fn fold(&mut self, update: &Update) -> Option<taji_brokerage::read::QuoteRow> {
-        let (symbol, provider) = match update {
-            Update::Quote(q) => (&q.symbol, q.provider),
-            Update::Trade(t) => (&t.symbol, t.provider),
+        let (symbol, class, provider, at, stated) = match update {
+            Update::Quote(q) => (&q.symbol, q.class, q.provider, q.ts_init, q.day),
+            Update::Trade(t) => (&t.symbol, t.class, t.provider, t.ts_init, None),
             _ => return None,
         };
         let held = self.0.entry(symbol.clone()).or_default();
         match update {
-            Update::Quote(q) => held.0 = Some(q.clone()),
-            Update::Trade(t) => held.1 = Some(t.clone()),
+            Update::Quote(q) => held.quote = Some(q.clone()),
+            Update::Trade(t) => held.trade = Some(t.clone()),
             _ => {}
+        }
+        if let Some(prev_close) = stated.and_then(|day| day.prev_close) {
+            held.base = Some((prev_close, provider, at));
+        }
+        if let Some(quote) = &mut held.quote {
+            quote.day = stated.or_else(|| {
+                let (prev_close, by, since) = held.base?;
+                (by == provider && one_session((class, symbol), since, at)).then(|| StatedDay {
+                    prev_close: Some(prev_close),
+                    ..StatedDay::default()
+                })
+            });
         }
         Some(taji_brokerage::read::QuoteRow::of_ticks(
             symbol,
             Some(provider),
-            held.0.as_ref(),
-            held.1.as_ref(),
+            held.quote.as_ref(),
+            held.trade.as_ref(),
         ))
     }
+}
+
+/// Whether `a` and `b` (ns) are in one session of the item's quote day
+/// ([`taji_trading::quotes::Day::of`]): past it, a previous close is of the
+/// session before.
+fn one_session((class, symbol): (InstrumentClass, &str), a: i64, b: i64) -> bool {
+    let Ok(item) = Subject::of_row(class, symbol) else {
+        return false;
+    };
+    let session = |ns: i64| {
+        let at = jiff::Timestamp::from_nanosecond(i128::from(ns)).ok()?;
+        Some(taji_trading::quotes::Day::of(&item, at).session_date)
+    };
+    session(a) == session(b)
 }
 
 /// `g` as its Arrow answer ([`arrow_reply`]), its rows `screen`ed.
@@ -1483,15 +1548,12 @@ fn page_metadata(
 }
 
 /// `rows` with `metadata` over its schema's.
-fn with_metadata(
-    rows: RecordBatch,
+pub(super) fn with_metadata(
+    mut rows: RecordBatch,
     metadata: std::collections::HashMap<String, String>,
 ) -> RecordBatch {
-    let mut merged = rows.schema().metadata().clone();
-    merged.extend(metadata);
-    let schema = rows.schema().as_ref().clone().with_metadata(merged);
-    rows.with_schema(std::sync::Arc::new(schema))
-        .expect("the same columns")
+    rows.schema_metadata_mut().extend(metadata);
+    rows
 }
 
 /// Whose words `reply`, a `get/` of `product`, carries: a plugin product's
@@ -1567,7 +1629,7 @@ pub(super) fn origin(product: DataProduct, reply: &Reply) -> Option<super::DataO
 }
 
 /// `rows` as a 200 Arrow IPC stream.
-fn ipc_reply(rows: &RecordBatch) -> Reply {
+pub(super) fn ipc_reply(rows: &RecordBatch) -> Reply {
     Reply {
         status: 200,
         content_type: ARROW,
@@ -1778,7 +1840,7 @@ fn parse_chains(query: &str, now: i64) -> Result<(Get, Policy), Reply> {
     let from = words.seconds("from")?;
     let (g, policy) = parse_product(DataProduct::Chains, query, now, &taji_persist::state_dir())?;
     let policy = Policy {
-        prefer: g.class.and_then(preferred),
+        prefer: (g.class).and_then(|class| preferred(DataProduct::Chains, class)),
         store_only,
         ..policy
     };
@@ -2048,11 +2110,135 @@ fn product(
 /// would read it: asked of a hub that links nothing, on a thread of its own, as
 /// a read blocks its thread and this is called on a runtime's.
 pub(super) fn refusal(asked: DataProduct, query: &str, now: i64) -> Option<Reply> {
+    misasked(|hub| product(asked, query, hub, now, None))
+}
+
+/// [`refusal`] of any `read` of a hub.
+fn misasked(read: impl FnOnce(&dyn HistoryPlane) -> Reply + Send) -> Option<Reply> {
     struct Unlinked;
     impl HistoryPlane for Unlinked {}
-    let read = || product(asked, query, &Unlinked, now, None).settled();
+    let read = || read(&Unlinked).settled();
     let reply = std::thread::scope(|scope| scope.spawn(read).join()).expect("a read answers");
     (reply.status == 400).then_some(reply)
+}
+
+/// Why a view's part can never draw `columns` of `read` with `words`, whoever is
+/// linked: what `GET /get/<read>`, or an `options/` read's own `GET /read/`,
+/// refuses 400, a sum or a read under one that it refuses
+/// ([`super::sums::never`]), else the first column it answers none of.
+/// `provider` is not judged: one may be linked later; nor is a plugin's product
+/// but in a sum: it is the plugin's to hold, which may not be here yet.
+pub(crate) fn never(
+    read: &str,
+    words: &BTreeMap<String, String>,
+    columns: &[&str],
+) -> Option<String> {
+    let query = |sums: bool| {
+        (words.iter())
+            .filter(|(word, _)| *word != "provider" && (sums || *word != super::sums::CALC))
+            .map(|(word, value)| format!("{word}={}", utf8_percent_encode(value, NON_ALPHANUMERIC)))
+            .collect::<Vec<_>>()
+            .join("&")
+    };
+    let now = taji_types::clock::now().as_second();
+    let said = |refused: Reply| {
+        let body: Value = serde_json::from_slice(&refused.body).unwrap_or_default();
+        body["reason"].as_str().map(str::to_owned)
+    };
+    if read.starts_with("options/") {
+        let path = format!("/read/{read}?{}", query(true));
+        let ask = super::in_process("GET", path, Vec::new(), taji_plugin::Scope::Agent);
+        return misasked(|hub| {
+            super::options::intercept(&ask, hub, now).expect("an options route")
+        })
+        .and_then(said);
+    }
+    let asked = asked_product(read);
+    let core = asked.filter(|_| !read.contains('.'));
+    if core.is_none() && !read.contains('.') && read != super::sums::CALC {
+        return Some(not_a_product(read));
+    }
+    if let Some(refused) = core.and_then(|asked| refusal(asked, &query(false), now)) {
+        return said(refused);
+    }
+    if read != super::sums::CALC && !words.get(super::sums::CALC).is_some_and(|w| !w.is_empty()) {
+        return unanswered_column(core?, &query(false), columns);
+    }
+    match super::sums::never(read, &query(true), now) {
+        Err(why) => Some(why),
+        Ok(schema) => no_column(read, &[schema.filter(|_| !read.contains('.'))?], columns),
+    }
+}
+
+/// [`no_column`] of a `product` read with no sum.
+fn unanswered_column(product: DataProduct, query: &str, columns: &[&str]) -> Option<String> {
+    // A listing answers JSON, its rows on no schema.
+    if product == DataProduct::Search && Words::new(query).field("search").is_none() {
+        return None;
+    }
+    // What a word or an item answers in instead: a spread's legs, a taped second, a chart style's bricks.
+    let other = match product {
+        DataProduct::Quotes => Some(taji_brokerage::read::legs_schema()),
+        DataProduct::Trades => Some(taji_brokerage::read::trades_tape_schema()),
+        DataProduct::Bars => Some(super::ws::bricks_schema()),
+        _ => None,
+    };
+    let held = std::iter::once(taji_trading::hub::answer_schema(product)?).chain(other);
+    no_column(product.wire(), &held.collect::<Vec<_>>(), columns)
+}
+
+/// The first of `columns` none of `held`, what `get/<read>` may answer in, has,
+/// beside those of its first.
+fn no_column(read: &str, held: &[arrow::datatypes::SchemaRef], columns: &[&str]) -> Option<String> {
+    let column = (columns.iter())
+        .find(|column| (held.iter()).all(|schema| schema.column_with_name(column).is_none()))?;
+    let names: Vec<&str> = (held.first()?.fields().iter())
+        .map(|field| field.name().as_str())
+        .collect();
+    Some(format!(
+        "get/{read} has no column {column}: it has {}",
+        names.join(", ")
+    ))
+}
+
+/// The columns `product` answers `words` in: a spread's legs, a taped second's
+/// or a chart style's bricks where they ask one, else its own, a fold's rows
+/// saying besides whether they are `forming`.
+pub(super) fn answered_schema(
+    product: DataProduct,
+    words: &Words,
+) -> Option<arrow::datatypes::SchemaRef> {
+    use arrow::datatypes::{DataType, Field, Schema};
+    let own = taji_trading::hub::answer_schema(product)?;
+    let word = |name: &str| words.field(name);
+    let spread = || {
+        let items = word("symbols").and_then(|raw| parse_symbols(raw).ok());
+        matches!(items.as_deref(), Some([Subject::Spread(_)]))
+    };
+    let bricks = || {
+        let kind = ChartType::of_words(|name| word(name).map(str::to_string));
+        matches!(kind, Ok(Some(kind)) if kind != ChartType::Heikin)
+    };
+    Some(match product {
+        DataProduct::Quotes if spread() => taji_brokerage::read::legs_schema(),
+        DataProduct::Trades if word("tape") == Some("1s") => {
+            taji_brokerage::read::trades_tape_schema()
+        }
+        DataProduct::Bars if bricks() => super::ws::bricks_schema(),
+        DataProduct::Registered(_)
+            if matches!(step_of(product.wire(), &word, false), Ok(Some(_))) =>
+        {
+            let forming = Field::new("forming", DataType::Boolean, false);
+            let fields = own.fields().iter().cloned().chain([forming.into()]);
+            Schema::new(fields.collect::<Vec<_>>()).into()
+        }
+        _ => own,
+    })
+}
+
+/// `get/<word>` of a word that is none of the products'.
+pub(super) fn not_a_product(word: &str) -> String {
+    format!("get/{word}: not a data product")
 }
 
 /// [`product`]'s answer, a plugin product's not yet screened.
@@ -2162,6 +2348,9 @@ fn unscreened(
         | DataProduct::OwnershipStakes
         | DataProduct::ExecutiveComp
         | DataProduct::PoliticalTrades
+        | DataProduct::Estimates
+        | DataProduct::Ratings
+        | DataProduct::Transcripts
         | DataProduct::Screener
         | DataProduct::Ipos
         | DataProduct::Statistics
@@ -2585,7 +2774,7 @@ fn parse_reference(product: DataProduct, query: &str, now: i64) -> Result<(Get, 
     // Details with no `class` are each symbol's own, off every source.
     let classed = !(product == DataProduct::Details && Words::new(query).field("class").is_none());
     let policy = Policy {
-        prefer: g.class.filter(|_| classed).and_then(preferred),
+        prefer: (g.class.filter(|_| classed)).and_then(|class| preferred(product, class)),
         ..policy
     };
     // An instant is the get's `to`, not a word.
@@ -2752,7 +2941,7 @@ fn live(product: DataProduct, query: &str, hub: &dyn HistoryPlane) -> Reply {
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ms);
     let (mut rows, mut frames) = (Vec::new(), Vec::new());
     // On `quotes` a frame is a quote, or a trade no quote of its symbol
-    // follows (an index streams trades only): a frame's trade, sent first,
+    // follows (an index may stream trades alone): a frame's trade, sent first,
     // rides in its quote's row rather than ending a `limit=1` read. `pending`
     // is a trade's row not yet followed.
     let (mut quoted, mut pending) = (Quoted::default(), None::<taji_brokerage::read::QuoteRow>);
@@ -3601,7 +3790,8 @@ pub(super) fn take_folded(
 /// `g`'s one item's stored rows in `[from, to)` s, read in pieces of [`FOLD_PIECE_S`] through
 /// [`answer`] and taken into `slice` of `every` ms ([`take_folded`]): the rows they closed, and
 /// the last piece's part for the answer's metadata. A clamped piece reads on from its
-/// `through_utc`.
+/// `through_utc`. The newest piece is read first: what a plugin first reads of an item is as of
+/// now, and an older span of it is refused until then.
 pub(super) fn take_stored(
     (slice, every): (&mut Slice, i64),
     g: &Get,
@@ -3609,34 +3799,45 @@ pub(super) fn take_stored(
     (policy, hub, now): (&Policy, &dyn HistoryPlane, i64),
 ) -> Result<(Vec<RecordBatch>, Option<Part>), Reply> {
     let product = g.product.wire();
+    let read = |mut start: i64, to: i64| {
+        let mut parts = Vec::new();
+        while start < to {
+            let piece = Get {
+                from: Some(start),
+                to,
+                limit: Some(MAX_LIMIT),
+                ..g.clone()
+            };
+            let Some(got) = answer(&piece, policy, hub, now)?.parts.into_iter().next() else {
+                break;
+            };
+            start = match (got.clamped, got.through_utc) {
+                (false, _) => to,
+                (true, Some(through)) if through > start => through,
+                (true, _) => {
+                    return Err(unfolded(format!(
+                        "a clamped piece of {product} names no through_utc past {start}"
+                    )));
+                }
+            };
+            parts.push(got);
+        }
+        Ok(parts)
+    };
+    let last = from.max(to - FOLD_PIECE_S);
+    let newest = read(last, to)?;
+    let older = std::iter::successors(Some(from), |start| Some(start + FOLD_PIECE_S))
+        .take_while(|start| *start < last)
+        .map(|start| read(start, (start + FOLD_PIECE_S).min(last)));
     let mut closed = Vec::new();
     let mut part = None;
-    let mut start = from;
-    while start < to {
-        let piece_to = (start + FOLD_PIECE_S).min(to);
-        let piece = Get {
-            from: Some(start),
-            to: piece_to,
-            limit: Some(MAX_LIMIT),
-            ..g.clone()
-        };
-        let Some(got) = answer(&piece, policy, hub, now)?.parts.into_iter().next() else {
-            start = piece_to;
-            continue;
-        };
-        start = match (got.clamped, got.through_utc) {
-            (false, _) => piece_to,
-            (true, Some(through)) if through > start => through,
-            (true, _) => {
-                return Err(unfolded(format!(
-                    "a clamped piece of {product} names no through_utc past {start}"
-                )));
+    for parts in older.chain([Ok(newest)]) {
+        for got in parts? {
+            if let Some(batch) = got.rows.batch() {
+                closed.extend(take_folded(slice, product, every, batch)?);
             }
-        };
-        if let Some(batch) = got.rows.batch() {
-            closed.extend(take_folded(slice, product, every, batch)?);
+            part = Some(got);
         }
-        part = Some(got);
     }
     Ok((closed, part))
 }
@@ -3838,7 +4039,7 @@ fn served(g: &Get, policy: Policy, hub: &dyn HistoryPlane) -> Reply {
         return not_linked(named);
     }
     let policy = Policy {
-        prefer: g.class.and_then(preferred),
+        prefer: (g.class).and_then(|class| preferred(g.product, class)),
         ..policy
     };
     let g = Get {
@@ -4191,7 +4392,7 @@ fn fetch_product(
     } else {
         parse_product(product, &query, now, &state_dir).map(|(g, policy)| {
             let policy = Policy {
-                prefer: g.class.and_then(preferred),
+                prefer: (g.class).and_then(|class| preferred(product, class)),
                 ..policy
             };
             (g, policy)
@@ -5264,7 +5465,7 @@ pub fn hub_line(rows: &[Upstream]) -> String {
 /// The written plugin seated as the server of a product, `<id>.<name>`: its
 /// `<id>@N`, hosts and the hosts its seat added
 /// ([`crate::plugin::Registry::written`]).
-pub type WrittenOf<'a> = &'a dyn Fn(&str) -> Option<(String, Vec<String>, Vec<String>)>;
+pub type WrittenOf<'a> = &'a (dyn Fn(&str) -> Option<(String, Vec<String>, Vec<String>)> + Sync);
 
 /// `reply`, a 2xx read of product `word`, names the written version that
 /// serves it ([`Reply::served`]) where `written` names one.
@@ -5343,17 +5544,17 @@ pub fn intercept(
         if word == "indicators" {
             return None;
         }
-        let Some(asked) = asked_product(word) else {
-            return Some(Reply::refusal(
-                Code::NoProduct,
-                format!("get/{word}: not a data product"),
-            ));
+        let one = |word: &str, query: &str| {
+            let Some(asked) = asked_product(word) else {
+                return Reply::refusal(Code::NoProduct, not_a_product(word));
+            };
+            let state = written(word).map(|_| taji_persist::state_dir());
+            let mut reply = product(asked, query, hub, now, state.as_deref());
+            mark_written(&mut reply, word, written);
+            reply.stamp(origin(asked, &reply));
+            reply
         };
-        let state = written(word).map(|_| taji_persist::state_dir());
-        let mut reply = product(asked, query, hub, now, state.as_deref());
-        mark_written(&mut reply, word, written);
-        reply.stamp(origin(asked, &reply));
-        return Some(reply);
+        return Some(super::sums::read(word, query, &one).unwrap_or_else(|| one(word, query)));
     }
     let read = route.strip_prefix("/read/data/")?;
     Some(match read {
@@ -5462,6 +5663,7 @@ pub(super) mod tests {
             chat: None,
             client: None,
             by: None,
+            asked: None,
             pane: None,
         }
     }
@@ -5691,6 +5893,172 @@ pub(super) mod tests {
                 None
             )
         );
+    }
+
+    /// Friday 03:00 EST again, over a provider that states the day: its three
+    /// figures stand, only Taji's extended-hours ones `computed`; a row stating
+    /// none, or a previous close alone, has every figure Taji's, each named. A
+    /// class Taji keeps no day of (a future option) states its provider's, a
+    /// tick's change off that base included, and nothing where it states none.
+    #[test]
+    fn a_providers_stated_day_stands_and_tajis_is_named_where_it_keeps_one() {
+        use taji_brokerage::read::QuoteRow;
+        let filled = |item: &str, row: QuoteRow| {
+            let mut row = [row];
+            let now = jiff::Timestamp::from_second(NOW).unwrap();
+            crate::block_on(Days::default().fill(&mut row, &[crate::it(item)], &Dailies, now));
+            let [row] = row;
+            row
+        };
+        let stock = |stated: StatedDay| {
+            let row = QuoteRow {
+                symbol: "AAPL".into(),
+                ts: NOW * 1_000_000,
+                last: Some(d(105.0)),
+                last_ts: Some((NOW - 60) * 1_000_000),
+                prev_close: stated.prev_close,
+                change: stated.change,
+                change_pct: stated.change_pct,
+                ..QuoteRow::default()
+            };
+            filled("equity:AAPL", row)
+        };
+        let day = StatedDay {
+            prev_close: Some(d(99.99)),
+            change: Some(d(2.02)),
+            change_pct: Some(d(2.02)),
+        };
+        let row = stock(day);
+        assert_eq!(
+            (row.prev_close, row.change, row.change_pct),
+            (day.prev_close, day.change, day.change_pct)
+        );
+        assert_eq!(row.session_change, Some(d(3.0)));
+        let extended = ["session_close", "session_change", "session_change_pct"];
+        assert_eq!(row.computed, extended);
+
+        let row = stock(StatedDay {
+            prev_close: day.prev_close,
+            ..StatedDay::default()
+        });
+        let tajis = stock(StatedDay::default());
+        assert_eq!(row, tajis, "a base alone may be Thursday's own close");
+        assert_eq!(
+            (tajis.prev_close, tajis.change),
+            (Some(d(100.0)), Some(d(2.0)))
+        );
+        assert_eq!(tajis.computed, QUOTE_DAY);
+        assert_eq!(
+            stock(StatedDay {
+                prev_close: None,
+                ..day
+            }),
+            tajis,
+            "a change off an unnamed base is not served, nor passed off as stated"
+        );
+
+        let option = |prev_close| {
+            let item = "future_option:NQZ26 C30750";
+            let row = QuoteRow {
+                symbol: crate::it(item).key(),
+                last: Some(d(12.5)),
+                prev_close,
+                ..QuoteRow::default()
+            };
+            filled(item, row)
+        };
+        let row = option(Some(d(10.0)));
+        assert_eq!(
+            (row.prev_close, row.change, row.change_pct),
+            (Some(d(10.0)), Some(d(2.5)), Some(d(25.0)))
+        );
+        assert_eq!(row.computed, ["change", "change_pct"]);
+        let row = option(None);
+        assert_eq!((row.prev_close, row.change), (None, None));
+        assert!(row.computed.is_empty());
+    }
+
+    /// Friday 10:00 EST: a tick after a snapshot that stated its day keeps that
+    /// base, its change worked out on it; the next stated one is as stated, and
+    /// another provider's tick is on no base but Taji's. A base stated alone is
+    /// served until its session closes; from there Taji's is and `computed` names
+    /// it, and past the next regular open it is held no more.
+    #[test]
+    fn a_stated_base_is_its_providers_next_ticks_until_its_session_ends() {
+        const OPEN: i64 = NOW + 7 * 3_600;
+        let day = StatedDay {
+            prev_close: Some(d(101.0)),
+            change: Some(d(4.0)),
+            change_pct: Some(d(3.96)),
+        };
+        let stating = |day| {
+            Update::Quote(taji_brokerage::QuoteTick {
+                day,
+                ..quote_tick(OPEN * 1_000_000_000)
+            })
+        };
+        let printed = |price, provider| {
+            Update::Trade(taji_brokerage::TradeTick {
+                price: d(price),
+                provider,
+                ..trade_tick(OPEN * 1_000_000_000)
+            })
+        };
+        let (mut quoted, mut days) = (Quoted::default(), Days::default());
+        let mut after = |update: &Update| {
+            let mut row = quoted.fold(update).expect("a tick");
+            let now = jiff::Timestamp::from_second(OPEN).unwrap();
+            crate::block_on(days.figure(&mut row, &crate::it("equity:AAPL"), &Dailies, now));
+            (row.prev_close, row.change, row.computed)
+        };
+        let names = |names: &[&str]| -> Vec<String> {
+            names.iter().map(|name| (*name).to_string()).collect()
+        };
+        let own = taji_tradestation::provider();
+        after(&printed(105.0, own));
+        assert_eq!(
+            after(&stating(Some(day))),
+            (Some(d(101.0)), Some(d(4.0)), Vec::new())
+        );
+        let worked = (
+            Some(d(101.0)),
+            Some(d(5.0)),
+            names(&["change", "change_pct"]),
+        );
+        assert_eq!(after(&printed(106.0, own)), worked);
+        assert_eq!(after(&stating(None)), worked, "a book alone states no day");
+        assert_eq!(
+            after(&stating(Some(day))),
+            (Some(d(101.0)), Some(d(4.0)), Vec::new())
+        );
+        assert_eq!(
+            after(&printed(106.0, taji_alpaca::provider())),
+            (
+                Some(d(102.0)),
+                Some(d(4.0)),
+                names(&["prev_close", "change", "change_pct"])
+            )
+        );
+
+        let day = StatedDay {
+            prev_close: Some(d(101.0)),
+            ..StatedDay::default()
+        };
+        quoted.fold(&stating(Some(day)));
+        let mut base = |after: i64| {
+            let trade = trade_tick((OPEN + after) * 1_000_000_000);
+            let mut row = quoted.fold(&Update::Trade(trade)).expect("a tick");
+            let now = jiff::Timestamp::from_second(OPEN + after).unwrap();
+            crate::block_on(days.figure(&mut row, &crate::it("equity:AAPL"), &Dailies, now));
+            let named = row.computed.iter().any(|name| name == "prev_close");
+            (row.prev_close, named)
+        };
+        assert_eq!(base(5 * 3_600), (day.prev_close, false), "Friday 15:00 EST");
+        let thursdays = Some(d(102.0));
+        assert_eq!(base(9 * 3_600), (thursdays, true), "Friday 19:00 EST");
+        assert_eq!(base(22 * 3_600), (thursdays, true), "Saturday 08:00 EST");
+        assert_eq!(base(3 * 86_400), (thursdays, true), "the Monday, a holiday");
+        assert_eq!(base(4 * 86_400), (None, false), "Tuesday 10:00 EST");
     }
 
     /// [`Dailies`] refusing its first `refuse` daily reads, counting each.
@@ -6906,8 +7274,9 @@ pub(super) mod tests {
     /// 100 rows (at 5,000 the stakes feed read every schedule of weeks of the
     /// index: 3,261 rows in 284 s), an insider feed leaves the count to its
     /// source (100 filings), and a fund's holdings are its whole report, past
-    /// [`MAX_LIMIT`] (Citadel's 13,572 lines), a symbol's the default. A
-    /// filings `text` without `symbols` searches every company.
+    /// [`MAX_LIMIT`] (Citadel's 13,572 lines), a symbol's the default. An
+    /// index's or a fund's members are all of them, a `limit` of 0 refused.
+    /// A filings `text` without `symbols` searches every company.
     #[test]
     fn a_disclosure_reads_limit_is_its_own_unless_named() {
         for (product, query, limit) in [
@@ -6945,6 +7314,12 @@ pub(super) mod tests {
                 "symbols=equity:AAPL",
                 Some(DEFAULT_LIMIT),
             ),
+            (DataProduct::Constituents, "symbols=equity:SIMF", None),
+            (
+                DataProduct::Constituents,
+                "symbols=equity:SIMF&limit=7",
+                Some(7),
+            ),
         ] {
             let parsed = match product {
                 DataProduct::Filings | DataProduct::OwnershipStakes => {
@@ -6955,6 +7330,9 @@ pub(super) mod tests {
             let (ask, _) = parsed.expect("the ask");
             assert_eq!(ask.limit, limit, "{product:?} {query}");
         }
+        let none = "symbols=equity:SIMF&limit=0";
+        let refused = parse_product(DataProduct::Constituents, none, NOW, no_state());
+        assert_eq!(refused.unwrap_err().status, 400, "{none}");
         let (g, _) = parse_reference(DataProduct::Filings, "class=equity&text=tariff", NOW)
             .expect("a text search");
         assert_eq!(
@@ -6966,7 +7344,8 @@ pub(super) mod tests {
 
     /// Every keyed product takes `symbols` as a list: a two-symbol read
     /// answers rows for both, each row naming its own; one symbol refused
-    /// leaves the other's rows and a `missing` entry.
+    /// leaves the other's rows and a `missing` entry. `details` states each
+    /// figure's unit on its field, one symbol asked or two.
     #[test]
     fn every_keyed_product_answers_two_symbols_and_a_refused_one_is_missing() {
         let _vendors = crate::wire::fixture::composed();
@@ -7068,6 +7447,46 @@ pub(super) mod tests {
                 missing[0]["symbol"],
                 format!("{class}:{REFUSED}"),
                 "{product}"
+            );
+        }
+
+        // A reader prints a number by its column's `unit`.
+        for symbols in ["equity:SPY", "equity:SPY,equity:QQQ"] {
+            let reply = read(&format!("details?symbols={symbols}"));
+            let batch = taji_brokerage::read::decode_ipc(&reply.body).expect("an IPC stream");
+            let schema = batch.schema();
+            let mut stated: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
+            for field in schema.fields() {
+                if let Some(unit) = field.metadata().get("unit") {
+                    stated.entry(unit).or_default().push(field.name());
+                }
+            }
+            let shares = [
+                "shares_outstanding",
+                "float",
+                "avg_volume_30d",
+                "avg_volume_2w",
+                "avg_volume_3m",
+                "avg_volume_1y",
+            ];
+            let prices = [
+                "strike",
+                "eps_ttm",
+                "high_52w",
+                "low_52w",
+                "dividend_per_share",
+            ];
+            assert_eq!(
+                stated,
+                [
+                    ("percent", vec!["dividend_yield"]),
+                    ("price", prices.to_vec()),
+                    ("ratio", vec!["pe", "pb", "beta"]),
+                    ("shares", shares.to_vec()),
+                    ("usd", vec!["market_cap"]),
+                ]
+                .into(),
+                "{symbols}"
             );
         }
     }
@@ -7810,6 +8229,7 @@ pub(super) mod tests {
     fn quote_tick(ts_init: i64) -> taji_brokerage::QuoteTick {
         taji_brokerage::QuoteTick {
             volume: None,
+            day: None,
             symbol: "AAPL".into(),
             class: InstrumentClass::Equity,
             provider: taji_tradestation::provider(),
@@ -9770,7 +10190,9 @@ pub(super) mod tests {
 
     /// Every product's `requires`, one word at a time: the ask lacking it is
     /// 400 `bad_ask` in the judge's words and reaches no provider, while the
-    /// ask holding every word goes to the plane.
+    /// ask holding every word goes to the plane. So is an `estimates` or
+    /// `transcripts` word outside its vocabulary, and more than the one symbol
+    /// a transcript reads.
     #[test]
     fn a_read_missing_a_required_word_is_refused_before_any_provider() {
         let _vendors = crate::wire::fixture::composed();
@@ -9846,6 +10268,41 @@ pub(super) mod tests {
                     "{product:?} without {any:?} asked a provider"
                 );
             }
+        }
+
+        use DataProduct::{Estimates, Transcripts};
+        let rows: [(DataProduct, &[&str], &str); 5] = [
+            (Estimates, &["period=annual"], "get/estimates needs symbols"),
+            (
+                Estimates,
+                &["symbols=equity:SYNA", "period=ttm"],
+                "period ttm: annual or quarterly",
+            ),
+            (
+                Transcripts,
+                &["call=2025Q3"],
+                "get/transcripts needs symbols",
+            ),
+            (
+                Transcripts,
+                &["symbols=equity:SYNA", "call=Q3"],
+                "call Q3: a fiscal year, Q and its quarter 1 to 4, as 2025Q3",
+            ),
+            (
+                Transcripts,
+                &["symbols=equity:SYNA,equity:SYNB"],
+                "get/transcripts reads one symbol",
+            ),
+        ];
+        for (product, words, why) in rows {
+            let plane = std::sync::Arc::new(Counting(0.into()));
+            let (status, said) = read(&plane, product, words);
+            assert_eq!(
+                (status, &said["error"], &said["reason"]),
+                (400, &json!("bad_ask"), &json!(why)),
+                "{product:?} {words:?}"
+            );
+            assert_eq!(plane.asked(), 0, "{product:?} {words:?} asked a provider");
         }
     }
 
@@ -9940,6 +10397,14 @@ pub(super) mod tests {
                 DataProduct::PoliticalTrades,
                 "symbols=equity:SYNA&from=2026-01-01",
             ),
+            (DataProduct::Estimates, "symbols=equity:SYNA&period=annual"),
+            (DataProduct::Ratings, "limit=5"),
+            (
+                DataProduct::Ratings,
+                "symbols=equity:SYNA,equity:SYNB&from=2026-01-01",
+            ),
+            (DataProduct::Transcripts, "symbols=equity:SYNA"),
+            (DataProduct::Transcripts, "symbols=equity:SYNA&call=2025Q3"),
         ] {
             let path = format!("/get/{}?{query}", product.wire());
             let reply = intercept(
@@ -9962,7 +10427,6 @@ pub(super) mod tests {
             );
         }
     }
-
     /// `get/economic` takes a span of at most 31 New York days, the release
     /// keys and the country codes it names; each refusal is 400 before any
     /// provider is asked.
@@ -11465,6 +11929,63 @@ pub(super) mod tests {
                 );
             }
         }
+    }
+
+    /// A plugin that holds nothing until a read reaching [`NOW`] reads its source, and refuses a
+    /// span of earlier hours until then.
+    struct FirstRead(Heat, std::sync::atomic::AtomicBool);
+
+    #[async_trait::async_trait]
+    impl HistoryPlane for FirstRead {
+        async fn get(
+            &self,
+            g: &taji_brokerage::Get,
+            policy: &Policy,
+            now: i64,
+        ) -> Result<Result<Answer, taji_brokerage::Miss>, ReadError> {
+            use std::sync::atomic::Ordering::SeqCst;
+            if g.to < NOW && !self.1.load(SeqCst) {
+                return Err(ReadError::Vendor {
+                    tried: Vec::new(),
+                    provider: ProviderId::register("toy-heat").unwrap(),
+                    reason: "nothing read yet".into(),
+                });
+            }
+            self.1.store(true, SeqCst);
+            self.0.get(g, policy, now).await
+        }
+
+        async fn fetch(
+            &self,
+            _: &taji_brokerage::Get,
+            _: &Policy,
+            _: &taji_trading::hub::store::Paid,
+        ) -> Result<Answer, ReadError> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn a_fold_to_now_reads_its_newest_piece_first_and_folds_its_rows_in_order() {
+        let product = heat("first-read");
+        let from = NOW - 2 * 86_400;
+        let rows = [(from, 1.0), (T0, 2.0), (NOW - 5, 3.0)]
+            .map(|(ts, value)| (ts * 1000, 1000, vec![(100.0, value)]));
+        let read = |to: i64| {
+            let cache = tempfile::tempdir().expect("a temp cache");
+            let store = Store::new(cache.path().to_path_buf());
+            let plane = plane_of(FirstRead(
+                Heat(heat_rows(product, &rows)),
+                std::sync::atomic::AtomicBool::default(),
+            ));
+            let path =
+                format!("/get/toy-heat.first-read?symbols=index:$TOY&from={from}&to={to}&every=60");
+            intercept(&get(&path), &store, &plane, NOW, &|_| None).expect("a data route")
+        };
+        let reply = read(NOW);
+        let values: Vec<_> = heat_answer(&reply).into_iter().map(|row| row.2).collect();
+        assert_eq!(values, [[1.0], [2.0], [3.0]]);
+        assert_eq!(read(NOW - 60).status, 502);
     }
 
     /// A 23-hour day of one row a second, 80 prices a row, read at `every=60`: the time printed.

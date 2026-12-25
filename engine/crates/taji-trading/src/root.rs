@@ -902,6 +902,34 @@ impl TradingRoot {
             claims: self.claims.clone(),
             id,
         };
+        match self.filed(id, by, account, legs).await {
+            Some(known) => Err(known),
+            None => Ok(claim),
+        }
+    }
+
+    /// Why [`Self::claim`] would hold nothing for `id`, holding nothing itself.
+    pub(crate) async fn known(
+        &self,
+        id: uuid::Uuid,
+        by: &OrderSource,
+        account: Option<&str>,
+        legs: Option<&[(&Instrument, Side)]>,
+    ) -> Option<Known> {
+        if self.claims.lock().unwrap().contains(&id) {
+            return Some(Known::InFlight);
+        }
+        self.filed(id, by, account, legs).await
+    }
+
+    /// What `id` was placed as, off every account's journal and what Taji holds.
+    async fn filed(
+        &self,
+        id: uuid::Uuid,
+        by: &OrderSource,
+        account: Option<&str>,
+        legs: Option<&[(&Instrument, Side)]>,
+    ) -> Option<Known> {
         let known = |acct: &str, filed: Filed| match filed {
             Filed::Received(_) if account.is_some_and(|a| a != acct) => {
                 Known::Reused(format!("{id} is {acct}'s order"))
@@ -919,22 +947,20 @@ impl TradingRoot {
         for (acct, handle) in &self.handles {
             match handle.filed(id).await {
                 Ok(None) => {}
-                Ok(Some(filed)) => return Err(known(acct, filed)),
+                Ok(Some(filed)) => return Some(known(acct, filed)),
                 Err(e) => {
                     log::warn!("claim of {id}: {acct}'s journal unread: {e}");
-                    return Err(Known::Placed {
+                    return Some(Known::Placed {
                         account: acct.clone(),
                     });
                 }
             }
         }
-        match self.exits.activation(id) {
-            Some(intent) => Err(known(
-                &intent.account.clone(),
-                Filed::Received(Box::new(intent)),
-            )),
-            None => Ok(claim),
-        }
+        let intent = self.exits.activation(id)?;
+        Some(known(
+            &intent.account.clone(),
+            Filed::Received(Box::new(intent)),
+        ))
     }
 
     /// Close this root for good while something still holds it: its owner

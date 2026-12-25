@@ -1,8 +1,9 @@
 """When platforms.yml may ask for a Mac. Dispatched: whether it must run test-macos, as a `due=true|false` line for
 $GITHUB_OUTPUT. Nightly: ends once no release is running.
 
-A dispatch need not when its last run on the commit passed, or on an ancestor since which only the version and CHANGELOG.md
-changed: GitHub's Macs are scarce and the job is a release's longest. GH_TOKEN and REPO name what `gh` reads.
+A dispatch need not when its last run on the commit passed, or on an ancestor since which only the version, its tools
+(src/made.rs) and CHANGELOG.md changed: GitHub's Macs are scarce and the job is a release's longest. GH_TOKEN and REPO
+name what `gh` reads.
 """
 
 import json
@@ -24,7 +25,8 @@ def version(commit):
 
 
 def only_the_version_changed(base, head):
-    changed = [path for path in git("diff", "--name-only", base, head).splitlines() if path != "CHANGELOG.md"]
+    left = ("CHANGELOG.md", f"engine/crates/taji/tests/fixtures/made/{version(head)}/")
+    changed = [path for path in git("diff", "--name-only", base, head).splitlines() if not path.startswith(left)]
     if not set(changed) <= set(VERSIONED):
         return False
     old, new = f'"{version(base)}"', f'"{version(head)}"'

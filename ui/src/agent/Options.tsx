@@ -8,7 +8,7 @@ import { useId, useState } from "react";
 import Segmented from "@taji/kit/ui/Segmented";
 import { keyLabel, useKeymap } from "@taji/kit/shell/keymap";
 import { keep, setting } from "@taji/plugin";
-import { PopoverPop, SelectItem } from "@taji/kit/ui/Pop";
+import { PopoverPop, PopoverTrigger, SelectItem } from "@taji/kit/ui/Pop";
 import { usePicked } from "@taji/kit/ui/picked";
 import { Dropdown, Updown } from "@taji/kit/ui/Select";
 import Switch from "@taji/kit/ui/Switch";
@@ -29,7 +29,10 @@ export type Config = ConfigOption[];
 export type Sets = [string, Value][];
 
 const configKey = (agent: string) => `taji.agent.config.${agent}`;
-const KEPT = ["model", "thought_level", "model_config"];
+const SWITCHES = ["model_config", "speed"];
+/** The model's options beside its effort: a `model_config`, or a `speed`, ACP's word for a fast mode. */
+export const switches = (config: Config) => config.filter((one) => SWITCHES.includes(one.category ?? ""));
+const KEPT = ["model", "thought_level", ...SWITCHES];
 
 /** The picks a new chat of `agent` starts with: `agent/start`'s `config`. */
 export const keptConfig = (agent: string) => setting<Record<string, Value>>(configKey(agent), {});
@@ -111,11 +114,11 @@ export function ModelPicker({ config, onSet }: { config: Config; onSet: (sets: S
   const model = config.find((one) => one.category === "model");
   if (!model?.options?.length) return null;
   const effort = config.find((one) => one.category === "thought_level");
-  const configs = config.filter((one) => one.category === "model_config");
-  const fast = configs.some((one) => one.id.startsWith("fast") && (one.currentValue === true || one.currentValue === "on"));
+  const configs = switches(config);
+  const fast = configs.some((one) => one.id.startsWith("fast") && one.currentValue !== false && one.currentValue !== "off");
   return (
     <Popover.Root>
-      <Popover.Trigger ref={(trigger: HTMLElement | null) => setPanel(trigger?.closest(".agent") ?? null)} className="select cp-model" data-eid="agent.model" aria-labelledby={`${named}-word ${named}-shown`}>
+      <PopoverTrigger ref={(trigger: HTMLElement | null) => setPanel(trigger?.closest(".agent") ?? null)} className="select cp-model" data-eid="agent.model" aria-labelledby={`${named}-word ${named}-shown`}>
         {/* Named "Model" then the words shown, which a name must hold (WCAG 2.5.3). */}
         <span id={`${named}-word`} hidden>
           Model
@@ -126,7 +129,7 @@ export function ModelPicker({ config, onSet }: { config: Config; onSet: (sets: S
           {fast && " ↯"}
         </span>
         <Updown />
-      </Popover.Trigger>
+      </PopoverTrigger>
       <PopoverPop side="top" align="end" collisionBoundary={panel ?? "clipping-ancestors"} className="cp-models" data-eid="agent.model.pop">
             <div className="cp-models-sec">
               <span className="cp-models-k">{model.name}</span>

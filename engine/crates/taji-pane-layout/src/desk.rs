@@ -134,7 +134,7 @@ pub struct Desk {
 
     /// Per-(desk, item) annotation storage; each
     /// [`taji_chart_objects::AnnotationSet`] owns its own `ChartObjectState`
-    /// (objects + spatial index + undo log). Empty by default; populated as the
+    /// (objects + undo log). Empty by default; populated as the
     /// user/agent draws annotations on an item's charts. The
     /// `taji-pane-layout → taji-chart-objects` edge (acyclic; the substrate is
     /// a leaf) exists to name `AnnotationSet` here.
@@ -1589,7 +1589,7 @@ pub struct ViewPane {
 }
 
 /// One chart pane's view picks, set by `set_view` and drawn by the window;
-/// on any other kind, only `link`.
+/// on any other kind, only `link` and `provider`.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PaneView {
     pub scale: Scale,
@@ -1757,6 +1757,22 @@ impl Desk {
         );
         ids.extend(self.answers.iter().map(|a| a.pane_id));
         ids
+    }
+
+    /// Why each pane of the layout shown, and each answer, whose props this
+    /// Taji cannot read is so, by pane id.
+    #[must_use]
+    pub fn unread(&self) -> std::collections::BTreeMap<PaneId, String> {
+        let panes = (self.layout.as_grid().into_iter())
+            .flat_map(PaneLayout::panes_iter)
+            .filter_map(|(id, pane)| {
+                let pane = pane.as_any();
+                let pane = pane.downcast_ref::<crate::pane_layout::KindPane>()?;
+                Some((id, pane.unread.clone()?))
+            });
+        let answers =
+            (self.answers.iter()).filter_map(|one| Some((one.pane_id, one.unread.clone()?)));
+        panes.chain(answers).collect()
     }
 
     /// The items on its lists, the active one's first, shelved ones included.
@@ -2146,6 +2162,19 @@ impl Desk {
         make: impl FnOnce() -> (PaneId, Box<dyn taji_chart::Pane>),
     ) -> Result<PaneId, PaneLayoutError> {
         let opened = self.grid_mut().popup_pane(kind, make);
+        self.settle();
+        opened
+    }
+
+    /// See [`PaneLayout::open_popup`]; on an `Empty` desk as [`Self::popup`].
+    ///
+    /// # Errors
+    /// See [`PaneLayout::open_popup`].
+    pub fn open_popup(
+        &mut self,
+        make: impl FnOnce() -> (PaneId, Box<dyn taji_chart::Pane>),
+    ) -> Result<PaneId, PaneLayoutError> {
+        let opened = self.grid_mut().open_popup(make);
         self.settle();
         opened
     }

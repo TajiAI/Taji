@@ -115,8 +115,8 @@ export interface Wire {
   /** `<path>` is the tree path verbatim, query and all. */
   read(path: string): Promise<Answer>;
   verb(node: string, verb: string, body: unknown): Promise<Answer>;
-  /** `POST <route>`, the route verbatim. */
-  post(route: string, body: unknown): Promise<Answer>;
+  /** `POST <route>`, the route verbatim; `signal` hangs up, its outcome then unknown. */
+  post(route: string, body: unknown, signal?: AbortSignal): Promise<Answer>;
   /** `GET <route>`, the route verbatim with its query: `/get/<product>?…`. */
   get(route: string): Promise<Answer>;
   /**
@@ -342,6 +342,34 @@ function mismatch(kernel: string | null, own: string): string | undefined {
 
 const ARROW = "application/vnd.apache.arrow.stream";
 
+/** How long an answer may take, unless the route is one below. */
+export const ANSWER_MS = 30_000;
+/** A route that checks, bundles, lays packages or runs a study: a cold write lays its checkers once. */
+export const LONG_MS = 180_000;
+/** Each such route, with what a call of it is doing meanwhile where its progress says so (`phase`, tools.ts). */
+const LONG: { route: RegExp; doing?: string }[] = [
+  { route: /^\/verb\/plugins\/[^/]+\/provisional$/, doing: "Bundling" },
+  { route: /^\/verb\/plugins\/[^/]+\/(write|edit|check)$/, doing: "Checking" },
+  // Keep on a draft writes its files first, checked whole.
+  { route: /^\/verb\/desk\/[^/]+\/layout\/keep$/, doing: "Checking" },
+  // A recipe's custom indicators compile before the desk is answered.
+  { route: /^\/verb\/desks\/new$/, doing: "Checking" },
+  { route: /^\/verb\/desk\/[^/]+\/(studies|playbooks|playbooks\/[^/]+)\/run$/, doing: "Reading data" },
+  { route: /^\/verb\/desk\/[^/]+\/indicators\/(write|check)$/ },
+  { route: /^\/fetch$/ },
+  { route: /^\/get\// },
+];
+/** `path`'s row of `LONG`, query and all. */
+export const long = (path: string) => LONG.find(({ route }) => route.test(path.split("?")[0] ?? path));
+/** Waits on a person or the window: the client's own tool timeout is its bound. */
+const UNBOUNDED = [/^\/verb\/link\//, /^\/read\/ui\/capture(\?|$)/];
+
+/** The bound on `path`'s answer, query and all; `undefined` for none. */
+export function answerMs(path: string): number | undefined {
+  if (UNBOUNDED.some((route) => route.test(path))) return undefined;
+  return long(path) ? LONG_MS : ANSWER_MS;
+}
+
 /** The MCP client's self-reported identity, one `session` per bridge connection. */
 export type ClientHeader = { session: string; name: string; version: string | null; title: string | null };
 
@@ -355,6 +383,7 @@ export function wire(
   token: () => string,
   chat = process.env.TAJI_CHAT,
   client?: () => ClientHeader | undefined,
+  bound: (path: string) => number | undefined = answerMs,
 ): Wire {
   const at = typeof port === "function" ? port : () => port;
   const listening = (port: number) =>
@@ -364,11 +393,17 @@ export function wire(
   // request, so this message is what the client sees. Any other loss may follow the kernel reading the request.
   async function send(port: number, path: string, init?: RequestInit): Promise<Response> {
     let response: Response;
+    const ms = bound(path);
+    const signals = [init?.signal, ms === undefined ? undefined : AbortSignal.timeout(ms)].filter((s) => !!s);
     try {
-      response = await fetch(`http://127.0.0.1:${port}${path}`, init);
+      response = await fetch(`http://127.0.0.1:${port}${path}`, { ...init, signal: AbortSignal.any(signals) });
     } catch (err) {
+      const method = init?.method ?? "GET";
+      if ((err as Error).name === "TimeoutError") {
+        throw new Interrupted(`Taji did not answer ${method} ${path} within ${(ms ?? 0) / 1000} s: what it did is unknown`);
+      }
       if ((err as { code?: unknown }).code !== "ECONNREFUSED") {
-        throw new Interrupted(`Taji dropped ${init?.method ?? "GET"} ${path} unanswered: ${(err as Error).message}`);
+        throw new Interrupted(`Taji dropped ${method} ${path} unanswered: ${(err as Error).message}`);
       }
       throw new NotListening(listening(port));
     }
@@ -416,16 +451,15 @@ export function wire(
     }
   }
 
-  async function post(route: string, body: unknown): Promise<Answer> {
+  async function post(route: string, body: unknown, signal?: AbortSignal): Promise<Answer> {
     return answer(
       await ask(route, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body ?? {}),
-        // A verb may block past Bun's own idle timeout (a response slower than
-        // that throws `TimeoutError` at 360 s): `link/venue/start` waits on a browser. The client's
-        // own tool timeout is the bound.
+        // Bun's own idle timeout (360 s) is off: `answerMs` bounds each route, `link/venue/start`'s wait on a browser not at all.
         timeout: false,
+        ...(signal ? { signal } : {}),
       } as RequestInit),
     );
   }

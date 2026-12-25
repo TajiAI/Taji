@@ -1196,7 +1196,8 @@ pub(super) async fn answer<P: HistoryPlane + ?Sized>(
     'read: loop {
         let asking = asking(members, &filled.refused);
         let plan = plan(store, g, policy, symbol, (g.to, now), &asking, grants);
-        let (mut runs, clamped) = read_runs(&held, &plan, now)?;
+        let (mut runs, next) = read_runs(&held, &plan, now)?;
+        let clamped = next.is_some();
         if let (Some((provider, part)), Some(&(from_utc, end)), false) =
             (&filled.forming, plan.lacking.last(), clamped)
             && end == g.to
@@ -1254,13 +1255,13 @@ pub(super) async fn answer<P: HistoryPlane + ?Sized>(
             }
         }
         let basis = (symbol.class() == Some(InstrumentClass::Equity)).then(|| basis(g, policy));
-        return Ok(composed(symbol, runs, clamped, &filled, basis));
+        return Ok(composed(g, symbol, runs, next, &filled, basis));
     }
 }
 
-/// `plan`'s runs read off the store, the runs serving rows, and whether rows
-/// remain past them: `g`'s `limit` spent.
-fn read_runs(held: &Held, plan: &Plan, now: i64) -> Result<(Vec<Run>, bool), ReadError> {
+/// `plan`'s runs read off the store, the runs serving rows, and the first bar
+/// past them, `g`'s `limit` spent; `None` where they are every row.
+fn read_runs(held: &Held, plan: &Plan, now: i64) -> Result<(Vec<Run>, Option<i64>), ReadError> {
     let read = |provider: ProviderId, (from, to): (i64, i64), limit| {
         let run = Get {
             symbols: vec![held.symbol.clone()],
@@ -1287,17 +1288,21 @@ fn read_runs(held: &Held, plan: &Plan, now: i64) -> Result<(Vec<Run>, bool), Rea
     let runs: Vec<(ProviderId, (i64, i64))> = (plan.runs.iter())
         .filter_map(|&(provider, from, to)| Some((provider?, (from, to))))
         .collect();
+    let first = |(provider, span)| -> Result<Option<i64>, ReadError> {
+        let part = read(provider, span, Some(1))?;
+        let bars = part.rows.batch().map(taji_brokerage::read::ohlcv);
+        Ok(bars.and_then(|bars| Some(bars.first()?.time)))
+    };
     let mut out = Vec::new();
     let mut left = held.g.limit;
     for (i, &(provider, span)) in runs.iter().enumerate() {
         if left == Some(0) {
-            let more = (runs[i..].iter())
-                .any(|&(p, span)| read(p, span, Some(1)).is_ok_and(|part| part.count > 0));
-            return Ok((out, more));
+            let next = runs[i..].iter().find_map(|&run| first(run).transpose());
+            return Ok((out, next.transpose()?));
         }
         let part = read(provider, span, left)?;
         left = left.map(|n| n.saturating_sub(part.count));
-        let clamped = part.clamped;
+        let rest = part.through_utc.filter(|_| part.clamped);
         if part.count > 0 {
             out.push(Run {
                 provider,
@@ -1305,11 +1310,11 @@ fn read_runs(held: &Held, plan: &Plan, now: i64) -> Result<(Vec<Run>, bool), Rea
                 part,
             });
         }
-        if clamped {
-            return Ok((out, true));
+        if let Some(from) = rest {
+            return Ok((out, first((provider, (from, span.1)))?));
         }
     }
-    Ok((out, false))
+    Ok((out, None))
 }
 
 /// Whether `join`'s worse-ranked side's run within `span` was fetched off
@@ -1690,17 +1695,20 @@ fn median(values: &mut [f64]) -> Option<f64> {
 
 /// `runs`, one composed read's runs serving rows in order, as one part: its
 /// rows in turn, a segment per provider's stretch of runs (the last run's
-/// cut where its rows end when `clamped`), off the newest run's provider and
-/// series (no `dataset_id` where several providers serve it), an equity's
-/// on the read's `basis`, which every member's equals; `filled` its source
-/// and cost.
+/// cut where its rows end, clamped at a bar `next` past them), off the newest
+/// run's provider and series (no `dataset_id` where several providers serve
+/// it), an equity's on the read's `basis`, which every member's equals;
+/// `filled` its source and cost. Its gaps are each run's own, a daily read's
+/// those [`super::read::between`] the runs' bars together.
 fn composed(
+    g: &Get,
     symbol: &Subject,
     runs: Vec<Run>,
-    clamped: bool,
+    next: Option<i64>,
     filled: &Filled,
     basis: Option<Adjustment>,
 ) -> Part {
+    let clamped = next.is_some();
     let mut segments: Vec<Segment> = Vec::new();
     for (i, run) in runs.iter().enumerate() {
         let to = if clamped && i + 1 == runs.len() {
@@ -1736,10 +1744,18 @@ fn composed(
         );
     }
     schema = std::sync::Arc::new(schema.as_ref().clone().with_metadata(metadata));
-    let gaps = (batches.iter())
+    let own = (batches.iter())
         .flat_map(|batch| super::read::stated_gaps(batch))
         .collect();
     let batch = arrow::compute::concat_batches(&schema, batches).expect("one product's schema");
+    let gaps = match symbol.class() {
+        Some(class) if g.timeframe == Some(Timeframe::Daily) => super::read::between(
+            (&symbol.key(), class, g.session_for(class)),
+            &taji_brokerage::read::ohlcv(&batch),
+            next,
+        ),
+        _ => own,
+    };
     let batch = super::read::with_gaps(batch, gaps);
     let last = runs.last().map(|run| &run.part);
     Part {
@@ -1795,7 +1811,7 @@ mod tests {
     use std::time::Duration;
     use taji_plugin::vendor::VendorError;
 
-    use taji_brokerage::data_request::{Access, Depth};
+    use taji_brokerage::data_request::{Access, Depth, ProviderCap};
     use taji_brokerage::traits::HistoricalData;
     use taji_brokerage::{Answer, BrokerageError, DataProduct, EquitySession, Miss};
     use taji_types::Adjustment;
@@ -3144,6 +3160,106 @@ mod tests {
         assert_eq!(stated, [gap(early), gap(late)]);
     }
 
+    /// A composed daily read's `gaps` are the session days between two of its
+    /// bars across every join, whichever run lacks them, one run empty among
+    /// them, and to the bar a page's `limit` cut in a later run; none after its
+    /// last bar.
+    #[tokio::test]
+    async fn a_composed_daily_read_states_the_days_missing_across_its_joins() {
+        // Monday 2026-11-23 to Monday 2026-11-30, less Thanksgiving.
+        let monday = 1_795_392_000;
+        let [tuesday, wednesday, friday, next] = [1, 2, 4, 7].map(|n| monday + n * DAY);
+        let end = next + DAY;
+        let gap = |from: i64, to: i64| serde_json::json!({"from_utc": from, "to_utc": to});
+        type Held<'a> = &'a [((i64, i64), &'a [i64])];
+        for (case, first, second, limit, bars, want) in [
+            (
+                "the later run's first day",
+                &[((monday, tuesday), &[monday][..])][..] as Held,
+                &[((monday, end), &[monday, wednesday, friday, next][..])][..] as Held,
+                None,
+                4,
+                vec![gap(tuesday, wednesday)],
+            ),
+            (
+                "a run of no bar between two",
+                &[
+                    ((monday, tuesday), &[monday]),
+                    ((friday, end), &[friday, next]),
+                ],
+                &[((monday, end), &[monday, friday, next])],
+                None,
+                3,
+                vec![gap(tuesday, tuesday + 2 * DAY)],
+            ),
+            (
+                "a page ending at the join",
+                &[
+                    ((monday, tuesday), &[monday]),
+                    ((friday, end), &[friday, next]),
+                ],
+                &[((monday, end), &[monday, friday, next])],
+                Some(1),
+                1,
+                vec![gap(tuesday, tuesday + 2 * DAY)],
+            ),
+            (
+                "a page ending in the later run",
+                &[((monday, tuesday), &[monday])],
+                &[((monday, end), &[monday, tuesday, friday, next])],
+                Some(2),
+                2,
+                vec![gap(wednesday, wednesday + DAY)],
+            ),
+            (
+                "a later run of no bar, the last",
+                &[((monday, tuesday), &[monday])],
+                &[((monday, end), &[monday])],
+                None,
+                1,
+                Vec::new(),
+            ),
+        ] {
+            let (ts, alpaca) = (Tape::of(&[], 100), Tape::of(&[], 100));
+            let (hub, _tmp) = rig(&ts, &alpaca);
+            for (provider, held) in [
+                (taji_tradestation::provider(), first),
+                (taji_alpaca::provider(), second),
+            ] {
+                let series = Series {
+                    symbol: "AAPL".into(),
+                    class: InstrumentClass::Equity,
+                    interval: Interval::Daily,
+                    adjustment: Adjustment::SplitSpinoff,
+                    provider,
+                    session: EquitySession::Regular,
+                };
+                for &(span, days) in held {
+                    let bars: Vec<OHLCV> = days.iter().map(|&t| bar(t, 100)).collect();
+                    let fetch = Fetch {
+                        at_utc: end + DAY,
+                        from: span.0,
+                        to: span.1,
+                        rows: bars.len(),
+                        cost_usd: Decimal::ZERO,
+                    };
+                    hub.store
+                        .seed(&series, &bars, span, false, fetch, None, None)
+                        .expect("stored");
+                }
+            }
+            let g = Get {
+                timeframe: Some(Timeframe::Daily),
+                ..ask(monday, end, limit)
+            };
+            let part = read(&hub, &g).await.expect("composed");
+            assert_eq!(part.count, bars, "{case}");
+            assert_eq!(part.clamped, limit.is_some(), "{case}");
+            let stated = super::super::stated_gaps(part.rows.batch().expect("a batch"));
+            assert_eq!(stated, want, "{case}: {:?}", part.segments);
+        }
+    }
+
     /// TradeStation, ranked first, rate limited and Alpaca refused, holding
     /// day 2 alone: the read answers Alpaca's day, the rest `missing` as
     /// TradeStation's rate limit.
@@ -4255,8 +4371,8 @@ mod tests {
         hub.store.settled().expect("landed");
     }
 
-    /// An unpinned read of a class has as members exactly the providers whose
-    /// row lists the class; an equity's, on a basis the row states. At the
+    /// An unpinned read of a class's minutes has as members exactly the providers
+    /// whose row lists them; an equity's, on a basis the row states. At the
     /// default basis an equity's are every provider listing it whose stated
     /// basis no held corporate action in the window tells from split-spinoff:
     /// none held, only those stating it.
@@ -4285,6 +4401,10 @@ mod tests {
                 InstrumentClass::FutureOption => "future_option:NQZ26 C30750",
                 InstrumentClass::Forex => "forex:EUR/USD",
             };
+            let minutes = |cap: &ProviderCap| {
+                cap.classes.contains(&class)
+                    && cap.intervals_of(class).contains(&Interval::OneMinute)
+            };
             for (provider, cap) in capped() {
                 let g = Get {
                     adjustment: (class == InstrumentClass::Equity).then(|| {
@@ -4298,13 +4418,11 @@ mod tests {
                 let order = member_order(&hub, &g);
                 // A read with fewer than two providers listing its class is
                 // not composed.
-                let listing = capped()
-                    .into_iter()
-                    .filter(|(_, c)| c.classes.contains(&class));
+                let listing = capped().into_iter().filter(|(_, cap)| minutes(cap));
                 let composed = listing.count() >= 2;
                 assert_eq!(
                     order.contains(&provider),
-                    composed && cap.classes.contains(&class),
+                    composed && minutes(cap),
                     "{provider:?} on {class:?}: {order:?}"
                 );
             }

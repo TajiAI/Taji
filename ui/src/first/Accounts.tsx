@@ -16,7 +16,7 @@ type Card = components["schemas"]["PluginCard"];
 type Carded = PluginKind & { name?: string; card?: Card | null };
 
 const BROKERAGES = ["alpaca", "ibkr", "schwab", "robinhood-agentic", "tradestation", "tradovate"];
-const DATA = ["databento", "unusual-whales", "massive", "fred"];
+const DATA = ["databento", "unusual-whales", "massive", "fmp", "fred"];
 /** The keyless sources named before "and N more". */
 const NAMED = 4;
 

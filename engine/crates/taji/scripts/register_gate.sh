@@ -192,7 +192,7 @@ for ID in $IDS; do
   get trading/taji_sim/orders > "$GATE/orders.json"
   [ "$(pyx "$GATE/orders.json" "d['rows_total']")" = 0 ]
   check $? "$ID: the account's orders hold none"
-  # The kernel holds 5 pending per account: each is declined before the next platform orders.
+  # Each is declined before the next platform orders, so that one's is the only one pending.
   get approvals > "$GATE/approvals.json"
   PARKED=$(pyx "$GATE/approvals.json" "' '.join(a['id'] for a in d if a['state'] == 'pending' and a['account'] == 'taji_sim')")
   [ "$(echo "$PARKED" | wc -w | tr -d ' ')" = 1 ]

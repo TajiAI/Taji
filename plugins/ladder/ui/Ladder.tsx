@@ -1,15 +1,15 @@
 // The DOM on the focused pane's symbol, off the `depth` book and the
-// `trades` last print streamed on `/ws/market`; where nothing linked streams depth, the quote's best bid and ask sizes
-// alone. The last is the live print, else the live quote's; with neither, the bar's close, marked, and nothing is
-// traded, since the kernel takes an order's type from the spot the DOM sends. A row holds `per` ticks, its sizes
-// summed by the kernel; a bar is a limit at the row's edge nearest the market for its side, ⌘ a stop, which the kernel refuses
-// through the market; what every button does is `acts.ts`.
+// `trades` last print streamed on `/ws/market`; where nothing linked streams depth it says so, with the way to link one, over
+// the quote's best bid and ask sizes alone; a pane's pick that cannot stream it says why and draws no row. The last is the live print, else the live
+// quote's; with neither, the bar's close, marked, and nothing is traded, since the kernel takes an order's type from the
+// spot the DOM sends. A row holds `per` ticks, its sizes summed by the kernel; a bar is a limit at the row's edge nearest
+// the market for its side, ⌘ a stop, which the kernel refuses through the market; what every button does is `acts.ts`.
 import { ListX, Lock, LockOpen, Minus, Plus, Search, X } from "lucide-react";
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type RefObject, type WheelEvent } from "react";
+import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type RefObject, type WheelEvent } from "react";
 import { cents, hue, price, qty as qtyText, size, sum, TODAY_TIP } from "@taji/kit/book/rows";
 import { movable, order as orderOf, orderList, type Order } from "@taji/kit/book/trades";
-import { type DockProps, invalidate, keep, markNote, onFrame, read, Refused, setting, STAGE_LOADING, useBarsPick, useDayQuote, useDisplayTz, useNode, usePositions, useQuote, useStage, useTicks, useTradingSettings, type Quote } from "@taji/plugin";
-import { cancelOrder, closePosition, PLACE_BUDGET_MS, reversePosition, SymbolSearch, stageBook, useBookAccount, trade, type Post, send } from "@taji/plugin/window";
+import { type DockProps, invalidate, keep, markNote, onFrame, PaneSource, read, Refused, setting, SourceMark, STAGE_LOADING, useBarsPick, useDayQuote, useDisplayTz, useNode, usePositions, useQuote, useStage, useTicks, useTradingSettings, type Quote } from "@taji/plugin";
+import { cancelOrder, closePosition, openView, PLACE_BUDGET_MS, reversePosition, SymbolSearch, stageBook, useBookAccount, trade, type Post, send } from "@taji/plugin/window";
 import { fmtPrice, precision, specOf, type Spec } from "@taji/kit/chart/instrument";
 import { textOf } from "@taji/kit/state/item";
 import { lastMove } from "@taji/kit/state/quote";
@@ -19,7 +19,7 @@ import { refusalLine, said as sentence } from "@taji/kit/trade/refusal";
 import { quoteAt, quoteOff } from "@taji/kit/trade/rules";
 import { TIF_WORD } from "@taji/kit/trade/words";
 import { askedOver, confirmOf, domActs, postEach, type Asked, type Heard } from "./acts";
-import { bookFeed, domTick, edge, keptPer, ladder, perOf, qtyOf, rowOf, served, sizeText, snap, zoomed, ZOOM } from "./rows";
+import { bookFeed, domTick, edge, keptPer, ladder, perOf, qtyOf, rolled, rowOf, served, sizeText, snap, zoomed, ZOOM, type Rolled } from "./rows";
 import { MarkChip } from "@taji/kit/book/mark";
 import { OrderTo } from "@taji/kit/book/AccountFace";
 import "./ladder.css";
@@ -83,9 +83,12 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
   const [shown, setShown] = useState(per);
   const wanted = useTicks("depth", streamed, { ticks: per });
   const kept = useTicks("depth", streamed, { ticks: shown });
-  const keeping = shown !== per && wanted.rows.length === 0 && wanted.lapsed === null && kept.rows.length > 0;
+  const keeping = shown !== per && wanted.rows.length === 0 && wanted.lapsed === null && !wanted.refused && kept.rows.length > 0;
   if (shown !== per && !keeping) setShown(per);
   const depth = keeping ? kept : wanted;
+  const pin = useContext(PaneSource)?.provider ?? null;
+  // On Auto the kernel's reason is each linked provider's own, a list of them.
+  const unserved = pin === null && (depth.refused?.body as { error?: string } | null)?.error === "not_served";
   const book = bookFeed(depth.rows);
   const venue = depth.scope?.venues?.length === 1 ? depth.scope.venues[0]! : null;
   // A book not heard from, or whose feed is lost, is not one to trade against: its cells refuse, its sizes dim.
@@ -140,6 +143,8 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
   const listening = useRef<{ symbol: string | null; end: () => void } | null>(null);
   /** ⌘-wheel travel not yet a zoom step: a trackpad's many small turns make one. */
   const spun = useRef(0);
+  /** The wheel's travel not yet a row. */
+  const turned = useRef<Rolled>({ px: 0, at: 0 });
   /** An order act is out: another posts nothing until it ends. */
   const acting = useRef(false);
   const hands = useRef<Hands>(null!);
@@ -234,8 +239,10 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
     at = was === null || (!inside && !showing.includes(spotRow!)) ? spot : was;
     followed.current = { symbol, at };
   }
-  const rows = at === null || n === 0 ? [] : ladder(at, tick, grid, n);
-  const peak = Math.max(0, ...rows.flatMap((row) => [grouped.bids.get(row) ?? 0, grouped.asks.get(row) ?? 0]));
+  // Under a refused pick the quote's sizes would be another provider's.
+  const rows = at === null || n === 0 || (depth.refused && pin !== null) ? [] : ladder(at, tick, grid, n);
+  /** The largest size shown, every bar's full length: one variable on the rows, so a new one renders no rung. */
+  const peak = Math.max(0, ...rows.flatMap((row) => [grouped.bids.get(row) ?? 0, grouped.asks.get(row) ?? 0])) || 1;
 
   const position = held?.rows.find((p) => p.symbol === symbol && Number(p.net) !== 0) ?? null;
   const long = position !== null && Number(position.net) > 0;
@@ -256,7 +263,7 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
     if (acting.current) return null;
     acting.current = true;
     try {
-      const refused = await postEach(send, posts, ask);
+      const refused = await postEach((post) => send(post, { worded: true }), posts, ask);
       if (base) void invalidate(`${base}/orders`);
       return refused;
     } finally {
@@ -342,8 +349,10 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
       return;
     }
     if (at === null || event.deltaY === 0) return;
-    const by = Math.sign(event.deltaY) * Math.max(1, Math.round(Math.abs(event.deltaY) / ROW));
-    setPinned(Math.max(tick, snap(at - by * grid * tick, tick)));
+    const next = rolled(turned.current, event.deltaY, event.timeStamp, ROW);
+    turned.current = next;
+    // Off the rows as last set, not as drawn: two turns may land before one render.
+    if (next.rows !== 0) setPinned((was) => Math.max(tick, snap((was ?? at) - next.rows * grid * tick, tick)));
   };
   const rowUnder = (event: PointerEvent) => {
     const row = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>(".dm-row");
@@ -415,7 +424,6 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
           <span className="dm-lastpx num" data-eid="ladder.last" data-off={quoteOff(quote) || undefined} data-tip={quoteAt(quote, zone)}>
             {last === null ? "—" : fmt(last)}
           </span>
-          {late !== null && <DelayedChip eid="ladder.delayed" delay={late} short />}
           <span className={`dm-change num ${hue(moved?.change ?? null) ?? ""}`} data-eid="ladder.change">
             {moved?.change == null ? "—" : `${cents(moved.change, true)} (${cents(moved.pct, true)}%)`}
           </span>
@@ -424,6 +432,9 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
               1 venue · {venue}
             </span>
           )}
+        </div>
+        <div className="dm-source">
+          <SourceMark eid="ladder.source" product="depth" item={item} by={[depth.provider ?? quote.delay?.provider ?? quote.provider]} delay={late ?? depth.delay} />
         </div>
         <div className="dm-status">
           <dl className="dm-pnl">
@@ -494,6 +505,16 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
               : `The book is stale: last update ${book.confirmed === null ? "?" : Math.max(0, Math.round((now - book.confirmed) / 1000))} s ago`}
         </p>
       )}
+      {depth.refused && (
+        <p className="dm-said" data-eid="ladder.refused" data-feed={unserved ? "none" : undefined}>
+          {unserved ? `No linked source streams a book for ${symbol}` : sentence(depth.refused.body)}
+          {unserved && (
+            <Act eid="ladder.link" onClick={() => openView("connections")}>
+              Link a source
+            </Act>
+          )}
+        </p>
+      )}
       {said ? (
         <p className="dm-said">{said}</p>
       ) : (
@@ -503,7 +524,7 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
           </p>
         )
       )}
-      <div className="dm-rows" data-eid="ladder.rows" data-stale={frozen || undefined} ref={setRegion} onWheel={wheel} onPointerEnter={() => setInside(true)} onPointerLeave={() => setInside(false)}>
+      <div className="dm-rows" data-eid="ladder.rows" data-stale={frozen || undefined} style={{ "--peak": peak } as CSSProperties} ref={setRegion} onWheel={wheel} onPointerEnter={() => setInside(true)} onPointerLeave={() => setInside(false)}>
         {rows.map((row) => {
           const hovered = hover?.row === row ? hover.side : null;
           const isSpot = row === spotRow;
@@ -518,7 +539,6 @@ export default function Ladder({ deskId, chart, place }: DockProps & { place: st
               spec={spec}
               bid={grouped.bids.get(row)}
               ask={grouped.asks.get(row)}
-              peak={peak}
               buys={buys}
               sells={sells}
               hover={hovered}
@@ -601,7 +621,6 @@ const Rung = memo(function Rung({
   spec,
   bid,
   ask,
-  peak,
   buys,
   sells,
   hover,
@@ -624,7 +643,6 @@ const Rung = memo(function Rung({
   spec: Spec;
   bid: number | undefined;
   ask: number | undefined;
-  peak: number;
   buys: Order[];
   sells: Order[];
   /** The side hovered in this row; `aimed` the same while no chip is dragged, whose exact price the price column names. */
@@ -692,7 +710,6 @@ const Rung = memo(function Rung({
         data-eid={side === "buy" ? "ladder.bid" : "ladder.ask"}
         data-price={px.toFixed(digits)}
         data-hover={on || undefined}
-        style={{ "--f": peak > 0 && n !== undefined ? n / peak : 0 } as CSSProperties}
         aria-label={`${side === "buy" ? "Buy" : "Sell"} ${on && meta ? "stop" : "limit"} at ${fmt(px)}${n === undefined ? "" : `, ${size(n)} resting`}`}
         disabled={off}
         data-tip={why}
@@ -700,8 +717,12 @@ const Rung = memo(function Rung({
         onPointerLeave={() => hands.current.aim(null)}
         onClick={(event) => hands.current.limitAt(side, px, event.metaKey)}
       >
-        {n !== undefined && <i className="dm-bar" />}
-        {n !== undefined && <span className="dm-size">{sizeText(n)}</span>}
+        {n !== undefined && (
+          <span className="dm-run" style={{ "--n": n } as CSSProperties}>
+            <i className="dm-bar" />
+            <span className="dm-size">{sizeText(n)}</span>
+          </span>
+        )}
       </button>
     );
   };

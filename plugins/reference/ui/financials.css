@@ -34,8 +34,9 @@
 .fn-up{color:var(--up-list)}
 .fn-down{color:var(--down-detail)}
 /* the table: a sticky Metrics column, one column per period; 40px rows, 56 where a YoY line sits under the value */
-/* the label column takes what whole 92px period columns leave (200px at least), so a table that scrolls scrolls to a column's edge */
-.fn-table{container-type:inline-size;--label:max(200px,calc(100cqw - round(down,100cqw - 200px,92px)));overflow-x:auto;margin-bottom:var(--sp-24)}
+/* the label column takes what whole 92px period columns leave: 200px at least, or in a narrower table all but one column, so
+   a figure always shows and a table that scrolls scrolls to a column's edge */
+.fn-table{container-type:inline-size;--label:calc(100cqw - max(92px,round(down,100cqw - 200px,92px)));overflow-x:auto;margin-bottom:var(--sp-24)}
 .fn-table:focus-visible{outline:1.5px solid var(--focus-ring);outline-offset:-1.5px}
 .fn-tr{display:grid;width:100%;min-width:calc(var(--label) + var(--cols) * 92px);grid-template-columns:minmax(var(--label),1fr) repeat(var(--cols),92px);align-items:center;min-height:40px;border-bottom:1px solid var(--line);white-space:nowrap}
 .fn-tr[data-grow]{min-height:56px}
@@ -64,11 +65,61 @@
 .fn-note b{font-weight:600;color:var(--ink)}
 .fn-acc{display:block;color:var(--ink-3)}
 .fn-who{display:flex;flex-direction:column}
+.fn-who>span{overflow:hidden;text-overflow:ellipsis}
+/* a table still being read holds five rows' height */
+.fn-table[data-pending]{min-height:248px}
 .fn-group{border-bottom:0;min-height:48px}
 .fn-group .fn-th{font-size:var(--fs-title);font-weight:600;padding-top:var(--sp-16)}
 .fn-tr[data-lit]{background:var(--fin-row);box-shadow:inset 4px 0 0 var(--bar)}
 .fn-tr[data-lit] .fn-th{background:var(--fin-row)}
 .fn-open{display:inline-flex;max-width:100%;align-items:center;gap:var(--sp-4);margin-left:-18px;padding:0;border:0;background:none;color:inherit;font:inherit;cursor:pointer}
+/* the Forecast tab (Forecast.tsx) */
+.fo-cards,.fo-cards~.fn-block{margin-bottom:var(--sp-16)}
+.fn-block>:is(.fn-table,.unserved){margin-bottom:0}
+/* a period's head (`Q ending Mar 2027`) takes a second line in its 92px column */
+[data-eid="financials.table.estimates"] .fn-thead .fn-td{white-space:normal;text-align:right}
+/* the price track: a word over the bar for the mean, one under it for the last price, so the two never meet; each mark is
+   carried by a box the track's width, so its percent is the track's and the last price moves by transform alone */
+.fo-track{position:relative;height:64px;margin:0 var(--sp-4) var(--sp-16);overflow:clip;overflow-clip-margin:var(--sp-6);font-size:var(--fs-dense);line-height:var(--lh-dense);color:var(--ink-2)}
+.fo-track::before,.fo-range{content:"";position:absolute;inset:29px 0 auto;height:6px;background:var(--surface-3)}
+.fo-range{background:var(--ink-3);transform-origin:left}
+.fo-at{position:absolute;inset:0}
+.fo-at i{position:absolute}
+.fo-at span{position:absolute;left:0;white-space:nowrap}
+.fo-at[data-mark="mean"] i{top:26px;left:-6px;width:12px;height:12px;border-radius:50%;background:var(--fin-0);box-shadow:0 0 0 2px var(--surface-card)}
+.fo-at[data-mark="mean"] span{top:0}
+.fo-at[data-mark="last"] i{top:22px;left:-1px;width:2px;height:20px;background:var(--ink)}
+.fo-at[data-mark="last"] span{bottom:0}
+.fo-figures{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp-12) var(--sp-24);margin:0}
+.fo-figures dt{font-size:var(--fs-dense);color:var(--ink-2)}
+.fo-figures dd{margin:var(--sp-2) 0 0;font-size:var(--fs-title);font-weight:600}
+.fo-views{display:grid;gap:var(--sp-12)}
+.fo-views>div{display:grid;grid-template-columns:36px 1fr 32px;align-items:center;gap:var(--sp-12)}
+.fo-views b{font-weight:600;text-align:right}
+.fo-bar{height:8px;background:var(--surface-3)}
+.fo-bar i{display:block;height:100%;background:var(--ink-3);border-radius:0 var(--r-mark) var(--r-mark) 0}
+[data-view="buy"] .fo-bar i{background:var(--up)}
+[data-view="sell"] .fo-bar i{background:var(--down)}
+.fo-count{margin:var(--sp-12) 0 0;font-size:var(--fs-dense);color:var(--ink-2)}
+.fo-none{margin:0;color:var(--ink-2)}
+/* a card still being read holds its content's height */
+.fo-wait{height:169px}
+/* the Earnings, Dividends and Holdings tabs */
+.fn-stack>.fn-block{margin-bottom:var(--sp-16)}
+.fn-next{font-size:var(--fs-dense);font-weight:600;color:var(--accent)}
+.fn-weight{display:grid;grid-template-columns:minmax(0,1fr) 56px;align-items:center;gap:var(--sp-8)}
+/* a call's transcript (Transcript.tsx): a turn past the first screen is laid out as it nears, so its space is the grid's gap
+   and no margin of its own */
+.fn-call,.fn-turn{display:grid;grid-template-columns:minmax(0,1fr)}
+.fn-call{gap:var(--sp-24);padding-top:var(--sp-24)}
+.fn-turn{gap:var(--sp-8)}
+.fn-turn[data-later]{content-visibility:auto;contain-intrinsic-size:auto none auto 150px}
+.fn-turn h2{margin:0;font-size:var(--fs-title);font-weight:600}
+.fn-turn p{margin:0;font-size:var(--fs-page-line);line-height:var(--lh-page)}
+@media (forced-colors:active){
+  .fo-range,.fo-at i,.fo-bar i{background:CanvasText}
+  .fo-track::before,.fo-bar{outline:1px solid CanvasText}
+}
 /* charts (Chart.tsx) */
 .fc{margin-bottom:var(--sp-16)}
 .fc-row{display:flex;align-items:flex-start;gap:var(--sp-4)}
@@ -76,7 +127,7 @@
 .fc-grid{position:absolute;left:0;right:0;height:1px;background:var(--line)}
 .fc-grid[data-zero]{background:var(--line-strong)}
 .fc-bar{position:absolute;display:block;border-radius:var(--r-mark) var(--r-mark) 0 0}
-.fc-x{position:absolute;bottom:0;height:18px;text-align:center;font-size:var(--fs-dense);color:var(--ink-2);white-space:nowrap}
+.fc-x{position:absolute;bottom:0;height:18px;display:flex;justify-content:center;text-align:center;font-size:var(--fs-dense);color:var(--ink-2);white-space:nowrap}
 .fc-plot:has(.fc-x-wrap){margin-bottom:var(--sp-4)}
 .fc-x-wrap{height:32px;white-space:normal;line-height:14px;font-size:var(--fs-micro)}
 .fc-lines{position:absolute;top:0;left:0;width:100%;overflow:visible;pointer-events:none}
@@ -111,6 +162,8 @@
 .ds-sec[data-eid="details.financials"] .ds-cta{margin-top:15px}
 .ds-cta{display:block;height:21px;margin:var(--sp-12) auto 0;padding:0 var(--sp-12);border:0;border-radius:var(--r-pill);background:var(--surface-2);color:var(--ink);font:inherit;font-size:var(--fs-dense);cursor:pointer}
 .ds-cta:disabled{opacity:.4;cursor:default}
+.ds-sec .fo-views{gap:var(--sp-4);font-size:var(--fs-body)}
+.ds-sec .fo-count{margin-top:var(--sp-8)}
 .ds-sec .unserved{padding:var(--sp-8) 0;text-align:left}
 .ds-expand{display:grid;place-items:center;width:42px;height:21px;margin:var(--sp-8) auto 0;border:0;border-radius:var(--r-pill);background:var(--surface-2);color:var(--ink);cursor:pointer}
 .ds-expand[aria-expanded="true"] svg{rotate:180deg}
@@ -120,6 +173,11 @@
 .ds-sec .fn-seg button[aria-checked="true"]{background:none;color:var(--accent);text-decoration:underline;text-underline-offset:4px}
 .ds-menu.float{display:flex;flex-direction:column;max-height:var(--available-height)}
 .ds-menu.float>.glass-pane__content{overflow-y:auto}
+/* a fund's ten largest holdings, the list its rows' height while they are read */
+.ds-held{display:grid;grid-auto-rows:24px;margin:0;padding:0;list-style:none;font-size:var(--fs-body)}
+.ds-held[data-pending]{height:240px}
+.ds-held li{display:grid;grid-template-columns:56px minmax(0,1fr) 48px;align-items:center;gap:var(--sp-8)}
+.ds-held b{font-weight:600;text-align:right}
 /* the Key stats rows, under their own names so the details' rows read only their own */
 .ds-row{display:flex;justify-content:space-between;min-height:24px;padding:3px 0;box-sizing:border-box}
 .ds-k,.ds-v{font-size:var(--fs-body);line-height:18px;color:var(--ink)}
@@ -152,11 +210,25 @@
 .dx-y{text-anchor:end}
 .dx-x{text-anchor:middle}
 .dx [data-left]{text-anchor:start}
+/* how late leads, so the names are what a narrow pane clips */
+.dx-src{display:flex;align-items:center;height:18px;overflow:hidden}
+.dx-src:empty{display:none}
+.dx-src .chip{order:-1}
+@media (pointer:coarse){.dx-src{height:auto;overflow:visible}}
 .dx-said{margin:0;font-size:var(--fs-body);line-height:18px;color:var(--ink-2)}
 @container pane (width < 600px){
   .fn-tabs{padding:0 var(--sp-12)}
   .fn-body{padding:var(--sp-12)}
   .fn-cards{grid-template-columns:1fr}
+  /* a quarter's or a month's label is wider than its slot: every other one, the newest kept */
+  .fc[data-long] .fc-plot>div:nth-last-of-type(even)>.fc-x{display:none}
+}
+/* the narrowest pane: past four periods a year's label is every other one, a longer one every third */
+@container pane (width < 400px){
+  :is(.fn-block,.fn-chart-card){padding:var(--sp-16)}
+  .fn-body .fc-plot:has(>div:nth-of-type(5))>div:nth-last-of-type(even)>.fc-x:not(.fc-x-wrap){display:none}
+  .fn-body .fc[data-long] .fc-plot:has(>div:nth-of-type(5))>div>.fc-x{display:none}
+  .fn-body .fc[data-long] .fc-plot:has(>div:nth-of-type(5))>div:nth-last-of-type(3n+1)>.fc-x{display:flex}
 }
 /* forced colours drop the charted row's fill and its series bar: a Highlight ring marks it */
 @media (forced-colors:active){.fn-tr[data-lit]{outline:2px solid Highlight;outline-offset:-2px}}

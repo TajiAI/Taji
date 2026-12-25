@@ -6,6 +6,7 @@
 import type { ThreadMessageLike, ToolApprovalAnswer, ToolApprovalQuestion } from "@assistant-ui/react";
 import { price, qty, sentence } from "@taji/kit/book/rows";
 import type { Config } from "./Options";
+import { workOf, type Work } from "./work";
 import type { components } from "@taji/wire";
 
 export type Option = { optionId: string; name: string; kind: "allow_once" | "allow_always" | "reject_once" | "reject_always" };
@@ -101,7 +102,7 @@ export type Tool = {
   exit?: number | null;
 };
 
-/** ACP's `PlanEntry`: Claude Code's TodoWrite (claude-agent-acp tools.js:22-28), Codex's `update_plan`. */
+/** ACP's `PlanEntry`: Claude Code's to-do list (claude-agent-acp plans.js:26-28), Codex's `update_plan`. */
 export type PlanEntry = { content: string; status: "pending" | "in_progress" | "completed"; priority: "high" | "medium" | "low" };
 
 /** `waiting` is ACP's `requires_action` (its card waits); an end no stop reason explains (`idle` bare, `unknown`,
@@ -111,14 +112,15 @@ const stateOf = ({ state, stopReason }: { state: string; stopReason?: string }):
   state === "running" ? "running" : state === "requires_action" ? "waiting" : stopReason === "error" ? "failed" : stopReason === "cancelled" ? "cancelled" : "done";
 
 /**
- * A subagent as its agent reports it (ACP's `subagent_update`, merged): `title` Claude's agent type
- * or Codex's name, `task` Claude's description or the task it was sent, `result` what it sent back (Claude's
- * `session_message`, Codex's own message chunks), `started`/`ended` the kernel's `at` stamps, `cancel` whether it may be
+ * A subagent as its agent reports it (ACP's `subagent_update`, merged): `title` Claude's name or short description of it,
+ * or Codex's name, `role` its type as `description` says it, `task` what it was sent, `result` what it sent back
+ * (Claude's `session_message`, its own message chunks), `started`/`ended` the kernel's `at` stamps, `cancel` whether it may be
  * stopped now.
  */
 export type Subagent = {
   id: string;
   title?: string;
+  role?: string;
   task?: string;
   state: SubagentState;
   result: string;
@@ -130,9 +132,10 @@ export type Subagent = {
 /** One of the desk's things put into a question as context: `uri` `taji://<tree path>`, `name` its chip. */
 export type Mention = { uri: string; name: string };
 
-/** `steer` marks a question sent while a turn ran, into that turn; `images` are data URLs. */
+/** `steer` marks a question sent while a turn ran, into that turn; `images` are data URLs; `pending` one the stream has not framed yet; `request` the id under which the kernel holds what its turn changed (`Changed.tsx`). */
+export type Question = { kind: "user"; text: string; mentions?: Mention[]; images?: string[]; steer?: true; pending?: true; request?: string };
 export type Item =
-  | { kind: "user"; text: string; mentions?: Mention[]; images?: string[]; steer?: true }
+  | Question
   /** `id` the agent's message it is part of: Codex says a turn's commentary and its answer as two. */
   | { kind: "message"; text: string; id?: string }
   | { kind: "thought"; text: string }
@@ -160,14 +163,18 @@ export type Usage = { used: number; size: number; cost?: { amount: number; curre
 export type Command = { name: string; description: string; input?: { hint: string } | null };
 /** An image as the wire carries it. */
 export type Picture = { mimeType: string; data: string };
-/** A question waiting for the running turn's end (the kernel's `queue` frame). */
-export type Queued = { id: string; text: string; mentions?: Mention[]; images?: Picture[] };
+/** A question waiting for the running turn's end (the kernel's `queue` frame); `pending` one the kernel has not queued yet. */
+export type Queued = { id: string; text: string; mentions?: Mention[]; images?: Picture[]; pending?: true };
 /** A question sent into the running turn, as a part of that turn's answer: its images as data URLs. */
-export type Steer = { text: string; mentions: Mention[]; images: string[] };
+export type Steer = { text: string; mentions: Mention[]; images: string[]; pending?: true };
+/** A question sent and not on the stream yet, drawn where the kernel will frame it: `next` for the queue, else as `item`; `from`
+ *  an edited one's, the item it asks again, drawn over with all that followed. The kernel frames it with no id, so the
+ *  first frame of its words is its own; `taken` once its post answered 200. */
+export type Pending = { id: number; item: Question; next?: true; from?: number; taken?: true };
 
 /** `ended` once the session is gone: the composer takes no more. `usage` only once the agent reports one, `commands` its
  * last `available_commands_update`, `queue` the kernel's last `queue` frame. */
-export type Transcript = { items: Item[]; busy: boolean; ended?: true; usage?: Usage; commands?: Command[]; queue?: Queued[] };
+export type Transcript = { items: Item[]; busy: boolean; ended?: true; usage?: Usage; commands?: Command[]; queue?: Queued[]; pending?: Pending[] };
 
 /** Tokens as people read them: 355k, 1M. */
 export function tokens(n: number): string {
@@ -249,8 +256,10 @@ export type FileDiff = { path: string; lines: DiffLine[] };
  * `rawInput.command` when it is a string. */
 export type Output = { text?: string; console?: string; exit?: number | null; command?: string };
 /** What a call acts on, drawn from the moment it is named, its card's wait included: what a venue or destructive tool acts
- *  on, the files it changes, and the Taji verb it posted. */
-export type Artifact = { acts?: Acts; diffs?: FileDiff[]; posted?: Posted };
+ *  on, the files it changes, the Taji verb it posted, its work in words, and a running command's output so far (its end). */
+export type Artifact = { acts?: Acts; diffs?: FileDiff[]; posted?: Posted; work?: Work; running?: Output };
+/** How much of a running command's output is drawn: past its last lines, a long one is not split again each frame. */
+const TAIL = 4096;
 /** A Taji verb a tool call posted: `route` past `verb/`, `body` `{}` when it sent none, `panes` its answer's `pane_ids`
  *  where the result carries them. */
 export type Posted = { route: string; body: Record<string, unknown>; panes?: number[] };
@@ -286,6 +295,34 @@ export function postedOf(tool: Tool, agent: string | null): Posted | null {
   if (!route.startsWith("verb/")) return null;
   const panes = paneIdsOf(output(tool).text);
   return { route: route.slice("verb/".length), body: record(input!.body) ?? {}, ...(panes && { panes }) };
+}
+
+/** A view being opened on a desk: its call, its title once written, its props as far as they are, and once the call has
+ *  completed its answer's `pane_ids`. */
+export type Drawing = { call: string; title: string | null; props: Record<string, unknown>; panes?: number[] };
+
+/** What followed the last question, a running turn's or the last one's. */
+const turnOf = (at: Transcript) => at.items.slice(at.items.findLastIndex((item) => item.kind === "user" && !item.steer) + 1);
+
+/** Whether `call` is one of the turn's. */
+export const inTurn = (at: Transcript, call: string): boolean => turnOf(at).some((item) => item.kind === "tool" && item.id === call);
+
+/** Desk `desk`'s drawing: the turn's first call opening a provisional view on it whose answer is not in the layout
+ *  yet (`answered`). A completed one is it only while it was already (`held`). The
+ *  input is read bare, as the kernel frames a call being written; an agent that wraps it sends it whole and draws nothing. */
+export function drawingOf(at: Transcript, desk: string, held: string | null, answered: (call: string) => boolean): Drawing | null {
+  for (const item of turnOf(at)) {
+    if (item.kind !== "tool" || item.status === "failed" || (item.status === "completed" && item.id !== held)) continue;
+    const input = record(item.rawInput);
+    const body = record(input?.body);
+    const props = record(body?.props);
+    if (!props || body!.kind !== "taji.view" || body!.provisional !== true || typeof input!.route !== "string" || input!.route.replace(/^\//, "") !== `verb/desk/${desk}/layout/add_pane` || answered(item.id)) continue;
+    const drawing = { call: item.id, title: typeof props.title === "string" ? props.title : null, props };
+    if (item.status !== "completed") return drawing;
+    const panes = paneIdsOf(output(item).text);
+    if (panes) return { ...drawing, panes };
+  }
+  return null;
 }
 
 /** The panes of desk `desk` a tool call of adapter `agent` names, whatever the tool: its route's `chart/<pane>`, its
@@ -405,8 +442,9 @@ export function diffLines(before: string | null | undefined, after: string): Dif
   return out;
 }
 
-/** A text wholly inside one fence: its language and its inside. Claude sends a command's output as ```console. */
-const FENCED = /^```(\w*)\n([\s\S]*)\n```$/;
+/** A text wholly inside one fence: the fence, its language and its inside. Claude sends a command's output as ```console,
+ *  the fence longer than any the output holds. */
+const FENCED = /^(`{3,})(\w*)\n([\s\S]*)\n\1$/;
 
 /** The text of an MCP result as Codex reports it (`rawOutput = {result, error}`): its text blocks, else its error. */
 function mcpText(raw: unknown): string | undefined {
@@ -436,11 +474,12 @@ export function output(tool: Tool): Output {
   for (const item of tool.content ?? []) {
     if (item.type === "content" && item.content.type === "text" && item.content.text) {
       const fenced = FENCED.exec(item.content.text);
-      if (fenced?.[1] === "console") out.console = fenced[2];
-      else texts.push(fenced ? fenced[2]! : item.content.text);
+      if (fenced?.[2] === "console") out.console = fenced[3];
+      else texts.push(fenced ? fenced[3]! : item.content.text);
     }
   }
-  if (tool.output) out.console = tool.output;
+  // Codex ends a command whose chunks missed part of its output with the whole of it as text.
+  if (tool.output) out.console = texts.splice(0).join("\n") || tool.output;
   // Grok's shell (`rawOutput.type` `Bash`) returns its output as plain text content.
   if ((tool.rawOutput as { type?: unknown } | null | undefined)?.type === "Bash") out.console = texts.splice(0).join("\n");
   const command = (tool.rawInput as { command?: unknown } | null | undefined)?.command;
@@ -454,10 +493,10 @@ export function output(tool: Tool): Output {
   return out;
 }
 
-/** A tool's words: Claude Code's `mcp__taji__read`, Codex's `mcp.taji.read`, Antigravity's `Run mcp_taji_read`
+/** A tool's words: Claude Code's `mcp__taji__read`, Codex's `taji: read`, Antigravity's `Run mcp_taji_read`
  *  and Grok's `taji__read` as `read`. */
 export function toolName(title: string): string {
-  return title.replace(/^mcp__taji__|^mcp\.taji\.|^Run mcp_taji_|^taji__/, "");
+  return title.replace(/^mcp__taji__|^taji: |^Run mcp_taji_|^taji__/, "");
 }
 
 /** What names a call: Claude Code's tool name, the tool Grok's `use_tool` calls (`rawInput.tool_name`), else its title. */
@@ -473,11 +512,43 @@ function answer(items: Item[], request: string | null, picked: string): Item[] {
 
 const dataUrl = (one: Picture) => `data:${one.mimeType};base64,${one.data}`;
 
+const question = (text: string, mentions: Mention[], images: Picture[], steer: boolean, request?: string): Question => ({ kind: "user", text, ...(mentions.length ? { mentions } : {}), ...(images.length ? { images: images.map(dataUrl) } : {}), ...(steer ? { steer } : {}), ...(request ? { request } : {}) });
+
 /** The user's own words, before the agent answers; a steer joins the running turn. */
-export function asked(at: Transcript, text: string, mentions: Mention[] = [], images: Picture[] = [], steer = false): Transcript {
-  const item: Item = { kind: "user", text, ...(mentions.length ? { mentions } : {}), ...(images.length ? { images: images.map(dataUrl) } : {}), ...(steer ? { steer } : {}) };
-  return { ...at, items: [...at.items, item], busy: true };
+export function asked(at: Transcript, text: string, mentions: Mention[] = [], images: Picture[] = [], steer = false, request?: string): Transcript {
+  return { ...at, ...landed(at.pending, [], [text]), items: [...at.items, question(text, mentions, images, steer, request)], busy: true };
 }
+
+/** Question `id` on its way, drawn from the press: into the running turn, into its queue with `next`, over item `from`, else as the next question. */
+export function pend(at: Transcript, id: number, text: string, mentions: Mention[], images: Picture[], { next, from }: { next?: boolean; from?: number } = {}): Transcript {
+  const item: Question = { ...question(text, mentions, images, at.busy && !next), pending: true };
+  return { ...at, pending: [...(at.pending ?? []), { id, item, ...(next && { next }), ...(from !== undefined && { from }) }] };
+}
+
+export const pends = (at: Transcript, id: number) => at.pending?.some((one) => one.id === id) === true;
+/** Question `id` refused or never sent: no longer drawn. */
+export const unpend = (at: Transcript, id: number): Transcript => (pends(at, id) ? { ...at, pending: at.pending!.filter((one) => one.id !== id) } : at);
+/** Question `id`'s post answered 200: its frame is out, though it may not be folded yet. */
+export const taken = (at: Transcript, id: number): Transcript => (pends(at, id) ? { ...at, pending: at.pending!.map((one) => (one.id === id ? { ...one, taken: true } : one)) } : at);
+
+/** The pending questions less, for each text `now` holds more often than `was`, the first of those words. */
+function landed(pending: Pending[] | undefined, was: string[], now: string[]): Pick<Transcript, "pending"> {
+  if (!pending?.length) return {};
+  const minus = (from: string[], one: string) => {
+    const at = from.indexOf(one);
+    if (at >= 0) from.splice(at, 1);
+    return at >= 0;
+  };
+  const old = [...was];
+  const fresh = now.filter((text) => !minus(old, text));
+  return { pending: pending.filter((one) => !minus(fresh, one.item.text)) };
+}
+
+/** Every question's words, the queued ones' last. */
+const wordsIn = (at: Transcript) => [...at.items.flatMap((item) => (item.kind === "user" ? [item.text] : [])), ...(at.queue ?? []).map((one) => one.text)];
+
+/** The whole chat as a connection replayed it, in place of what was drawn: a question still on its way stays drawn. */
+export const replayed = (at: Transcript, whole: Transcript): Transcript => ({ ...whole, ...landed(at.pending?.filter((one) => !one.taken), wordsIn(at), wordsIn(whole)) });
 
 /** What the adapter makes of a mention in a reopened chat's question: its bare URI, then its text as context. */
 const MENTIONED = /^taji:\/\/\S+$/;
@@ -530,6 +601,13 @@ function changed(at: Transcript, id: string, change: (agent: Subagent) => Subage
   };
 }
 
+/** What a subagent's row says: its title, or what it was sent, beside its type where its agent gives one, else what it was sent beside its name.
+ *  `claude`, Claude Code's catch-all type, names nothing and is not shown. */
+export const subagentLabels = ({ title, role, task }: Pick<Subagent, "title" | "role" | "task">) => ({
+  label: (role ? (title ?? task) : (task ?? title)) ?? "Subagent",
+  meta: role === "claude" ? undefined : (role ?? (task ? title : undefined)),
+});
+
 /** A `subagent_update` merged into its subagent, a new one joining the turn's list (one per turn, where the first came). */
 function spawned(at: Transcript, update: Update, stamp: number | undefined): Transcript {
   const id = update.sessionId!;
@@ -538,7 +616,7 @@ function spawned(at: Transcript, update: Update, stamp: number | undefined): Tra
       ...was,
       ...(update.state && { state: stateOf(update.state) }),
       ...(update.title != null && { title: update.title }),
-      ...(update.description != null && { task: update.description }),
+      ...(update.description != null && { role: update.description }),
       ...(update.capabilities && { cancel: Boolean(update.capabilities.cancel) }),
       ...(was.started === undefined && stamp !== undefined && { started: stamp }),
     };
@@ -631,13 +709,15 @@ export function fold(at: Transcript, event: string, data: unknown): Transcript {
     }
     return at;
   }
-  // A connection's frames start from the chat's first.
-  if (event === "open") return EMPTY;
   if (event === "prompt") {
-    const { text, mentions, images, steer } = data as { text: string; mentions?: Mention[]; images?: Picture[]; steer?: boolean };
-    return asked(at, text, mentions, images, steer);
+    const { text, mentions, images, steer, request } = data as { text: string; mentions?: Mention[]; images?: Picture[]; steer?: boolean; request?: string };
+    return asked(at, text, mentions, images, steer, request);
   }
-  if (event === "queue") return { ...at, queue: (data as { queue: Queued[] }).queue };
+  if (event === "queue") {
+    const { queue } = data as { queue: Queued[] };
+    const words = (rows: Queued[] = []) => rows.map((one) => one.text);
+    return { ...at, ...landed(at.pending, words(at.queue), words(queue)), queue };
+  }
   if (event === "permission") {
     const card = data as { request: string; toolCall: Update; acts?: Acts | null; options: Option[] };
     // A stream that opens while a card waits gets it first, and may hear it live too.
@@ -661,8 +741,9 @@ export function fold(at: Transcript, event: string, data: unknown): Transcript {
     return asking(at, asked.toolCallId, asked.message, { request: asked.request, input: null, acts: null, options: [], picked: null, form });
   }
   if (event === "answered") {
-    const { request, option, action } = data as { request: string; option?: string; action?: string };
-    return { ...at, items: answer(items, request, option ?? action ?? "cancelled") };
+    const { request, option, action, missed } = data as { request: string; option?: string; action?: string; missed?: string };
+    const settled = answer(items, request, option ?? action ?? "cancelled");
+    return { ...at, items: missed ? [...settled, { kind: "note", text: missed, error: true }] : settled };
   }
   // A stream opening mid-chat hears whether a turn runs and how the last one ended, so a `done` it missed cannot leave
   // the panel busy.
@@ -695,7 +776,7 @@ export function fold(at: Transcript, event: string, data: unknown): Transcript {
   if (event === "error") return { ...at, items: [...items, { kind: "note", text: (data as { error: string }).error, error: true }], busy: false };
   if (event === "closed") {
     const quit = at.busy ? [...items, { kind: "note" as const, text: "The agent has quit.", error: true as const }] : items;
-    return { items: quit, busy: false, ended: true };
+    return { items: quit, busy: false, ended: true, ...(at.pending && { pending: at.pending }) };
   }
   return at;
 }
@@ -800,14 +881,23 @@ function toolPart(tool: Tool, agent: string | null) {
   const input = (ask?.input ?? {}) as Record<string, unknown>;
   const diffs = diffsOf(tool);
   const posted = postedOf(tool, agent);
-  const artifact: Artifact = { ...(ask?.acts && { acts: ask.acts }), ...(diffs.length && { diffs }), ...(posted && { posted }) };
+  const ended = tool.status === "completed" || tool.status === "failed";
+  const out = output(tool);
+  const work = workOf(tool.title, inputOf(tool.rawInput ?? ask?.input, agent));
+  const artifact: Artifact = {
+    ...(ask?.acts && { acts: ask.acts }),
+    ...(diffs.length && { diffs }),
+    ...(posted && { posted }),
+    ...(work && { work }),
+    ...(!ended && out.console && { running: { ...out, console: out.console.slice(-TAIL) } }),
+  };
   return {
     type: "tool-call" as const,
     toolCallId: tool.id,
     toolName: tool.title,
     args: input as never,
     argsText: ask && !ask.form && !diffs.length && Object.keys(input).length ? JSON.stringify(input, null, 2) : "",
-    ...(tool.status === "completed" || tool.status === "failed" ? { result: output(tool) } : {}),
+    ...(ended ? { result: out } : {}),
     ...(tool.status === "failed" && { isError: true }),
     ...(Object.keys(artifact).length ? { artifact } : {}),
     ...(ask?.form && {
@@ -845,48 +935,101 @@ const planApproval = (ask: Ask): PlanApproval => ({
   picked: ask.picked === "cancelled" ? "cancelled" : (ask.options.find((one) => one.optionId === ask.picked) ?? null),
 });
 
+type Part = Exclude<ThreadMessageLike["content"], string>[number];
+type Status = NonNullable<ThreadMessageLike["status"]>;
+
+/** Each item's part, and each message by its first item, as last made: the kit renders a message again only for a new
+ *  object, so what a frame did not touch must be the object it was. */
+const parts = new WeakMap<Item, { agent: string | null; part: Part }>();
+const made = new WeakMap<Item, { items: Item[]; agent: string | null; message: ThreadMessageLike }>();
+
+/** What an item of an answer draws, but a note that only ends the turn. */
+function partOf(item: Item, agent: string | null): Part | null {
+  const held = parts.get(item);
+  if (held?.agent === agent) return held.part;
+  const part = ((): Part | null => {
+    if (item.kind === "user") return { type: "data-steer", data: { text: item.text, mentions: item.mentions ?? [], images: item.images ?? [], ...(item.pending && { pending: true }) } satisfies Steer };
+    if (item.kind === "message") return { type: "text", text: item.text };
+    if (item.kind === "thought") return { type: "reasoning", text: item.text };
+    if (item.kind === "image") return { type: "data-image", data: { src: item.src } };
+    if (item.kind === "plan") return { type: "data-plan", data: { entries: item.entries } };
+    if (item.kind === "subagents") return { type: "data-subagents", data: { agents: item.agents } };
+    // A plan card is its own prompt, as Claude Code and Codex draw it: never a tool row.
+    if (item.kind === "tool") return item.ask?.plan ? { type: "data-plan-approval", data: planApproval(item.ask) } : toolPart(item, agent);
+    return item.severity ? { type: "data-notice", data: { severity: item.severity, title: item.text, ...(item.description ? { description: item.description } : {}) } } : null;
+  })();
+  if (part) parts.set(item, { agent, part });
+  return part;
+}
+
+/** How an item ends its turn, if it does. */
+function endOf(item: Item): Status | null {
+  if (item.kind !== "note" || (item.severity && !item.stop)) return null;
+  if (item.stop) return { type: "incomplete", reason: STOPS[item.stop][0], error: item.text };
+  return item.error ? { type: "incomplete", reason: "error", error: item.text } : { type: "incomplete", reason: "cancelled" };
+}
+
+const DONE: Status = { type: "complete", reason: "stop" };
+const RUNS: Status = { type: "running" };
+/** A card waiting stops the kit's run there: only an `interrupt` status opens the tool on its approval. */
+const WAITS: Status = { type: "requires-action", reason: "interrupt" };
+
+/** `items`, one question or one answer, as message `id`; null for an answer with nothing to draw. `live` is a running turn's status, `request` the answered question's. */
+function messageOf(items: Item[], id: string, agent: string | null, live: Status | null, request?: string): ThreadMessageLike | null {
+  const [first] = items as [Item];
+  const held = made.get(first);
+  const asks = first.kind === "user" && !first.steer;
+  const status = asks ? undefined : (live ?? items.reduce<Status>((was, item) => endOf(item) ?? was, DONE));
+  const same = held && held.agent === agent && held.message.id === id && held.message.status?.type === status?.type && held.items.length === items.length && items.every((item, n) => item === held.items[n]);
+  if (same) return held.message;
+  let message: ThreadMessageLike;
+  if (asks) {
+    const custom = { ...(first.mentions && { mentions: first.mentions }), ...(first.pending && { pending: true }) };
+    const attachments = first.images?.map((image, n) => ({ id: `${id}.${n}`, type: "image", name: `Image ${n + 1}`, status: { type: "complete" as const }, content: [{ type: "image" as const, image }] }));
+    message = { id, role: "user", content: first.text ? [{ type: "text", text: first.text }] : [], ...(attachments && { attachments }), ...(Object.keys(custom).length ? { metadata: { custom } } : {}) };
+  } else {
+    const content = items.flatMap((item) => partOf(item, agent) ?? []);
+    if (!content.length && status!.type !== "incomplete") return null;
+    if (request && !live) content.push({ type: "data-request", data: { request } });
+    message = { id, role: "assistant", content, status };
+  }
+  made.set(first, { items, agent, message });
+  return message;
+}
+
 /**
  * The transcript as assistant-ui's messages: each question a user message, what the agent did until the next one an
  * assistant message (thoughts its reasoning, tool calls its parts, read in adapter `agent`'s shape), a stop or an error
- * its status, the last one running while the turn runs, or waiting on its card.
+ * its status, the last one running while the turn runs, or waiting on its card. A question sent into the running turn is
+ * drawn inside it, where it landed: it starts no run, and the kit pins a run's last question to the top, which would move
+ * the view off the turn. An ended answer closes with its question's request, what it changed. The pending questions come last.
  */
 export function messages(at: Transcript, agent: string | null): ThreadMessageLike[] {
   const out: ThreadMessageLike[] = [];
-  let parts: Exclude<ThreadMessageLike["content"], string>[number][] = [];
-  let status: ThreadMessageLike["status"] = { type: "complete", reason: "stop" };
-  const flush = () => {
-    if (parts.length || status?.type === "incomplete") out.push({ id: `m${out.length}`, role: "assistant", content: parts, status });
-    parts = [];
-    status = { type: "complete", reason: "stop" };
+  let run: Item[] = [];
+  let request: string | undefined;
+  const flush = (live: Status | null = null) => {
+    const message = run.length ? messageOf(run, `m${out.length}`, agent, live, request) : null;
+    if (message) out.push(message);
+    run = [];
   };
-  for (const item of at.items) {
-    // A question sent into the running turn is drawn inside it, where it landed: it starts no run, and the kit pins a
-    // run's last question to the top, which would move the view off the turn.
-    if (item.kind === "user" && item.steer) parts.push({ type: "data-steer", data: { text: item.text, mentions: item.mentions ?? [], images: item.images ?? [] } satisfies Steer });
-    else if (item.kind === "user") {
-      flush();
-      const id = `m${out.length}`;
-      const custom = { ...(item.mentions && { mentions: item.mentions }) };
-      const attachments = item.images?.map((image, n) => ({ id: `${id}.${n}`, type: "image", name: `Image ${n + 1}`, status: { type: "complete" as const }, content: [{ type: "image" as const, image }] }));
-      out.push({ id, role: "user", content: item.text ? [{ type: "text", text: item.text }] : [], ...(attachments && { attachments }), ...(Object.keys(custom).length ? { metadata: { custom } } : {}) });
-    } else if (item.kind === "message") parts.push({ type: "text", text: item.text });
-    else if (item.kind === "thought") parts.push({ type: "reasoning", text: item.text });
-    else if (item.kind === "image") parts.push({ type: "data-image", data: { src: item.src } });
-    else if (item.kind === "plan") parts.push({ type: "data-plan", data: { entries: item.entries } });
-    else if (item.kind === "subagents") parts.push({ type: "data-subagents", data: { agents: item.agents } });
-    // A plan card is its own prompt, as Claude Code and Codex draw it: never a tool row.
-    else if (item.kind === "tool" && item.ask?.plan) parts.push({ type: "data-plan-approval", data: planApproval(item.ask) });
-    else if (item.kind === "tool") parts.push(toolPart(item, agent));
-    else if (item.severity) {
-      parts.push({ type: "data-notice", data: { severity: item.severity, title: item.text, ...(item.description ? { description: item.description } : {}) } });
-      if (item.stop) status = { type: "incomplete", reason: STOPS[item.stop][0], error: item.text };
-    } else if (item.error) status = { type: "incomplete", reason: "error", error: item.text };
-    else status = { type: "incomplete", reason: "cancelled" };
+  const pending = (at.pending ?? []).filter((one) => !one.next);
+  const over = pending.find((one) => one.from !== undefined)?.from;
+  for (const item of over === undefined ? at.items : at.items.slice(0, over)) {
+    const asks = item.kind === "user" && !item.steer;
+    if (asks) flush();
+    run.push(item);
+    if (!asks) continue;
+    flush();
+    request = item.request;
   }
-  // A card waiting stops the kit's run there: only an `interrupt` status opens the tool on its approval.
+  run.push(...pending.flatMap((one) => (one.item.steer ? [one.item] : [])));
   const waiting = at.items.some((item) => item.kind === "tool" && item.ask?.picked === null);
-  if (at.busy) status = waiting ? { type: "requires-action", reason: "interrupt" } : { type: "running" };
-  flush();
+  flush(at.busy ? (waiting ? WAITS : RUNS) : null);
+  for (const { item } of pending) {
+    if (!item.steer) run = [item];
+    flush();
+  }
   return out;
 }
 

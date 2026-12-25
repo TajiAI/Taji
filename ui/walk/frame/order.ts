@@ -1,21 +1,23 @@
 // `pane_gate.sh`'s order rows, in the window the gate's fork kernel (booted again on its dirs: samplefeed linked, the
-// wall's clock) starts itself (`ui/window`), keyed: the one window holding this run's by-hand token. The walk never
+// test clock) starts itself (`ui/window`), keyed: the one window holding this run's by-hand token. The walk never
 // launches Electron: it wakes Node's inspector in that window's main process (`SIGUSR1`) and drives the window from
 // there, each click a real input event (its debugger's `Input.dispatchMouseEvent`), each read the frame's or the page's own
 // (`executeJavaScript`), the page's requests seen through its debugger. Every write and layout verb goes through the
 // wire on `GATE_TOKEN`: `gateorder` (`written/gateorder/`, `[ui] trades`) is written as `gateorder@1` and its pane picks a
 // paper (not live) account whose approvals are off; a real click on its Place stages a draft and places it, and the place
 // parks an approval naming the pane (`pane` `{plugin: "gateorder", version: "1", written: true}`, `agent` null, `why`
-// D6's), the pane's answer 202 naming it; a real click on Place again is 429 `approvals_full` naming `gateorder@1`;
+// D6's), the pane's answer 202 naming it; a real click on Place again, the same draft, is answered that one approval;
 // `approvals/<id>/approve` from inside the frame, through the runtime's `@taji/plugin` as its code would call it, is
 // refused 403 (the floor's `scope` or the kernel's `hand`), no `/verb/approvals/` request leaving the window and the
 // approval still pending; a real click on the window's Approve sends it on the window's by-hand token, the approval `done`
-// and the account's order of its intent `Human`. The window is then stopped by its PID. Each check one `PASS|FAIL  <words>` line.
+// and the account's order of its intent `Human`. A real click on a view's Eject drafts it as a pane of its own code; its
+// Dismiss ends that draft, and a second one's Keep stores it `@1` and docks it. The window is then stopped by its PID. Each check one `PASS|FAIL  <words>` line.
 //
 //   bun walk/frame/order.ts <base url> <desk>   (env GATE_TOKEN, KERNEL_PID: the kernel the window is started by)
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import { READ_MS } from "../../src/shell/useRead";
 
 const [base, desk] = process.argv.slice(2) as [string, string];
 const { GATE_TOKEN: TOKEN = "", KERNEL_PID = "" } = process.env;
@@ -184,8 +186,12 @@ const approvals = async () => ((await call("/read/approvals")).body ?? []) as un
 let pid: number | null = null;
 let session: Awaited<ReturnType<typeof inspect>> | null = null;
 try {
+  const pages = async () => Number((await call("/read/ui/clients")).body?.clients ?? 0);
+  const loaded = await pages();
   const started = await call("/verb/ui/window", { args: [] });
   for (const end = Date.now() + WAIT; Date.now() < end && pid === null; await sleep(200)) pid = windowPid();
+  // `SIGUSR1` ends a process that has not started Node yet: a page of its own says it has.
+  for (const end = Date.now() + WAIT; Date.now() < end && (await pages()) === loaded; ) await sleep(200);
   const port = pid === null ? null : await inspectorPort(pid);
   if (started.status !== 200 || started.body?.keyed !== true || pid === null || port === null)
     throw new Error(`no keyed window to drive: ui/window ${said(started)}, its process ${pid ?? "not found"}, its inspector ${port ?? "not listening"}`);
@@ -227,8 +233,8 @@ try {
   const again = await changed(main, "again.said", "not placed again");
   const pending = (await approvals()).filter((one) => one.pane?.plugin === ID && one.state === "pending");
   line(
-    again.startsWith("429 ") && again.includes('"approvals_full"') && again.includes(`${WHO} already has an order waiting for you`) && pending.length === 1,
-    `a second place is 429 approvals_full naming ${WHO}, one approval pending: ${again.slice(0, 400)}; ${pending.length} pending`,
+    again.startsWith("202 ") && id !== "" && again.includes(`"approval":"${id}"`) && pending.length === 1,
+    `the same place again is its one approval, still pending: ${again.slice(0, 400)}; ${pending.length} pending`,
   );
 
   // The approve asked from inside the pane's own frame, through the runtime's `@taji/plugin`, as its code would.
@@ -261,6 +267,42 @@ try {
     card?.startsWith(WHO) === true && tag === "pane" && done?.state === "done" && (done.result?.status ?? 0) < 300 && order?.intent?.source === "Human" && after.some((url) => url.endsWith(`/verb/approvals/${id}/approve`)),
     `its card names ${WHO}'s pane, and a real click on the keyed window's Approve sends it on its by-hand token, the order's source Human: ${card !== null ? `its card shown, pane tag ${JSON.stringify(tag)} (${JSON.stringify(card.slice(0, 200))})` : `no card: ${column}`}, the approval ${done ? `${done.state}, ${JSON.stringify(done.result).slice(0, 300)}` : "unread"}, the order ${order ? JSON.stringify(order.intent).slice(0, 300) : `none of ${orders.length}`}, requests ${after.join(" ") || "none"}`,
   );
+
+  // The same window's Eject: a view's parts as code, drafted by hand, then dismissed; the next one kept.
+  const VIEW = {
+    title: "Gate view",
+    params: { days: { type: "number", default: 30, min: 0, max: 90 } },
+    root: { type: "section", title: "Gate section", children: [{ type: "slider", param: "days", label: "Gate days" }] },
+  };
+  const EJECT = '[data-eid="stock.view.eject_answer"]';
+  const panes = async (list: "answers" | "panes") => ((await call(`/read/desk/${desk}/layout`)).body?.[list] ?? []) as { kind: string }[];
+  const eject = async () => {
+    const viewed = await call(`/verb/desk/${desk}/layout/add_pane`, { kind: "taji.view", provisional: true, props: VIEW });
+    for (const end = Date.now() + WAIT; Date.now() < end && (await pageText(main, EJECT)) === null; ) await sleep(100);
+    await clickPage(main, EJECT);
+    let code: string | undefined;
+    let drew: string | null = null;
+    for (const end = Date.now() + WAIT; Date.now() < end && !drew?.includes("Gate days"); await sleep(100)) {
+      code = (await panes("answers")).find((one) => one.kind.endsWith(".pane"))?.kind.split(".")[0];
+      if (code) drew = (await main(inFrame, { part: `/plugin/${code}/frame`, js: TEXT("body") }).catch(() => null)) as string | null;
+    }
+    // A card that has only just come up takes no press.
+    await sleep(READ_MS + 100);
+    return { viewed, code, drew };
+  };
+  const { viewed, code, drew } = await eject();
+  line(viewed.status === 200 && ["Gate section", "Gate days"].every((words) => drew?.includes(words)), `a real click on a view's Eject drafts the same parts as code: ${code ?? "no draft"} drew ${JSON.stringify(drew)}`);
+  await clickPage(main, `[data-eid="answer"][data-kind="${code}.pane"] [data-eid="answer.dismiss"]`);
+  let stands = true;
+  for (const end = Date.now() + WAIT; Date.now() < end && stands; await sleep(100)) stands = ((await call("/read/plugins")).body as unknown as { id: string }[]).some((one) => one.id === code);
+  line(code !== undefined && !stands, `Dismiss ends the draft: ${code} ${stands ? "still stands" : "is no plugin now"}`);
+
+  const next = await eject();
+  await clickPage(main, `[data-eid="answer"][data-kind="${next.code}.pane"] [data-eid="answer.keep"]`);
+  let docked = false;
+  for (const end = Date.now() + WRITE_MS; Date.now() < end && !docked; await sleep(250)) docked = (await panes("panes")).some((one) => one.kind === `${next.code}.pane`);
+  const head = ((await call("/read/plugins")).body as unknown as { id: string; written?: { head: number | null } }[]).find((one) => one.id === next.code)?.written?.head;
+  line(docked && head === 1, `a real click on Keep stores the next one and docks it: ${next.code}@${head}, ${docked ? "docked" : "not docked"}`);
 } catch (e) {
   line(false, `the order rows threw: ${String(e)}`);
 } finally {

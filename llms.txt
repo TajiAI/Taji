@@ -59,6 +59,8 @@ The deepest way to fit Taji to your workflow, and how everything beyond its core
 - [Discord: how it works](plugins/discord/ARCHITECTURE.md)
 - [SEC EDGAR](plugins/edgar/README.md)
 - [SEC EDGAR: how it works](plugins/edgar/ARCHITECTURE.md)
+- [Financial Modeling Prep](plugins/fmp/README.md)
+- [Financial Modeling Prep: how it works](plugins/fmp/ARCHITECTURE.md)
 - [FRED](plugins/fred/README.md)
 - [FRED: how it works](plugins/fred/ARCHITECTURE.md)
 - [Gemini](plugins/gemini/README.md)
@@ -129,7 +131,7 @@ Recipes: each one a short task, its full source, the picture it draws and its re
 - [Colour the volume bars that spike](docs/cookbook/volume-spike.md): volume as a column, coloured where it passes a multiple of its average.
 - [Backtest a 200-day reclaim on every bar the chart holds](docs/cookbook/backtest-200-day-reclaim.md): a rule tested as an indicator, its trades, wins and average return counted on the bar each becomes known.
 - [Have your agent write an indicator](docs/cookbook/agent-writes-an-indicator.md): one prompt, then the write, check, bind and read your agent makes over MCP, each with the kernel's answer.
-- [Have your agent place a `taji_sim` order](docs/cookbook/agent-sim-order.md): stage and place an order over MCP, the approval that parks it until you approve in the window, and the orders read that shows nothing placed yet.
+- [Have your agent place a `taji_sim` order](docs/cookbook/agent-sim-order.md): place an order over MCP by its own terms, the approval that parks it until you approve in the window, and the orders read that shows nothing placed yet.
 - [Ask whether a signal is real](docs/cookbook/is-this-real.md): your agent runs the `is-this-real` playbook, and the kernel's card says whether a signal's events were followed by an edge, with its counts, floor and verdict.
 - [Read bars over the wire with curl](docs/cookbook/wire-read-bars.md): the port, the token and one `GET /get/bars` call to your own Taji, its Arrow answer decoded.
 - [Stream live quotes over the wire](docs/cookbook/wire-stream-quotes.md): the market socket, one quotes subscription for SPY, and the hello, status and rows frames it sends, decoded.
@@ -158,6 +160,8 @@ Give your agent the skill that teaches it to drive Taji.
 - [Sign-ins that need more than the form](agent/skills/taji/references/links.md)
 - [Alerts and watchlist columns on a product or a table, and saying where a figure came from](agent/skills/taji/references/reach.md)
 - [Pinning an answer to the desk](agent/skills/taji/references/takeaway.md)
+- [Drawing a view with Taji's parts](agent/skills/taji/references/view-kit.md)
+- [Drawing a view at once](agent/skills/taji/references/view.md)
 - [Answering a turn Taji started](agent/skills/taji/references/wakes.md)
 - [Writing a plugin](agent/skills/taji/references/written.md)
 
@@ -197,6 +201,7 @@ The configuration, the vocabulary and what each provider serves, each held by th
 - [Data coverage](docs/reference/coverage/data.md)
 - [databento — coverage](docs/reference/coverage/databento.md)
 - [edgar — coverage](docs/reference/coverage/edgar.md)
+- [fmp — coverage](docs/reference/coverage/fmp.md)
 - [fred — coverage](docs/reference/coverage/fred.md)
 - [ibkr — coverage](docs/reference/coverage/ibkr.md)
 - [kraken — coverage](docs/reference/coverage/kraken.md)

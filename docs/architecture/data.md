@@ -36,7 +36,7 @@ Each product has one schema (`read.rs`, `substrate/taji-brokerage/src/reference.
 
 ## Which provider answers?
 
-One function decides, for every read: `engine/crates/taji-trading/src/hub/source.rs`. It lists the linked providers that serve the ask, best first, and the read walks that list, passing over a provider that has no source for it, is rate limited, errs or answers no rows. Where none answers rows, the first empty answer stands; where none answers at all, the first failure is the refusal. Either names in `tried` each provider asked or passed over and why (`empty` for no rows); a joined product's candidates and `economic`'s two sources are named alike. Nothing else routes.
+One function decides, for every read: `engine/crates/taji-trading/src/hub/source.rs`. It lists the linked providers that serve the ask, best first, and the read walks that list, passing over a provider that has no source for it, is rate limited, errs or answers no rows. Where none answers rows, the first empty answer stands; where none answers at all, the first failure is the refusal. Either names in `tried` each provider asked or passed over and why (`empty` for no rows); a joined product's candidates and `economic`'s sources are named alike. Nothing else routes.
 
 A pin (`Policy::provider`) restricts the read to that one provider. It fails `not_linked` when the provider is not linked or its data is switched off, `vault_locked` when the vault holding its key is locked, and `not_served` when it does not serve the ask. With no pin, the eligible providers sort by these keys, in order:
 
@@ -45,14 +45,14 @@ A pin (`Policy::provider`) restricts the read to that one provider. It fails `no
 | Live `24h` equity bars | A live feed before a delayed one, and overnight, one that is live overnight |
 | Hotlist rank | For a hotlist ask, the provider's own rank of it |
 | `Policy::prefer` | The provider the read prefers |
+| `link.prefer` | Your own list for the product (`products`), then your list for the class (`data`), each in its order |
 | `Ties::live_first`, streams only | The providers Taji's `Ties` (`engine/crates/taji-open/ties/src/lib.rs`) streams first |
-| `link.prefer.data` | Your own list for the class, in its order |
 | `Ties` names it | A provider Taji's build names, before one it does not |
 | Rank | Your access tier, then `Ties`' order; for streams, a whole pushed tape, then a sampled one (`Facts::sampled`), then a polled one |
 
-An unpinned crypto `trades` history read then keeps the order its pair's live trades stream in, after `Policy::prefer`, so history and live name one venue, each venue being its own tape; a provider that does not stream them comes last. An equity print is the one consolidated tape whichever provider serves it, so its history keeps its own order.
+An unpinned crypto `trades` history read then keeps the order its pair's live trades stream in, after `Policy::prefer` and your list, so history and live name one venue, each venue being its own tape; a provider that does not stream them comes last. An equity print is the one consolidated tape whichever provider serves it, so its history keeps its own order.
 
-The window and your agent read at the current instant. A chart's first load names the provider the class streams on, so history and live are one vendor's prints, unless your `link.prefer.data` names one (`first_named` in `engine/crates/taji/src/data/mod.rs`).
+The window and your agent read at the current instant. A chart's first load names the provider the class streams on, so history and live are one vendor's prints, unless your list for bars or for the class names one (`first_named` in `engine/crates/taji/src/data/mod.rs`).
 
 ## Why does one answer carry one basis?
 
@@ -200,7 +200,7 @@ The first read of a span the store does not hold goes to the provider, here `csv
     "adjustment": "raw",
     "spans": [
       {
-        "from": 1505662200,
+        "from": 1505606400,
         "to": 1796342400,
         "session": "regular"
       }

@@ -16,7 +16,9 @@ use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use taji_plugin::vendor::brokerage::reference;
-use taji_plugin::vendor::brokerage::{DataProduct, InstrumentClass, ProviderId, Subject};
+use taji_plugin::vendor::brokerage::{
+    DataProduct, InstrumentClass, ProviderId, QuoteTick, Subject,
+};
 use taji_plugin::vendor::ticks as stream;
 use taji_plugin::vendor::types::px;
 use taji_plugin::vendor::{Pair, VendorError};
@@ -39,8 +41,9 @@ pub fn spell(item: &Subject) -> Option<String> {
 
 /// One point or polled quote row (`market::*_quote`, the poll's) as `symbol`'s
 /// pair off `provider` taken at `now`: a stock's or a pair's a [`quote_row`]; an option's book, no print,
-/// at its `ts_utc` (`updated_at`), a `0` side no side; an index's `value` its
-/// print at its `ts_utc` (`venue_timestamp`), no book.
+/// at its `ts_utc` (`updated_at`), a `0` side no side, with its previous close
+/// but an interpolated one, which no trade set; an index's `value` its print at
+/// its `ts_utc` (`venue_timestamp`), no book.
 pub fn point_row(
     (symbol, class, provider): (&str, InstrumentClass, ProviderId),
     row: &Value,
@@ -54,7 +57,12 @@ pub fn point_row(
             let side = |key| num(key).filter(|p| !p.is_zero());
             let book = [side("bid"), side("ask"), num("bid_size"), num("ask_size")];
             let quote = stream::quote_tick(of, book, times, None)
-                .filter(|q| q.bid_price.is_some() || q.ask_price.is_some());
+                .filter(|q| q.bid_price.is_some() || q.ask_price.is_some())
+                .and_then(|quote| {
+                    let close = num("previous_close")
+                        .filter(|_| row["previous_close_interpolated"] != true);
+                    QuoteTick::with_day(Some(quote), of, [close, None, None], now, None)
+                });
             (quote, None)
         }
         InstrumentClass::Index => {
@@ -69,7 +77,9 @@ pub fn point_row(
 /// One polled quote row (`market::equity_quote_row`, `crypto_quote_row`) as
 /// `symbol`'s pair off `provider` taken at `now`: the last trade at its venue time (the
 /// regular or the extended last, whichever is newer), the book at the later of
-/// its bid and ask times; the previous close leaves it.
+/// its bid and ask times, with its previous close. One a split or dividend
+/// has since moved (`adjusted_previous_close` differs) is no base for today's
+/// change and is left out.
 pub fn quote_row(
     (symbol, class, provider): (&str, InstrumentClass, ProviderId),
     row: &Value,
@@ -80,7 +90,11 @@ pub fn quote_row(
     let of = (symbol, class, provider);
     let quoted = row["bid_at_utc"].as_i64().max(row["ask_at_utc"].as_i64());
     let book = [num("bid"), num("ask"), None, None];
+    let close = num("previous_close")
+        .filter(|close| num("adjusted_previous_close").is_none_or(|adjusted| adjusted == *close));
+    let day = [close, None, None];
     let quote = stream::quote_tick(of, book, (ns(quoted), now), None);
+    let quote = QuoteTick::with_day(quote, of, day, now, None);
     let (regular, extended) = (
         (num("last_trade_price"), row["last_trade_at_utc"].as_i64()),
         (
@@ -637,6 +651,23 @@ pub mod reference_rows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The morning of a 4-for-1 split: 400 is no base for a price of 100.
+    #[test]
+    fn a_previous_close_a_split_has_moved_is_not_stated() {
+        let of = |adjusted: Value| {
+            let row = json!({"bid": 100.0, "ask": 100.2, "bid_at_utc": 1_791_469_700,
+                "previous_close": 400.0, "adjusted_previous_close": adjusted});
+            let named = ("AAA", InstrumentClass::Equity, ProviderId::SYNTHETIC);
+            let (quote, _) = quote_row(named, &row, 1_791_469_800_000_000_000);
+            quote
+                .and_then(|quote| quote.day)
+                .and_then(|day| day.prev_close)
+        };
+        assert_eq!(of(json!(100.0)), None);
+        assert_eq!(of(json!(400.0)), Some(Decimal::from(400)));
+        assert_eq!(of(Value::Null), Some(Decimal::from(400)));
+    }
 
     /// `average_volume` names no horizon and measured equal to the 2-week figure on
     /// AAPL, MSFT, TSLA and SPY: it is no 1-year average, so the typed column stays

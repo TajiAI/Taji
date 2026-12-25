@@ -40,6 +40,9 @@ use serde_json::{Map, Value, json};
 use super::examples::{REQUESTS, RESPONSES};
 use super::routes::{self, Documented};
 use super::{Code, Reply, bad_ask, coverage, data};
+use crate::stock_panes::{
+    CalendarProps, CardProps, LevelsProps, ProfileProps, TableProps, ViewProps,
+};
 
 /// Writes one type's schema into the generator's components and answers its `$ref`.
 pub type Schema = fn(&mut SchemaGenerator) -> schemars::Schema;
@@ -134,7 +137,7 @@ pub const TYPED: &[Typed] = &[
     typed::<crate::catalog::CatalogRow>("GET /read/catalog/<kind>/<id>", 200),
     typed::<super::approvals::ApprovalList>("GET /read/approvals", 200),
     typed::<super::approvals::AwaitingOrders>("GET /read/trading/<acct>/awaiting", 200),
-    typed::<super::approvals::Approval>("GET /read/approvals/<id>", 200),
+    typed::<super::approvals::Served>("GET /read/approvals/<id>", 200),
     typed::<super::strategies::Listed>("GET /read/strategies", 200),
     typed::<super::strategies::Form>("GET /read/strategies/<desk>/<id>/<name>/arm", 200),
     typed::<super::strategies::ArmedRow>("POST /verb/strategies/<desk>/<id>/<name>/arm", 200),
@@ -176,6 +179,7 @@ pub const TYPED: &[Typed] = &[
     typed::<crate::agent::AgentOffers>("GET /read/agent/adapters", 200),
     typed::<crate::agent::ChatSessions>("GET /read/agent/chats/<desk>", 200),
     typed::<super::events::ClientSessions>("GET /read/agent/clients/<desk>", 200),
+    typed::<super::AgentRequests>("GET /read/agent/requests", 200),
     typed::<crate::agent::ChatMatches>("GET /read/agent/search", 200),
     typed::<super::wakes::WakeLog>("GET /read/agent/wakes", 200),
     typed::<super::events::EventLog>("GET /read/events", 200),
@@ -252,7 +256,7 @@ pub const TYPED: &[Typed] = &[
     typed::<super::Panes>("POST /verb/desk/<id>/layout/resize", 200),
     typed::<super::Panes>("POST /verb/desk/<id>/layout/set_kind", 200),
     typed::<super::Panes>("POST /verb/desk/<id>/layout/set_layout", 200),
-    changed("POST /verb/desk/<id>/layout/set_props", 200),
+    typed::<super::PropsSet>("POST /verb/desk/<id>/layout/set_props", 200),
     changed("POST /verb/desk/<id>/layout/set_link", 200),
     changed("POST /verb/desk/<id>/layout/set_sync", 200),
     typed::<crate::tree::NewLayout>("POST /verb/desk/<id>/layouts/add", 200),
@@ -356,8 +360,14 @@ pub const TYPED: &[Typed] = &[
     typed::<crate::written::PluginWritten>("POST /verb/plugins/<id>/write", 200),
     typed::<crate::written::PluginWritten>("POST /verb/plugins/<id>/edit", 200),
     typed::<crate::written::PluginChecked>("POST /verb/plugins/<id>/check", 200),
+    typed::<crate::written::provisional::ProvisionalPane>(
+        "POST /verb/plugins/<id>/provisional",
+        200,
+    ),
+    changed("POST /verb/plugins/<id>/dismiss", 200),
     typed::<crate::plugin::Listed>("POST /verb/plugins/<id>/seat", 200),
-    typed::<super::approvals::Approval>("POST /verb/approvals/<id>/decline", 200),
+    typed::<super::approvals::Served>("POST /verb/approvals/<id>/decline", 200),
+    typed::<super::approvals::Served>("POST /verb/approvals/<id>/edit", 200),
     typed::<super::channels::ChannelLinked>("POST /verb/channels/link", 200),
     typed::<super::channels::ChannelSent>("POST /verb/channels/send", 200),
     typed::<super::channels::ChannelUnlinked>("POST /verb/channels/unlink", 200),
@@ -393,6 +403,7 @@ pub const TYPED: &[Typed] = &[
     typed::<crate::agent::SignIn>("POST /verb/agent/sign_in", 200),
     typed::<crate::agent::ChatStarted>("POST /verb/agent/start", 200),
     typed::<crate::agent::AgentStopped>("POST /verb/agent/stop", 200),
+    typed::<crate::requests::Request>("POST /verb/agent/undo", 200),
     typed::<crate::agent::Unqueued>("POST /verb/agent/unqueue", 200),
     changed("POST /verb/agent/wakes/read", 200),
     typed::<super::ClockStarted>("POST /verb/clock/start", 200),
@@ -403,6 +414,10 @@ pub const TYPED: &[Typed] = &[
     typed::<super::UndoStep>("POST /verb/desk/<id>/chart/undo", 200),
     typed::<super::DeskRef>("POST /verb/desk/<id>/delete", 200),
     typed::<crate::customs::IndicatorChecked>("POST /verb/desk/<id>/indicators/check", 200),
+    typed::<crate::indicators::compare::IndicatorCompared>(
+        "POST /verb/desk/<id>/indicators/compare",
+        200,
+    ),
     typed::<crate::customs::IndicatorWritten>("POST /verb/desk/<id>/indicators/write", 200),
     typed::<super::DeskVersions>("POST /verb/desk/<id>/indicators/<name>/seat", 200),
     typed::<super::DeskRef>("POST /verb/desk/<id>/rename", 200),
@@ -538,10 +553,12 @@ pub const ASKS: &[Ask] = &[
     asks::<crate::agent::SignInAsk>("POST /verb/agent/sign_in"),
     asks::<crate::agent::ChatOpening>("POST /verb/agent/start"),
     asks::<Nothing>("POST /verb/agent/stop"),
+    asks::<super::TakingBack>("POST /verb/agent/undo"),
     asks::<crate::agent::QueuedMessage>("POST /verb/agent/unqueue"),
     asks::<super::wakes::WakesRead>("POST /verb/agent/wakes/read"),
     asks::<Nothing>("POST /verb/approvals/<id>/approve"),
     asks::<Nothing>("POST /verb/approvals/<id>/decline"),
+    asks::<Nothing>("POST /verb/approvals/<id>/edit"),
     asks::<super::strategies::Arming>("POST /verb/strategies/<desk>/<id>/<name>/arm"),
     asks::<Nothing>("POST /verb/strategies/<desk>/<id>/<name>/disarm"),
     asks::<super::strategies::Halting>("POST /verb/strategies/<desk>/<id>/<name>/halt"),
@@ -587,6 +604,7 @@ pub const ASKS: &[Ask] = &[
     asks::<super::IndicatorEdit>("POST /verb/desk/<id>/chart/update_indicator"),
     asks::<Nothing>("POST /verb/desk/<id>/delete"),
     asks::<super::IndicatorCheck>("POST /verb/desk/<id>/indicators/check"),
+    asks::<crate::indicators::compare::IndicatorCompare>("POST /verb/desk/<id>/indicators/compare"),
     asks::<super::CustomIndicator>("POST /verb/desk/<id>/indicators/write"),
     asks::<super::DeskSeat>("POST /verb/desk/<id>/indicators/<name>/seat"),
     asks::<super::NewPane>("POST /verb/desk/<id>/layout/add_pane"),
@@ -687,6 +705,8 @@ pub const ASKS: &[Ask] = &[
     asks::<super::PluginWrite>("POST /verb/plugins/<id>/write"),
     asks::<super::PluginEdit>("POST /verb/plugins/<id>/edit"),
     asks::<super::PluginCheck>("POST /verb/plugins/<id>/check"),
+    asks::<crate::written::provisional::TsxPane>("POST /verb/plugins/<id>/provisional"),
+    asks::<Nothing>("POST /verb/plugins/<id>/dismiss"),
     asks::<super::PluginSeat>("POST /verb/plugins/<id>/seat"),
     asks::<crate::report::Sending>("POST /verb/report/send"),
     asks::<crate::report::Report>("POST /verb/report/write"),
@@ -1018,6 +1038,13 @@ fn build_wire_schemas() -> WireSchemas {
     for a in ASKS {
         asks.insert(a.key, (a.schema)(&mut bodies).to_value());
     }
+    // A body types a pane's `props` as any JSON: each kind's own is held here by name.
+    bodies.subschema_for::<TableProps>();
+    bodies.subschema_for::<CardProps>();
+    bodies.subschema_for::<ProfileProps>();
+    bodies.subschema_for::<LevelsProps>();
+    bodies.subschema_for::<ViewProps>();
+    bodies.subschema_for::<CalendarProps>();
     let mut frames = BTreeMap::new();
     for f in FRAMES {
         let generator = if f.side == "client" {
@@ -1944,6 +1971,14 @@ mod tests {
             "the indicator's own parameter map, shaped by its catalog row's `schema`",
         ),
         (
+            "wire.json IndicatorAnswer.params",
+            "the indicator's own parameter map, shaped by its catalog row's `schema`",
+        ),
+        (
+            "wire.json IndicatorAnswerAsk.params",
+            "the indicator's own parameter map, shaped by its catalog row's `schema`",
+        ),
+        (
             "wire.json ArrangedPane.props",
             "a pane kind's own props, shaped by the schema its `GET /read/plugins` pane row publishes",
         ),
@@ -1958,6 +1993,18 @@ mod tests {
         (
             "wire.json PropsSetting.props",
             "a pane kind's own props, shaped by the schema its `GET /read/plugins` pane row publishes",
+        ),
+        (
+            "wire.json AddOperation.value",
+            "a part of a pane kind's own props, as `PropsSetting.props` is",
+        ),
+        (
+            "wire.json ReplaceOperation.value",
+            "a part of a pane kind's own props, as `PropsSetting.props` is",
+        ),
+        (
+            "wire.json TestOperation.value",
+            "a part of a pane kind's own props, as `PropsSetting.props` is",
         ),
         (
             "wire.json ProductColumn.words",
@@ -2139,6 +2186,10 @@ mod tests {
         (
             "wire.json PlaybookParams.params",
             "each playbook param's value, any value a step member it fills takes",
+        ),
+        (
+            "wire.json ComparedPlot.params",
+            "one side's params: the indicator's own parameter map",
         ),
         (
             "wire.json FoundingPlaybook.params",
@@ -2551,12 +2602,26 @@ mod tests {
     /// A body and an answer are typed apart, answers open and bodies closed: no
     /// schema reachable from a response says `additionalProperties: false`;
     /// every object with `properties` reachable from a body says it, but the
-    /// maps checked after the parse. So a body component that differs from the
+    /// maps checked after the parse and RFC 6902's operations, which ignore a
+    /// member they do not name. So a body component that differs from the
     /// answer of its name is `<name>Ask`: an order's `kind` reads a `Chase`
-    /// without `then`, which every answer's `Chase` carries.
+    /// without `then`, which every answer's `Chase` carries. Each kind that
+    /// takes props has them as a component, as closed as the kernel holds them,
+    /// so a change to one shows in `schema/wire.json`.
     #[test]
     fn answers_are_open_and_bodies_closed() {
-        const OPEN_BODIES: &[&str] = &["ChannelLink", "Fetching", "VenueLink", "VoiceLink"];
+        const OPEN_BODIES: &[&str] = &[
+            "AddOperation",
+            "ChannelLink",
+            "CopyOperation",
+            "Fetching",
+            "MoveOperation",
+            "RemoveOperation",
+            "ReplaceOperation",
+            "TestOperation",
+            "VenueLink",
+            "VoiceLink",
+        ];
         let document = document(&crate::plugin::Registry::default());
         let schemas = &document["components"]["schemas"];
         let reached = |from: &str| {
@@ -2608,6 +2673,19 @@ mod tests {
             schemas.get("OrderPlacingAsk").is_none(),
             "no answer is named OrderPlacing"
         );
+
+        use crate::stock_panes::{CALENDAR, CARD, LEVELS, PROFILE, TABLE, VIEW, schema};
+        for kind in [TABLE, CARD, PROFILE, LEVELS, VIEW, CALENDAR] {
+            let props = schema(kind).expect("a schema").to_value();
+            let name = props["title"].as_str().expect("its name");
+            let held = &schemas[name];
+            assert_eq!(held["description"], props["description"], "{kind}");
+            assert_eq!(
+                held.get("additionalProperties"),
+                props.get("additionalProperties"),
+                "{kind}"
+            );
+        }
     }
 
     /// A `Secret` sent as a number is refused without the number.
@@ -2807,6 +2885,7 @@ mod tests {
             "/get/economic",
             "/get/ipos",
             "/get/series",
+            "/get/calc",
             "/get/indicators",
         ] {
             let parameters = paths[route]["get"]["parameters"]

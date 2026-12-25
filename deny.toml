@@ -5,13 +5,8 @@ unsound = "all"
 yanked = "deny"
 # cargo-deny cannot warn on an unmaintained crate, so each one held now is named; a new one fails.
 ignore = [
-    { id = "RUSTSEC-2025-0141", reason = "bincode unmaintained, no flaw", expiry = "2027-02-17" },
     { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no flaw", expiry = "2027-02-17" },
     { id = "RUSTSEC-2026-0555", reason = "chrono-tz unmaintained, no flaw", expiry = "2027-02-17" },
-    { id = "RUSTSEC-2026-0542", reason = "humantime unmaintained, no flaw", expiry = "2027-02-17" },
-    { id = "RUSTSEC-2024-0436", reason = "paste unmaintained, no flaw", expiry = "2027-02-17" },
-    { id = "RUSTSEC-2026-0194", reason = "quick-xml 0.39 under object_store 0.13 under polars 0.55 (latest; parquet forces polars-io/cloud). Only object_store's HTTP and S3 clients parse XML; Taji's polars reads (wire/register.rs parquet() on a canonicalized path, the ignored ticks test) scan local files, never a URL", expiry = "2027-02-17" },
-    { id = "RUSTSEC-2026-0195", reason = "as RUSTSEC-2026-0194", expiry = "2027-02-17" },
 ]
 
 [licenses]

@@ -37,8 +37,8 @@ pub enum Placement {
     Subplot,
 }
 
-/// Anchor-based, hit-testable, inspectable chart object — annotation,
-/// indicator, or future variant. `dyn`-compatible.
+/// Anchor-based, inspectable chart object — annotation, indicator, or future
+/// variant. `dyn`-compatible.
 pub trait ChartObject: Send + std::fmt::Debug {
     /// Globally-unique identity (UUID v7).
     fn id(&self) -> ObjectId;
@@ -47,7 +47,7 @@ pub trait ChartObject: Send + std::fmt::Debug {
     fn source(&self) -> &ChartObjectSource;
 
     /// Cheap axis-aligned bounding box in chart-space coords (time-seconds ×
-    /// price). Used as the R-tree spatial-index key.
+    /// price). Captured in the object's [`snapshot`](Self::snapshot).
     fn aabb(&self) -> ChartAabb;
 
     /// Capture the object's pre-mutation state for inverse synthesis (Delete +

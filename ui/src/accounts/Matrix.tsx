@@ -13,7 +13,7 @@ import { Button } from "@taji/kit/liquikit/button";
 import type { DeskRow } from "@taji/kit/shell/layout";
 import Table, { features } from "@taji/kit/table/Table";
 import OrderConfirm from "@taji/kit/trade/Confirm";
-import { said, words } from "@taji/kit/trade/refusal";
+import { said } from "@taji/kit/trade/refusal";
 import Card from "@taji/kit/ui/Card";
 import { avgOf, legAt, placedHoldings, placedWords, stopsWords } from "./model";
 
@@ -241,8 +241,8 @@ function Detail({ book, position, account, desks, chart, onView }: { book: BookN
           open
           onClose={() => setAsking(false)}
           onConfirm={async () => {
-            const answer = await send(closePosition(account, position.symbol, row.live, leg.net));
-            if (answer.status === 0 || answer.status >= 300) refuse({ account, line: `Close ${position.symbol}`, words: answer.status === 0 ? said(answer.body) : words(answer.body) });
+            const answer = await send(closePosition(account, position.symbol, row.live, leg.net), { worded: true });
+            if (answer.status === 0 || answer.status >= 300) refuse({ account, line: `Close ${position.symbol}`, words: said(answer.body) });
             setAsking(false);
           }}
           title="Close position"

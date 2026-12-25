@@ -259,7 +259,8 @@ pub struct ClassGrant {
 /// What one call to the vendor with a key learned. Only `Accepted` is sealed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyVerdict {
-    /// The vendor served an authenticated call with it.
+    /// The vendor served an authenticated call with it, or refused one only for
+    /// that key's spent limit.
     Accepted,
     /// The vendor answered anything but a success, in its own words.
     Refused(String),

@@ -5,6 +5,7 @@
 import { act, type Patch } from "../state/act";
 import { rereadWhere } from "../state/store";
 import { kernelNow, verb, verbWithin } from "../state/wire";
+import { sayRefused } from "../ui/host";
 
 type Answer = Awaited<ReturnType<typeof verb>>;
 
@@ -12,6 +13,7 @@ export const PLACE_BUDGET_MS = 15_000;
 export const ORDER_UNKNOWN = "Order status unknown. Check Positions.";
 export const APPROVAL_UNKNOWN = "Approval status unknown. Check Positions.";
 export const DECLINE_UNKNOWN = "Decline status unknown.";
+export const EDIT_UNKNOWN = "Taji did not answer. Check whether the order is in the ticket.";
 export const RESUME_UNKNOWN = "Taji did not answer. Check whether trading is still halted.";
 
 /**
@@ -43,9 +45,11 @@ export function orderPost(account: string, path: string, body: unknown, answerMs
   return postWithin(`${node}/${path}`, sent, answerMs, ORDER_UNKNOWN, (read) => read === `${node}/account` || read.startsWith(`${node}/orders`) || read.startsWith(`${node}/plans`));
 }
 
-/** A parked act approved or declined; an unknown outcome re-reads the approvals and every account's orders and positions. */
-export const approvalPost = (id: string, act: "approve" | "decline", answerMs = PLACE_BUDGET_MS): Promise<Answer> =>
-  postWithin(`approvals/${id}/${act}`, {}, answerMs, act === "approve" ? APPROVAL_UNKNOWN : DECLINE_UNKNOWN, (read) => read === "approvals" || /^trading\/[^/]+\/(account$|orders)/.test(read));
+const ANSWER_UNKNOWN = { approve: APPROVAL_UNKNOWN, decline: DECLINE_UNKNOWN, edit: EDIT_UNKNOWN };
+
+/** A parked act approved, declined or its order put in the ticket; an unknown outcome re-reads the approvals and every account's ticket, orders and positions. */
+export const approvalPost = (id: string, act: keyof typeof ANSWER_UNKNOWN, answerMs = PLACE_BUDGET_MS): Promise<Answer> =>
+  postWithin(`approvals/${id}/${act}`, {}, answerMs, ANSWER_UNKNOWN[act], (read) => read === "approvals" || /^trading\/[^/]+\/(account$|draft$|ticket$|orders)/.test(read));
 
 /** Halted trading resumed, `reason` the one the user read; an unknown outcome re-reads every account. */
 export const resumeTrading = (reason: string, answerMs = PLACE_BUDGET_MS): Promise<Answer> =>
@@ -54,13 +58,18 @@ export const resumeTrading = (reason: string, answerMs = PLACE_BUDGET_MS): Promi
 /** `account` names an order act's account: its post goes under the order budget. */
 export type Post = { path: string; body: unknown; patches?: Patch[]; account?: string };
 
-/** `post` by `orderPost` when it names an account, through `act` when it carries patches, else bare. */
-export const send = (post: Post, answerMs = PLACE_BUDGET_MS): Promise<{ status: number; body: unknown }> =>
-  post.account !== undefined
+/** `post` by `orderPost` when it names an account, through `act` when it carries patches, else bare. A refusal is said on the
+ *  host's note, unless the caller words it itself (`worded`). */
+export async function send(post: Post, { answerMs = PLACE_BUDGET_MS, worded = false }: { answerMs?: number; worded?: boolean } = {}): Promise<Answer> {
+  const answer = await (post.account !== undefined
     ? orderPost(post.account, post.path.slice(`trading/${post.account}/`.length), post.body, answerMs)
     : post.patches
       ? act(post.path, post.body, post.patches)
-      : verb(post.path, post.body);
+      : verb(post.path, post.body));
+  // An order act is taken with a 202.
+  if ((answer.status === 0 || answer.status >= 300) && !worded) sayRefused(answer.body);
+  return answer;
+}
 
 /**
  * An order staged on `account`'s draft from the chart: an axis or context-menu

@@ -310,7 +310,7 @@ test("a flipped stop limit posts only its side, so the kernel mirrors its limit 
   }
 });
 
-test("the ticket's side prices tip the time the vendor dated the quote, and dim on the stream's own word that it is not live; delayed, its D after the symbol says who and how late", async () => {
+test("the ticket's side prices tip the time the vendor dated the quote, and dim on the stream's own word that it is not live; the mark after the symbol says who and, delayed, how late", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false, staleTime: Infinity } } });
   for (const [path, answer] of Object.entries(drafted(SCHWAB, {}))) client.setQueryData(["read", path], answer);
   const host = document.body.appendChild(document.createElement("div"));
@@ -333,16 +333,16 @@ test("the ticket's side prices tip the time the vendor dated the quote, and dim 
     const clock = new Intl.DateTimeFormat("en-GB", { timeZone: DEFAULT_ZONE, hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(1_790_000_042_000);
     expect(sell()?.getAttribute("data-tip")).toBe(`Quote at ${clock}`);
     expect(sell()?.hasAttribute("data-off")).toBe(false);
-    const mark = () => host.querySelector<HTMLElement>('[data-eid="tk.delayed"]');
-    expect(mark()).toBeNull();
-    await act(async () => socket().frame({ type: "status", id: streamId(), symbol: "AAPL", provider: "massive", liveness: "delayed", delay_s: 900 }));
-    expect([mark()?.textContent, mark()?.getAttribute("data-tip"), sell()?.hasAttribute("data-off")]).toEqual(["D· Delayed 15m", "Delayed data: massive is 15 min delayed", true]);
+    const mark = () => host.querySelector<HTMLElement>('[data-eid="tk.source"]');
+    expect(mark()?.textContent).toBe("alpaca");
+    await act(async () => socket().frame({ type: "status", id: streamId(), symbol: "AAPL", provider: "alpaca", liveness: "delayed", delay_s: 900 }));
+    expect([mark()?.textContent, mark()?.querySelector(".chip")?.getAttribute("data-tip"), sell()?.hasAttribute("data-off")]).toEqual(["alpacaD· Delayed 15m", "Delayed data: alpaca is 15 min delayed", true]);
     // In the head, the symbol's next word, where its tip is reached: not laid over the Sell and Buy halves.
     expect(mark()?.parentElement?.dataset.eid).toBe("tk.head");
     expect(mark()?.previousElementSibling?.getAttribute("data-eid")).toBe("tk.symbol");
     await act(async () => socket().frame({ type: "status", id: streamId(), symbol: "AAPL", provider: "massive", liveness: "stale", delay_s: null }));
     expect(sell()?.hasAttribute("data-off")).toBe(true);
-    expect(mark()).toBeNull();
+    expect(mark()?.textContent).toBe("alpaca");
   } finally {
     await act(async () => {
       chooseBook(null, "live");
@@ -350,6 +350,11 @@ test("the ticket's side prices tip the time the vendor dated the quote, and dim 
     });
     host.remove();
   }
+});
+
+test("a ticket drafted from a floating view opens over it: drawn after the canvas the answers lie on, it is on their layer or a higher one", () => {
+  const layer = (path: string, rule: string) => Number(readFileSync(new URL(path, import.meta.url), "utf8").split(`\n${rule}{`)[1]!.match(/z-index:(\d+)/)![1]);
+  expect(layer("./trade.css", ".ticket.float")).toBeGreaterThanOrEqual(layer("../shell/answers.css", ".ans"));
 });
 
 test("the kinds' sideways scroll and the gap above the next row sit on the list and the Tabs root", () => {
@@ -485,6 +490,9 @@ test("Stats discloses the figures in pairs, the mark the kernel's, High, Low and
     await one.frame("bars", dayBar("AAPL", 1_086_400, 102, 99, 2000));
     await act(async () => socket().frame({ type: "rows", id: one.asked("bars").id, history: true }, dayBar("AAPL", 1_000_000, 101, 98, 1500)));
     expect(shown().slice(4)).toEqual(["102.00", "99.00", "100.00", "2,000"]);
+    // A lapsed feed's last price is no longer the last trade; the day before's close still is one.
+    await act(async () => socket().frame({ type: "status", id: one.asked("quotes").id, symbol: "equity:AAPL", provider: "schwab", liveness: "disconnected", error: "the feed closed" }));
+    expect([one.figure("Last trade"), one.figure("Previous close")]).toEqual(["—", "99.00"]);
   } finally {
     await one.done();
   }
@@ -518,8 +526,10 @@ test("a lone option's Stats add its chain row's IV, open interest and greeks, it
 });
 
 test("a spread's legs each disclose their figures under their name and their best bid and ask on one row", async () => {
-  const one = await mounted({ draft: { legs: LEGS, net: { Debit: "2.00" } } });
+  const one = await mounted({ draft: { legs: [LEGS[0], { ...LEGS[1], effect: "Close" }], net: { Debit: "2.00" } } });
   try {
+    // A leg says whether it opens or closes where the draft states it.
+    expect([...one.host.querySelectorAll(".tk-leg")].map((leg) => leg.textContent)).toEqual(["+1 AMD 18 Dec 26 150 C", "−1 AMD 18 Dec 26 160 C to close"]);
     const legs = [...one.host.querySelectorAll<HTMLDetailsElement>('[data-eid="tk.leg"]')];
     expect(legs).toHaveLength(2);
     for (const leg of legs) {
@@ -602,6 +612,31 @@ test("Buy MKT with no draft stages a market buy of the chart's symbol and posts 
   try {
     await act(async () => one.host.querySelector<HTMLElement>('[data-eid="tk.idle.buy"]')!.click());
     expect(posted).toEqual([{ path: `/verb/trading/${SCHWAB}/draft/stage`, body: { symbol: "future:NQZ26", price: "21402.5", spot: "21402.25", side: "buy", order_type: "market", live: true } }]);
+  } finally {
+    await one.done();
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("a second press on Buy MKT while the first's stage is out posts nothing; a refusal frees both and is said", async () => {
+  const realFetch = globalThis.fetch;
+  let stages = 0;
+  let answer = (_: Response) => {};
+  globalThis.fetch = ((url: unknown) => {
+    if (!String(url).endsWith("/draft/stage")) return new Promise<Response>(() => {});
+    stages++;
+    return new Promise<Response>((done) => (answer = done));
+  }) as unknown as typeof fetch;
+  const one = await idle();
+  try {
+    const at = (eid: string) => one.host.querySelector<HTMLButtonElement>(`[data-eid="${eid}"]`)!;
+    await act(async () => at("tk.idle.buy").click());
+    expect([at("tk.idle.buy").disabled, at("tk.idle.sell").disabled]).toEqual([true, true]);
+    await act(async () => at("tk.idle.buy").click());
+    expect(stages).toBe(1);
+    await act(async () => answer(Response.json({ error: "bad_ask", reason: "qty is above zero" }, { status: 400 })));
+    expect([at("tk.idle.buy").disabled, at("tk.idle.sell").disabled]).toEqual([false, false]);
+    expect(at("tk.idle.said").textContent).toBe("Qty is above zero");
   } finally {
     await one.done();
     globalThis.fetch = realFetch;

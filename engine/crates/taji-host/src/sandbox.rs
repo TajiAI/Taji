@@ -1325,7 +1325,7 @@ pub(crate) fn spawn(
         inherit_default_environment: Some(false),
         // Windows: with Win32k locked a program importing user32's family ends
         // at DLL init (`STATUS_DLL_INIT_FAILED`): the kernel as its own canary,
-        // and in the bundled CPython 3.15.2 `libcrypto-3.dll`, which `ssl` and
+        // and in the bundled CPython 3.15.3 `libcrypto-3.dll`, which `ssl` and
         // `hashlib` load, though `python.exe` and `python315.dll` import none.
         // The job's UI limits stay: no clipboard, no input injection.
         ui: cfg!(windows).then(|| UiPolicy {

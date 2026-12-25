@@ -1,24 +1,33 @@
 /* The answers (Answers.tsx). On the window one rectangle over the canvas, placed as the grid places the popup: the strip
-   of chips at its top left, ending short of a chart's price axis under the rectangle's right edge, the shown answer's
-   frame under it on the popup's Taji glass. Its empty room takes no press,
-   so the desk under a collapsed frame stays live. */
-.ans{z-index:21;display:flex;flex-direction:column;gap:var(--sp-6);margin:calc(var(--frame-gap) / -2);pointer-events:none}
+   of chips at its top left, the shown answer's frame under it on the popup's Taji glass, a hidden framed answer's under
+   that, inert. Its empty room takes no press, so the desk under a collapsed frame stays live. */
+.ans{z-index:21;display:flex;flex-direction:column;margin:calc(var(--frame-gap) / -2);pointer-events:none}
 .ans>*{pointer-events:auto}
-.ans-strip{flex:none;align-self:flex-start;display:flex;gap:var(--sp-4);max-width:calc(100% - var(--axis-price) - var(--sp-24));overflow:auto hidden;scrollbar-width:none}
+/* how far down its rectangle the strip was moved, given up before the frame loses any height */
+.ans::before{content:"";flex:0 1000000 var(--ans-down)}
+.ans-strip{flex:none;align-self:flex-start;display:flex;gap:var(--sp-4);max-width:100%;margin-bottom:var(--sp-6);overflow:auto hidden;scrollbar-width:none}
 .ans-chip{flex:0 1 auto;min-width:64px;max-width:160px;height:28px;padding:0 var(--sp-12);border:0;border-radius:var(--r-capsule);
   background:var(--menu-bg);box-shadow:inset 0 0 0 1px var(--glass-rim),var(--menu-drop);color:var(--ink-2);font:inherit;font-size:var(--fs-table-2);
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ans-chip:hover{color:var(--ink)}
 /* The shown chip in ink on the raised surface, never the accent's soft fill. */
 .ans-chip[aria-current="true"]{color:var(--ink);background:var(--surface-3);font-weight:500}
-.ans-room{position:relative;flex:1;min-height:0}
+.ans-room{position:relative;flex:1 1 100%;min-height:0}
+.ans-room[inert]{flex-basis:0}
 .ans-glass{position:absolute;inset:0}
 /* The frame lies on its glass, as the popup's pane does: no ground, no head or body fill; its head holds Keep. */
 .ans-frame{position:absolute;inset:0;--pane-head:40px;background:none;border-radius:var(--r-glass-dialog)}
+.ans-frame[inert]{visibility:hidden}
 .ans-frame>:is(.pane-head,.pane-body){background:none}
 .ans-frame>.pane-head{padding:0 var(--sp-6) 0 var(--sp-12);cursor:grab}
-.ans-frame>.pane-body{top:var(--pane-head)}
+/* 1px short of the glass's rim, which a card scrolled past the foot would cover */
+.ans-frame>.pane-body{inset-block:var(--pane-head) 1px}
 .ans-gap{flex:1}
+/* A view is as high as its parts: its frame ends under the last of them, or scrolls at the rectangle's foot, until you size
+   it. One still being written keeps the whole rectangle, so its frame stands still as it fills. */
+.ans:not([data-sized])>.ans-room:has(>.ans-frame>.pane-body:not([data-writing])>.stv){flex:0 1 auto;display:flex;flex-direction:column;
+  &>.ans-frame:not([inert]){position:relative;display:flex;flex-direction:column;padding-block:var(--pane-head) 1px}
+  &>.ans-frame:not([inert])>.pane-body{position:static}}
 /* a badge after the title takes the width the title leaves, shared with the hosts a written plugin reaches (shell.css) */
 .ans-frame>.pane-head:has(>.badge)>.ans-gap{flex-grow:0}
 

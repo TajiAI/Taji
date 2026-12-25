@@ -10,7 +10,7 @@ Each door is something Taji ships and what it costs you to open it. The first tw
 |---|---|---|
 | Your agent to read Taji's docs while it works on something else, such as a plugin | [The docs as Markdown](docs-for-agents.md) | Nothing to install: a URL or a paste. The agent can read about Taji and cannot touch it. |
 | Your agent to know how to drive Taji: the loop, the routes, the refusals | [The Taji skill](../../agent/skills/taji/SKILL.md) | Installed with the bridge by Connect, in Connections. It teaches; it needs MCP to act. |
-| Your agent to act in Taji: read a chart, draw, stage an order | [MCP](../guide/agent.md) | One press of Connect in Connections, with the agent signed in to its vendor. Orders wait for you in Taji's window while the account's approvals are on. |
+| Your agent to act in Taji: read a chart, draw, place an order | [MCP](../guide/agent.md) | One press of Connect in Connections, with the agent signed in to its vendor. Orders wait for you in Taji's window while the account's approvals are on. |
 | A script or your own client to read or drive Taji, with no agent | [The Taji API](../api/README.md) | You hold the token and write each request yourself. |
 | A calculation drawn on a chart and read by alerts | [An indicator](../indicators/first-indicator.md) | Rust that the kernel compiles and checks before it stores it. You write it, or your agent does. |
 
@@ -54,6 +54,7 @@ The quote:
     "ts_init": 1796398200000000000,
     "provider": "samplefeed",
     "delayed": false,
+    "delay_s": null,
     "halted": null,
     "session": null,
     "bid": 141.27,
@@ -65,6 +66,7 @@ The quote:
     "last_ts": null,
     "last_exchange": null,
     "last_conditions": [],
+    "volume": null,
     "prev_close": 142.62,
     "change": -1.34,
     "change_pct": -0.9396,
@@ -73,7 +75,12 @@ The quote:
     "session_change_pct": null,
     "market_session": "regular",
     "next_session": "post",
-    "next_at": "2026-12-04T21:00:00+00:00"
+    "next_at": "2026-12-04T21:00:00+00:00",
+    "computed": [
+      "prev_close",
+      "change",
+      "change_pct"
+    ]
   }
 ]
 ```
@@ -83,7 +90,7 @@ The answer to the bind:
 ```json file="examples/exchange/ema.json"
 {
   "node": "desk/01a241ad-34c0-75ea-b767-427c00000002/chart/1/indicators/01a241ad-34c0-7dfe-af99-50df00000004",
-  "seq": 1796398200000024
+  "seq": 1796398200000032
 }
 ```
 

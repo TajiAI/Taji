@@ -129,7 +129,7 @@ pub struct PlotStats {
 
 #[derive(Clone, Debug, Serialize, schemars::JsonSchema)]
 pub struct Invariant {
-    /// Which invariant: `determinism`, `prefix`, `ticks_then_close` or `declared` (every input read and every plot written).
+    /// Which invariant: `determinism`, `prefix`, `ticks_then_close`, `declared` (every input read and every plot written) or `expected` (one of the write's own expected answers).
     pub name: &'static str,
     /// Whether the run held it.
     pub ok: bool,

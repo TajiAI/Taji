@@ -1,6 +1,6 @@
 # FRED: how it works
 
-FRED is the St. Louis Fed's economic database, served over a keyed JSON API at `api.stlouisfed.org`. Taji takes two things from it: the dates the headline US releases came out, and each headline series' observations as they stood on chosen past days (ALFRED vintages). The crate `taji-fred` (`plugins/fred/`) is a class-less data source: one HTTP client, one `Source`, no bars, no stream, no orders. The kernel's `economic` join asks it, beside Yahoo's calendar, and computes every figure itself.
+FRED is the St. Louis Fed's economic database, served over a keyed JSON API at `api.stlouisfed.org`. Taji takes two things from it: the dates the headline US releases came out, and each headline series' observations as they stood on chosen past days (ALFRED vintages). The crate `taji-fred` (`plugins/fred/`) is a class-less data source: one HTTP client, one `Source`, no bars, no stream, no orders. The kernel's `economic` join asks it, beside the calendar source that answers (FMP's where its key's plan has the calendar, else Yahoo's), and computes every figure itself.
 
 ## The vendor
 
@@ -38,7 +38,7 @@ What Taji reads, down to each field it fills, is [`docs/reference/coverage/fred.
 | The Maps API (GeoFRED): "data and shape files of series available on the maps found in the FRED website". Not yet built | Shape Files, Series Group Meta, Series Regional Data and Regional Data, as the index names them | [API index](https://fred.stlouisfed.org/docs/api/fred/), 2026-12-10 |
 | Version 2's one endpoint, "the observations for all series on a release" in bulk, keyed by `Authorization: Bearer` ([v2 keys](https://fred.stlouisfed.org/docs/api/fred/v2/api_key.html), 2026-12-02). Not yet built | `fred/v2/release/observations` | [Version 2](https://fred.stlouisfed.org/docs/api/fred/v2/index.html), 2026-12-10 |
 
-FRED's own release calendar is read only to date a headline release Yahoo lists none of: Yahoo's calendar is the calendar (README [API](README.md#api), [Yahoo's economic facts](../yahoo/README.md#economic)).
+FRED's own release calendar is read only to date a headline release the calendar source lists none of (README [API](README.md#api), [FMP's economic facts](../fmp/README.md#economic), [Yahoo's](../yahoo/README.md#economic)).
 
 ## Code map
 
@@ -76,8 +76,8 @@ FRED's own release calendar is read only to date a headline release Yahoo lists 
 | Taji surface | Vendor call | Made in |
 |---|---|---|
 | `GET /get/economic`, a headline row's `actual`, `prior`, `prior_revised_from`, `period`, `values` `fred` | `series/observations?output_type=2&vintage_dates=…` | `Client::vintages` (`lib.rs`), asked by `valued` (`engine/crates/taji-trading/src/hub/sources/economic.rs`) |
-| `GET /get/economic`, a date-only headline row where Yahoo lists none | `releases/dates?…&limit=1000&offset=N` | `Client::release_dates` (`lib.rs`) |
-| `GET /get/economic?provider=fred` | both of the above, Yahoo not asked | `economic.rs` |
+| `GET /get/economic`, a date-only headline row where the calendar source lists none | `releases/dates?…&limit=1000&offset=N` | `Client::release_dates` (`lib.rs`) |
+| `GET /get/economic?provider=fred` | both of the above, no calendar source asked | `economic.rs` |
 | `POST /verb/link/data/link`, the key check before sealing | `series?series_id=GNPCA` | `Source::check` (`source.rs`), within `CHECK_TIMEOUT` (5 s) |
 | The connection kept open | `series?series_id=GNPCA` every 300 s | `Client::warm`, started by `Fred::build` through `Cx::keep_warm` |
 | `GET /read/link/rate_limits`, scope `requests`, draws `economic`, quota 120 | none | `rate_limits` (`lib.rs`) |
@@ -88,19 +88,19 @@ The route rows that own each answer's full shape are in the `//!` header of `eng
 
 **One read, wire to vendor and back.** `GET /get/economic?from=2026-10-12&to=2026-10-19&releases=cpi`:
 
-1. `parse_economic` (`engine/crates/taji/src/wire/data.rs`) builds the `Get`; the hub's `economic.rs` asks Yahoo's calendar for the span.
-2. `valued` asks FRED `releases::dates_ask(first, last)` for headline releases Yahoo did not list, then, per series, one `vintages_ask` carrying every vintage its rows need (the day before and the day of each release; the day of and the day after for the FOMC decision), from 500 days before the earliest release.
+1. `parse_economic` (`engine/crates/taji/src/wire/data.rs`) builds the `Get`; the hub's `economic.rs` asks the calendar sources for the span in the build's order, FMP then Yahoo, until one answers.
+2. `valued` asks FRED `releases::dates_ask(first, last)` for headline releases the calendar did not list, then, per series, one `vintages_ask` carrying every vintage its rows need (the day before and the day of each release; the day of and the day after for the FOMC decision), from 500 days before the earliest release.
 3. `Fred::read` takes the seated client, or answers `NoStoredCredentials` while none is seated, and runs the call through `Cx::call`, the provider's gate.
 4. `Client::get` admits one charge against the key's budget, refusing unsent as `RateLimited` when it is short or held. It then builds the GET with `api_key` set to the login's marker, never the key, and sends it through `Login::send` (`substrate/taji-brokerage/src/egress.rs`), which swaps the marker for the key only toward the granted host `api.stlouisfed.org`.
 5. The answer maps by status: 429 holds the budget 60 s and is `RateLimited`; 5xx and transport errors are `Unreachable`; another non-2xx is `Refused` with FRED's `error_message`, scrubbed of any 32-character key; 2xx parses, and `observation` turns each `<SERIES>_<YYYYMMDD>` column into a vintage, `"."` into `None`.
-6. `read` returns rows; `economic.rs` computes `actual` and `prior` by the event's `Transform` and fills the row with `values` `fred` and Yahoo's `estimate` kept.
+6. `read` returns rows; `economic.rs` computes `actual` and `prior` by the event's `Transform` and fills the row with `values` `fred` and the calendar's `estimate` kept.
 
 FRED takes no orders and sends no messages, so there is no order path.
 
 ## Why it is built this way
 
 - **Point-in-time by vintage, not by `realtime` range.** One `output_type=2` call answers a series at every vintage a span's rows need, so a figure is what was knowable on its release day and a revision shows as `prior_revised_from`. A vintage that does not yet hold an observation has no column, which the client keeps as absent, never as zero (README [API](README.md#api)).
-- **Yahoo dates, FRED values.** FRED's calendar is its own: no row carries a time, rid 101 is dated every day, and rid 27 and rid 95 carry dates the agencies do not (README [API](README.md#api)). So Yahoo's calendar dates a release where it lists one, FRED's dates fill only what Yahoo leaves out, and the FOMC decision is never dated by FRED. An id two headline releases share (95) dates neither (`economic.rs`).
+- **A calendar source dates, FRED values.** FRED's calendar is its own: no row carries a time, rid 101 is dated every day, and rid 27 and rid 95 carry dates the agencies do not (README [API](README.md#api)). So a calendar source dates a release where it lists one, FRED's dates fill only what that leaves out, and the FOMC decision is never dated by FRED. An id two headline releases share (95) dates neither (`economic.rs`).
 - **Levels in, figures computed by the kernel.** The client never sends `units`; the kernel applies `Transform` ([0001](../../docs/decisions/0001-kernel-computes.md)). This also avoids the column renaming non-`lin` units cause.
 - **Nothing stored.** The terms forbid storing or caching FRED content, so `stores_none` keeps answers out of the store and each read asks FRED again.
 - **The key never leaves the egress table.** The client holds a `Login`, puts its marker in the query, and lets `Login::send` substitute it toward the granted host alone. `send`'s errors carry no URL, the response URL is never read, `Debug` for `Client` prints only the base, and `scrub` masks a key FRED echoes in an error ([0005](../../docs/decisions/0005-no-key-reaches-a-client.md)).
@@ -161,7 +161,7 @@ The client maps that 400 to `Refused`, and the link answers 409 `rejected` with 
 ```json
 {"as_of": "2026-10-27", "linked": false,
  "offered_data": {"history": ["economic"], "live": [], "realtime": [],
-   "note": "the headline releases' dates and each series' observations at each ALFRED vintage, on Yahoo's calendar rows; never stored (FRED's terms)"},
+   "note": "the headline releases' dates and each series' observations at each ALFRED vintage, on the calendar source's rows; never stored (FRED's terms)"},
  "provider": "fred", "reads": {"history": ["economic"], "live": [], "realtime": []},
  "releases": ["nfp", "cpi", "ppi", …, "industrial_production", "fomc"],
  "source": "https://fred.stlouisfed.org/docs/api/fred/"}

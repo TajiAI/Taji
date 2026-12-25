@@ -197,6 +197,60 @@ async fn earnings() {
     taji_live::cell("yahoo", "equity", "earnings", "PASS");
 }
 
+/// AAPL's two quarters and two years ahead, each dated and covered, and its
+/// rating changes, each a firm's at an instant, a target on some; a fund has
+/// none of either.
+#[tokio::test]
+#[ignore = "reads Yahoo"]
+async fn estimates_and_ratings() {
+    let yahoo = yahoo();
+    let read = async |symbol: &str| {
+        (yahoo.one::<Vec<taji_yahoo::Estimate>>("estimates", vec![symbol.into()]))
+            .await
+            .expect("estimates")
+    };
+    let got = read("AAPL").await;
+    let periods: Vec<_> = got.iter().filter_map(|e| e.period.as_deref()).collect();
+    assert_eq!(periods, ["0q", "+1q", "0y", "+1y"]);
+    for estimate in &got {
+        assert!(
+            (estimate.end.as_deref()).is_some_and(|end| end.parse::<chrono::NaiveDate>().is_ok()),
+            "{estimate:?}"
+        );
+        for of in [&estimate.eps, &estimate.revenue] {
+            assert!(of.low <= of.mean && of.mean <= of.high, "{of:?}");
+            assert!(of.low.is_some() && of.analysts > Some(0), "{of:?}");
+            assert_eq!(of.currency.as_deref(), Some("USD"));
+        }
+    }
+    let fund = read("SPY").await;
+    assert!(fund.is_empty(), "{fund:?}");
+    taji_live::cell("yahoo", "equity", "estimates", "PASS");
+
+    let read = async |symbol: &str| {
+        (yahoo.one::<Vec<taji_yahoo::Rated>>("ratings", vec![symbol.into()]))
+            .await
+            .expect("ratings")
+    };
+    let got = read("AAPL").await;
+    assert!(got.len() > 100, "{}", got.len());
+    assert!(got.iter().all(|r| r.at > 0 && r.change.firm.is_some()));
+    let actions: std::collections::BTreeSet<&str> = (got.iter())
+        .filter_map(|r| r.change.action.as_deref())
+        .collect();
+    assert!(
+        (actions.iter()).all(|a| ["up", "down", "init", "main", "reit"].contains(a)),
+        "{actions:?}"
+    );
+    assert!(
+        got.iter()
+            .any(|r| r.change.target > Some(0.0) && r.change.prior_target > Some(0.0))
+    );
+    let fund = read("SPY").await;
+    assert!(fund.is_empty(), "{fund:?}");
+    taji_live::cell("yahoo", "equity", "ratings", "PASS");
+}
+
 /// AAPL's next expiry: calls and puts, quoted, its underlying priced.
 #[tokio::test]
 #[ignore = "reads Yahoo"]

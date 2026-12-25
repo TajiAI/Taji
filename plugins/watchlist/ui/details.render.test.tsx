@@ -3,6 +3,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Refused } from "@taji/plugin";
 import { fixture as kernel } from "@taji/plugin/test";
+import { setProviders } from "@taji/kit/link/forms";
+import { textOf } from "@taji/kit/test/text";
 import Details from "./Details";
 import { pick } from "./picked";
 
@@ -141,4 +143,21 @@ test("outside regular hours the headline is the session close beside the regular
   expect(ext).toContain(">+0.75<");
   expect(ext).toContain(">+0.33%<");
   expect(ext).toContain("Overnight");
+});
+
+test("the details name whose their figures are once, the quote's provider first and how late it is; a stat of another's says so in its tip", () => {
+  setProviders([{ id: "one", name: "One Data" }, { id: "two", name: "Two Data" }]);
+  const [first] = fixture.rows as Record<string, unknown>[];
+  const held = client({ node: { ...fixture, rows: [{ ...first, source: "one", refused: null, delayed: true, delay: { provider: "one", delay_s: 900 } }] } });
+  const sources = [{ column: "name", provider: "two" }, { column: "cusip", provider: "unseen" }, { column: "market_cap", provider: "one" }, { column: "pe", provider: "two" }, { column: "float", provider: "taji" }];
+  held.setQueryData(["read", `get/details?symbols=${encodeURIComponent("equity:AAPL")}`], { rows: [{ symbol: "AAPL", kind: "stock", name: "Apple Inc.", market_cap: "3000000000000", pe: "30", float: "1000000", sources }] });
+  const markup = render(held);
+  setProviders([]);
+  const mark = markup.match(/(<\w+ [^>]*data-eid="details.source".*?)<\/div>/s)![1]!;
+  expect(textOf(mark)).toBe("One Data, Two Data, and TajiD· Delayed 15m");
+  expect(markup.match(/class="chip delayed"/g)).toHaveLength(1);
+  const stat = (label: string) => markup.split(`>${label}</span>`)[1]!.split("</div>")[0]!;
+  expect(stat("Market capitalization")).not.toContain("data-tip");
+  expect(stat("Price to earnings Ratio (TTM)")).toContain('data-tip="Stated by Two Data"');
+  expect(stat("Shares float")).toContain('data-tip="Worked out by Taji"');
 });

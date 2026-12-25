@@ -5,6 +5,7 @@ import { Popover } from "@base-ui/react/popover";
 import { Search } from "lucide-react";
 import { useState } from "react";
 import Float from "@taji/kit/ui/Float";
+import { PopoverTrigger } from "@taji/kit/ui/Pop";
 
 const CURRENCIES: [string, string][] = [
   ["AUD", "Australian Dollar"],
@@ -33,14 +34,14 @@ export default function UnitLabel({ unit, shown }: { unit: string; shown: boolea
   const rows = CURRENCIES.filter(([code, words]) => code !== unit && (!q || code.toLowerCase().includes(q) || words.toLowerCase().includes(q)));
   return (
     <Popover.Root onOpenChange={(open) => !open && setFind("")}>
-      <Popover.Trigger className="axis-unit" data-eid="pane.unit" data-shown={shown} aria-label={`${unit}, Currency`} data-tip="Currency">
+      <PopoverTrigger className="axis-unit" data-eid="pane.unit" data-shown={shown} aria-label={`${unit}, Currency`} data-tip="Currency">
         <span className="row">
           <span>{unit}</span>
           <svg viewBox="0 0 7 5" width="7" height="5" aria-hidden>
             <path d="M1 1.25 3.5 3.75 6 1.25" fill="none" stroke="currentColor" strokeWidth="1.2" />
           </svg>
         </span>
-      </Popover.Trigger>
+      </PopoverTrigger>
       <Popover.Portal>
         <Popover.Positioner className="presets-layer" side="bottom" align="end" sideOffset={-1}>
           <Popover.Popup className="unitmenu" render={(props) => <Float {...props} />} data-eid="pane.unit.menu">

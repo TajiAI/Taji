@@ -1,28 +1,33 @@
 // The Financials pane (the toolbar's Financials, the details' sections menu and More financials open it): a
 // symbol's statements (a period's filing in a right drawer, Latest or As first reported), statistics, dividends,
-// earnings, segments and executives' pay.
+// earnings and its calls, what analysts expect, segments and executives' pay; a fund's holdings and dividends.
 import { Tabs } from "@base-ui/react/tabs";
-import { ChevronDown, ChevronRight, FileText, Search, Share } from "lucide-react";
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { named } from "@taji/kit/link/forms";
-import { rowsOf, type Filing } from "@taji/kit/filings/rows";
+import { ChevronRight, Search, Share } from "lucide-react";
+import { useMemo, useState } from "react";
+import { providersOf, rowsOf, type Filing } from "@taji/kit/filings/rows";
 import { Overlay, Viewer } from "./filings/Viewer";
 import { classOf, symbolsWord, textOf } from "@taji/kit/state/item";
-import { Unserved, useOverlay, useProduct, useRows, type DetailsRow, type PaneProps } from "@taji/plugin";
+import { Unserved, useDetails, useProduct, useProductEach, useRows, type PaneProps, type Product, type RowsBody } from "@taji/plugin";
 import { openPane } from "@taji/plugin/window";
 import Flip from "@taji/kit/ui/Flip";
 import Card from "@taji/kit/ui/Card";
 import TabBar from "@taji/kit/ui/TabBar";
 import PageHead from "@taji/kit/ui/PageHead";
-import { Chart, figure, hue, type Series, type Unit, Waterfall } from "@taji/kit/financials/Chart";
+import { Chart, type Series, Waterfall } from "@taji/kit/financials/Chart";
+import Dividends, { aheadAsk, paidAsk } from "./Dividends";
+import Earnings, { reportsAsk } from "./Earnings";
 import Empty from "./Empty";
 import Executives from "./Executives";
+import Foot from "./Foot";
+import Forecast, { analystAsk, ratingsAsk } from "./Forecast";
+import Holdings, { holdingsAsk, holdingsBy } from "./Holdings";
+import { Block, FinTable, PeriodPick, type Period } from "./parts";
 import "./financials.css";
-import Float from "@taji/kit/ui/Float";
-import { financialsOf, signedPct, statementOf, statisticsOf, type Basis, type Financials as FinancialsData, type Line, type Pair, type Restated, type Table, type Vintage } from "@taji/kit/financials/rows";
+import { statementOf, statisticsOf, type Basis, type Pair, type Table } from "@taji/kit/financials/rows";
 import IconAct from "@taji/kit/ui/IconAct";
 import { useScrollRegion } from "@taji/kit/ui/scrollRegion";
-import { TABS, type Tab } from "@taji/kit/financials/rows";
+import { FUND_TABS, TABS, type Tab } from "@taji/kit/financials/rows";
+import { isFund } from "@taji/kit/advanced/rows";
 import { subjectStore, usePaneSubject } from "./subject";
 
 const financialsSubject = subjectStore<{ item: string; tab: Tab }>(() => openPane("financials"));
@@ -37,28 +42,13 @@ const asked = (item: string, kind: string) => `${symbolsWord(item)}&kind=${kind}
 /** One `get/fundamentals` kind's read; `error` the refusal where it was refused. */
 export type Answer = { data: unknown; pending: boolean; error: Error | null };
 
-/** `symbol`'s financials off `get/fundamentals` (its income statement); `error` the refusal where it was refused. */
-export type Read = FinancialsData & { pending: boolean; error: Error | null };
+/** `item`'s income statement off `get/fundamentals` (null reads none); `error` the refusal where it was refused. */
+export type Read = { income: Pair | null; pending: boolean; error: Error | null };
 
-export function useFinancials(item: string): Read {
-  const answer = useProduct<unknown>("fundamentals", asked(item, "income"));
-  const read = useMemo(() => financialsOf(answer.data ?? null), [answer.data]);
-  return { ...read, pending: answer.pending, error: answer.error };
-}
-
-type Period = "annual" | "quarterly";
-
-/** The Annual | Quarterly segment. */
-export function PeriodPick({ period, onPeriod, eid }: { period: Period; onPeriod: (period: Period) => void; eid: string }) {
-  return (
-    <span className="fn-seg" role="radiogroup" aria-label="Period" data-eid={eid}>
-      {(["annual", "quarterly"] as const).map((one) => (
-        <button key={one} type="button" role="radio" aria-checked={period === one} onClick={() => onPeriod(one)}>
-          {one === "annual" ? "Annual" : "Quarterly"}
-        </button>
-      ))}
-    </span>
-  );
+export function useFinancials(item: string | null): Read {
+  const answer = useProduct<unknown>("fundamentals", item && asked(item, "income"));
+  const income = useMemo(() => statementOf(answer.data, "income"), [answer.data]);
+  return { income, pending: answer.pending, error: answer.error };
 }
 
 function usePeriod(): [Period, (period: Period) => void] {
@@ -80,167 +70,6 @@ export function performance(table: Table): Series[] {
 
 const chartOf = (table: Table): Series[] =>
   table.lines.filter((one) => one.color !== undefined && !one.group).map((one) => ({ name: one.name, color: one.color!, values: one.values.slice(0, table.periods.length), unit: one.unit }));
-
-/** A figure, naming its provider on hover (the window's tooltip, `packages/kit/shell/Tip.tsx`). */
-function Cell({ v, line, provider }: { v: number | null; line: Line; provider: string | null }) {
-  const tip = v !== null && provider ? `From ${named(provider)}` : undefined;
-  return (
-    <span data-tip={tip} data-tip-side={tip && "top"} data-eid={tip && "financials.cell"}>
-      {figure(v, line.unit)}
-    </span>
-  );
-}
-
-/** A filing's acceptance as its New York day. */
-const FILED = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "America/New_York" });
-
-const said = (word: string, one: Vintage, unit: Unit | undefined) => (
-  <span>
-    {word} <b>{figure(one.value, unit)}</b>, filed {FILED.format(one.known * 1000)}
-    {one.accession && <span className="fn-acc">Accession {one.accession}</span>}
-  </span>
-);
-
-/** A restated cell's note: the line as first reported and as restated, each with its filing. Above the cell where the
- *  table has room, else beside it, so it never covers the row below. */
-function Note({ restated, unit }: { restated: Restated; unit: Unit | undefined }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [at, setAt] = useState<"above" | "beside">();
-  useLayoutEffect(() => {
-    const note = ref.current!;
-    const top = note.closest(".fn-td")!.getBoundingClientRect().top - note.closest(".fn-table")!.getBoundingClientRect().top;
-    setAt(top >= note.offsetHeight + 8 ? "above" : "beside");
-  }, []);
-  return (
-    <Float ref={ref} className="fn-note" role="tooltip" data-at={at} data-eid="financials.restated">
-      {said("First reported", restated.first, unit)}
-      {said("Restated", restated.latest, unit)}
-    </Float>
-  );
-}
-
-/** The statement table: Metrics and its currency, a column per period (and the last column), highlighted rows
- *  for the charted lines with their YoY growth under them, chevron rows that open their parts; a restated cell's dot
- *  opens its note, and `onFiling` a document icon on each period head naming its filing. */
-export function FinTable({ table, eid, label, tinted = true, onFiling, pending }: { table: Table; eid: string; label: string; tinted?: boolean; onFiling?: (i: number) => void; pending?: boolean }) {
-  const [open, setOpen] = useState<Set<string>>(new Set());
-  const [note, setNote] = useState<string | null>(null);
-  const box = useRef<HTMLDivElement>(null);
-  // An open note closes on Esc and on a press outside it (its dot toggles it).
-  useOverlay(() => setNote(null), note !== null);
-  useEffect(() => {
-    if (note === null) return;
-    const away = (event: PointerEvent) => {
-      if (!(event.target as Element).closest(".fn-note, .fn-restated")) setNote(null);
-    };
-    document.addEventListener("pointerdown", away, { capture: true });
-    return () => document.removeEventListener("pointerdown", away, { capture: true });
-  }, [note]);
-  // A table opens on its latest periods, the earlier ones scrolled off to the left.
-  const opened = useRef<Table | null>(null);
-  useLayoutEffect(() => {
-    if (opened.current === table || !box.current) return;
-    opened.current = table;
-    box.current.scrollLeft = box.current.scrollWidth;
-  });
-  const cols = table.periods.length + (table.last ? 1 : 0);
-  const row = (line: Line, depth: number): ReactNode => {
-    if (line.group)
-      return (
-        <div key={line.name} className="fn-tr fn-group" role="row">
-          <span className="fn-th" role="rowheader">
-            {line.name}
-          </span>
-          {Array.from({ length: cols }, (_, i) => (
-            <span key={i} role="cell" />
-          ))}
-        </div>
-      );
-    const lit = tinted && line.color !== undefined;
-    const yoy = line.growth ?? null;
-    const opened = open.has(line.name);
-    return (
-      <Fragment key={line.name}>
-        <div className="fn-tr" role="row" data-lit={lit || undefined} data-grow={yoy ? true : undefined} style={lit ? { ["--bar" as string]: hue(line.color!) } : undefined}>
-          <span className="fn-th" role="rowheader" style={{ paddingLeft: 16 + depth * 16 }}>
-            {line.children ? (
-              <button
-                type="button"
-                className="fn-open"
-                aria-expanded={opened}
-                onClick={() => setOpen((was) => new Set(was.has(line.name) ? [...was].filter((one) => one !== line.name) : [...was, line.name]))}
-              >
-                {opened ? <ChevronDown size={14} strokeWidth={1.75} /> : <ChevronRight size={14} strokeWidth={1.75} />}
-                <span className="fn-name">{line.name}</span>
-              </button>
-            ) : (
-              <span className="fn-name">{line.name}</span>
-            )}
-            {yoy && <em>YoY growth</em>}
-          </span>
-          {Array.from({ length: cols }, (_, i) => {
-            const was = line.restated?.[i];
-            const key = `${line.name}|${table.periods[i] ?? table.last}`;
-            return (
-              <span key={i} className="fn-td" role="cell">
-                <span className="fn-cell">
-                  {was && (
-                    <button type="button" className="fn-restated" aria-label={`Restated: ${line.name} ${table.periods[i] ?? table.last}`} aria-expanded={note === key} onClick={() => setNote(note === key ? null : key)} />
-                  )}
-                  <Cell v={line.values[i] ?? null} line={line} provider={line.providers?.[i] ?? null} />
-                </span>
-                {yoy && i < table.periods.length && <em className={yoy[i] === null ? undefined : yoy[i]! >= 0 ? "fn-up" : "fn-down"}>{signedPct(yoy[i] ?? null)}</em>}
-                {was && note === key && <Note restated={was} unit={line.unit} />}
-              </span>
-            );
-          })}
-        </div>
-        {opened && line.children?.map((child) => row(child, depth + 1))}
-      </Fragment>
-    );
-  };
-  return (
-    <div ref={box} className="fn-table" role="table" tabIndex={0} aria-label={label} data-eid={eid} data-pending={pending || undefined} style={{ ["--cols" as string]: cols }}>
-      <div className="fn-tr fn-thead" role="row">
-        <span className="fn-th" role="columnheader">
-          <span>Metrics</span>
-          <span>{pending ? null : `Currency: ${table.currency ?? "USD"}`}</span>
-        </span>
-        {table.periods.map((period, i) => (
-          <span key={period} className="fn-td" role="columnheader">
-            <span>
-              {onFiling && table.accessions?.[i] && (
-                <button type="button" className="fn-doc" aria-label={`${period} filing`} data-eid="financials.filing" onClick={() => onFiling(i)}>
-                  <FileText size={14} strokeWidth={1.75} />
-                </button>
-              )}
-              {period}
-            </span>
-            {table.ends && <em>{table.ends[i]}</em>}
-          </span>
-        ))}
-        {table.last && (
-          <span className="fn-td" role="columnheader">
-            {table.last}
-          </span>
-        )}
-      </div>
-      {table.lines.map((line) => row(line, 0))}
-    </div>
-  );
-}
-
-function Block({ title, period, onPeriod, eid, pending, children }: { title: string; period?: Period; onPeriod?: (period: Period) => void; eid: string; pending?: boolean; children: ReactNode }) {
-  return (
-    <Card className="fn-block" data-eid={eid} data-pending={pending || undefined}>
-      <div className="fn-block-head">
-        <h3>{title}</h3>
-        {period && onPeriod && <PeriodPick period={period} onPeriod={onPeriod} eid={`${eid}.period`} />}
-      </div>
-      {children}
-    </Card>
-  );
-}
 
 /** The Overview's section head: its title, Statements' door, and its line. */
 const OverviewHead = ({ onTab }: { onTab: (tab: Tab) => void }) => (
@@ -339,7 +168,7 @@ const FIRST_NEEDS = "As first reported needs SEC EDGAR's vintages";
 function Statements({ answer, statement, onStatement, item }: { answer: Answer; statement: Statement; onStatement: (one: Statement) => void; item: string }) {
   const [period, setPeriod] = usePeriod();
   const [basis, setBasis] = useState<Basis>("latest");
-  const [filing, setFiling] = useState<{ date: string; accession: string } | null>(null);
+  const [filing, setFiling] = useState<{ item: string; date: string; accession: string } | null>(null);
   const pair = useMemo(() => statementOf(answer.data, statement, basis), [answer.data, statement, basis]);
   const table = pair?.[period];
   const subrow = (
@@ -378,11 +207,11 @@ function Statements({ answer, statement, onStatement, item }: { answer: Answer; 
   return (
     <>
       <Card className="fn-chart-card">
-        <Chart key={`${statement}${period}`} periods={table.periods} series={chartOf(table)} eid="financials.chart" />
+        <Chart key={`${item}${statement}${period}`} periods={table.periods} series={chartOf(table)} eid="financials.chart" />
       </Card>
       {subrow}
-      <FinTable key={statement} table={table} eid={`financials.table.${statement}`} label={STATEMENTS.find(([id]) => id === statement)![1]} onFiling={(i) => setFiling({ date: table.dates![i]!, accession: table.accessions![i]! })} />
-      {filing && <PeriodFiling key={filing.date} item={item} date={filing.date} accession={filing.accession} onClose={() => setFiling(null)} />}
+      <FinTable key={statement} table={table} eid={`financials.table.${statement}`} label={STATEMENTS.find(([id]) => id === statement)![1]} onFiling={(i) => setFiling({ item, date: table.dates![i]!, accession: table.accessions![i]! })} />
+      {filing?.item === item && <PeriodFiling key={filing.date} item={item} date={filing.date} accession={filing.accession} onClose={() => setFiling(null)} />}
     </>
   );
 }
@@ -402,15 +231,18 @@ function OverviewOf({ item, answer, onTab }: { item: string; answer: Answer; onT
 }
 
 /** One tab's content over the answer to its `kindOf` read: what the kernel served, else the empty state. */
-export function Body({ item, answer, tab, statement, onStatement, onTab }: { item: string; answer: Answer; tab: Tab; statement: Statement; onStatement: (one: Statement) => void; onTab: (tab: Tab) => void }) {
+export function Body({ item, chart = null, answer, tab, statement, onStatement, onTab }: { item: string; chart?: string | null; answer: Answer; tab: Tab; statement: Statement; onStatement: (one: Statement) => void; onTab: (tab: Tab) => void }) {
   if (tab === "Statements") return <Statements answer={answer} statement={statement} onStatement={onStatement} item={item} />;
+  if (tab === "Dividends") return <Dividends key={item} item={item} />;
+  if (tab === "Earnings") return <Earnings key={item} item={item} />;
+  if (tab === "Forecast") return <Forecast item={item} />;
+  if (tab === "Holdings") return <Holdings item={item} chart={chart} />;
   if (tab === "Executives") return <Executives item={item} />;
   if (answer.pending && tab === "Overview") return <OverviewFrame onTab={onTab} />;
   if (answer.pending && tab === "Statistics") return <FinTable table={{ periods: [], last: "Current", lines: [] }} eid="financials.table.statistics" label="Statistics" tinted={false} pending />;
   if (answer.pending) return null;
   if (tab === "Overview") return <OverviewOf item={item} answer={answer} onTab={onTab} />;
   if (tab === "Statistics") return <Statistics item={item} answer={answer} />;
-  if (tab === "Dividends") return <Unserved label={tab} eid="financials.unserved" />;
   return <Empty item={item} label={tab} eid="financials.unserved" />;
 }
 
@@ -435,15 +267,35 @@ export function FinancialsPane({ chart }: PaneProps) {
       </div>
     );
   }
-  return <Financials item={item} tab={tab} onTab={onTab} />;
+  return <Financials item={item} chart={chart} tab={tab} onTab={onTab} />;
 }
 
-export default function Financials({ item, tab, onTab }: { item: string; tab: Tab; onTab?: (next: Tab) => void }) {
+/** The reads a tab draws, whose providers its foot names together; `kind` its statements' (`kindOf`). */
+function readsOf(tab: Tab, kind: string | null, item: string): { product: Product; query: string }[] {
+  const symbols = symbolsWord(item);
+  if (kind) return [{ product: "fundamentals", query: asked(item, kind) }];
+  if (tab === "Holdings") return [{ product: "constituents", query: holdingsAsk(item) }];
+  if (tab === "Dividends") return [paidAsk(item), aheadAsk(item)].map((query) => ({ product: "corporate_actions", query }));
+  if (tab === "Earnings") return [{ product: "earnings", query: reportsAsk(item) }, { product: "transcripts", query: symbols }];
+  if (tab === "Forecast") return [{ product: "estimates", query: symbols }, { product: "ratings", query: ratingsAsk(item) }, { product: "fundamentals", query: analystAsk(item) }];
+  if (tab === "Executives") return [{ product: "executive_comp", query: symbols }];
+  return [];
+}
+
+/** `wanted` is the tab asked for: one the symbol lacks, a fund's Statements or a company's Holdings, shows its first. */
+export default function Financials({ item, chart = null, tab: wanted, onTab }: { item: string; chart?: string | null; tab: Tab; onTab?: (next: Tab) => void }) {
   const symbol = textOf(item);
+  const about = useDetails(item).data;
+  const tabs: readonly Tab[] = isFund(about?.kind) ? FUND_TABS : TABS;
+  const tab = tabs.includes(wanted) ? wanted : tabs[0]!;
   const [statement, setStatement] = useState<Statement>("income");
   const kind = kindOf(tab, statement);
   const answer = useProduct<unknown>("fundamentals", kind && asked(item, kind));
-  const name = useProduct<DetailsRow | null>("details", symbolsWord(item)).data?.name ?? symbol;
+  const reads = readsOf(tab, kind, item);
+  const served = useProductEach<RowsBody>(reads)
+    .map(({ data }, i) => ({ product: reads[i]!.product, by: providersOf(tab === "Holdings" ? holdingsBy(data) : data) }))
+    .filter(({ by }) => by.length);
+  const name = about?.name ?? symbol;
   const pickTab = onTab ?? ((next: Tab) => showFinancials(item, next));
   const bodyScroll = useScrollRegion(`${symbol} ${tab.toLowerCase()}`);
   return (
@@ -453,7 +305,7 @@ export default function Financials({ item, tab, onTab }: { item: string; tab: Ta
         <IconAct label="Search metrics" eid="financials.search" icon={Search} tip="Search metrics: not in Taji yet" disabled />
         <Tabs.Root value={tab} onValueChange={(next) => pickTab(next as Tab)}>
           <TabBar
-            tabs={TABS.map((one) => ({ value: one, name: one, eid: `financials.tab.${one.toLowerCase()}` }))}
+            tabs={tabs.map((one) => ({ value: one, name: one, eid: `financials.tab.${one.toLowerCase()}` }))}
             value={tab}
             label="Financials"
             eid="financials.tabs"
@@ -462,8 +314,9 @@ export default function Financials({ item, tab, onTab }: { item: string; tab: Ta
         <IconAct className="fn-share" label="Share" eid="financials.share" icon={Share} tip="Share: Taji hosts no page to share" disabled />
       </div>
       <div className="fn-body" key={tab} {...bodyScroll}>
-        <Body item={item} answer={answer} tab={tab} statement={statement} onStatement={setStatement} onTab={pickTab} />
+        <Body item={item} chart={chart} answer={answer} tab={tab} statement={statement} onStatement={setStatement} onTab={pickTab} />
       </div>
+      <Foot eid="financials.source" product={served[0]?.product ?? "fundamentals"} item={item} by={served.flatMap(({ by }) => by)} />
     </div>
   );
 }

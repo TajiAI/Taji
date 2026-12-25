@@ -59,7 +59,7 @@ test("the + snaps an order price on the tick at that price, not at the last's: a
 });
 
 /** `useChartOrders` on `item` as the chart renders it, on the paper stage with no account picked (the router's). */
-function chartOrders(item: string, spec: Spec, last: number, link: Link = { state: "on", heard: null, stale: false }) {
+function chartOrders(item: string, spec: Spec, last: number | null, link: Link = { state: "on", heard: null, stale: false }) {
   const client = new QueryClient();
   client.setQueryData(["read", "ui"], { stage: "paper" });
   client.setQueryData(["read", "link"], { accounts: [] });
@@ -120,9 +120,32 @@ test("a limit key with the pointer off the price pane opens at the side's natura
   const at = scale(180.1, 186.4);
   const off = plusAt({ py: null, held: null, lastY: at(185.22) }, at, inPrice, ON, EQUITY, DIGITS);
   const book = { bid: 185.12, ask: 185.14, trade: { price: 185.3 } };
-  expect([limitAt(off, book, "Buy"), limitAt(off, book, "Sell")]).toEqual([185.14, 185.12]);
-  expect(limitAt(off, { bid: null, ask: null, trade: { price: 185.3 } }, "Buy")).toBe(185.3);
-  expect(limitAt(off, { bid: null, ask: null, trade: null }, "Buy")).toBe(185.22);
+  expect([limitAt(off, book, "Buy", 185.22), limitAt(off, book, "Sell", 185.22)]).toEqual([185.14, 185.12]);
+  expect(limitAt(off, { bid: null, ask: null, trade: { price: 185.3 } }, "Buy", null)).toBe(185.3);
+  expect(limitAt(off, { bid: null, ask: null, trade: null }, "Buy", 185.22)).toBe(185.22);
+  // While the last is not known, no quote is no price.
+  expect(limitAt(off, { bid: null, ask: null, trade: null }, "Buy", null)).toBeNull();
   const typed = plusAt({ py: at(183.12), held: null, lastY: at(185.22) }, at, inPrice, ON, EQUITY, DIGITS);
-  expect(limitAt(typed, book, "Buy")).toBe(183.12);
+  expect(limitAt(typed, book, "Buy", null)).toBe(183.12);
+});
+
+test("while the last is not known a row names no side, waits and posts nothing; an order with its own side and price goes, stating no old price", async () => {
+  const posts: Record<string, unknown>[] = [];
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    if (!String(url).endsWith("/route")) posts.push(JSON.parse(String(init.body)));
+    return new Response(JSON.stringify(String(url).endsWith("/route") ? { account: "taji_sim" } : {}), { status: 200 });
+  }) as typeof fetch;
+  const orders = chartOrders("equity:AAPL", { ...EQUITY, trades_as: { Equity: { symbol: "AAPL" } } }, null);
+  expect(orders.wait).toBe("The last price is still loading");
+  expect(orders.kinds.map((kind) => orders.word(kind, 103))).toEqual(["1 AAPL @ 103.00 limit", "1 AAPL @ 103.00 stop"]);
+  expect(await orders.order("limit", 103)).toBe("Not sent: The last price is still loading");
+  // ⇧T with no quote: no price of its own.
+  expect(await orders.order("market", null, "Buy", "none")).toBe("Not sent: The last price is still loading");
+  expect(posts).toEqual([]);
+  expect(await orders.order("market", 105.1, "Buy", "none")).toBeNull();
+  expect(await orders.order("limit", 104.5, "Buy", "none")).toBeNull();
+  expect(posts).toMatchObject([
+    { price: "105.10", spot: "105.10", side: "buy", order_type: "market" },
+    { price: "104.50", spot: "104.50", side: "buy", order_type: "limit" },
+  ]);
 });

@@ -55,7 +55,7 @@ test("a 401 token answer returns a phone to /app/; another 401, a 404 or the win
   globalThis.fetch = (async () => answer.clone()) as unknown as typeof fetch;
   try {
     at("taji.tail-test.ts.net");
-    await expect(read("desks")).rejects.toThrow("401");
+    await expect(read("desks")).rejects.toMatchObject({ status: 401 });
     expect(replaced).toEqual(["/app/"]);
     replaced.length = 0;
     expect((await verb("ui/quit", {})).status).toBe(401);
@@ -63,7 +63,7 @@ test("a 401 token answer returns a phone to /app/; another 401, a 404 or the win
 
     replaced.length = 0;
     answer = Response.json({ error: "unauthorized" }, { status: 401 });
-    await expect(read("desks")).rejects.toThrow("401");
+    await expect(read("desks")).rejects.toMatchObject({ status: 401 });
     answer = Response.json({ error: "token" }, { status: 404 });
     await verb("ui/quit", {});
     at("localhost");

@@ -15,6 +15,9 @@ export type Earning = {
   item: string;
   name: string | null;
   primary: boolean;
+  /** The company's own year and period (`Q3`) the report covers; null where no provider states them. */
+  fiscalYear: number | null;
+  fiscalPeriod: string | null;
   epsEstimate: number | null;
   epsActual: number | null;
   /** The kernel's `eps_surprise` (actual less estimate) and `eps_surprise_pct` (of the estimate's magnitude); null where either is. */
@@ -29,13 +32,27 @@ export type Earning = {
   revenueSurprisePct: number | null;
 };
 
-export type Dividend = { date: string; symbol: string; item: string; name: string | null; primary: boolean; amount: number; paid: string | null; yield: number | null };
+/** A cash dividend by its ex-date (`date`), `amount` a share in `currency`. */
+export type Dividend = {
+  date: string;
+  symbol: string;
+  item: string;
+  name: string | null;
+  primary: boolean;
+  amount: number;
+  currency: string | null;
+  paid: string | null;
+  recorded: string | null;
+  declared: string | null;
+  yield: number | null;
+};
 /** A Dividends tab row: a cash dividend, or a split on its ex-date (`split` its label, `amount` null). */
 export type Payout = Omit<Dividend, "amount"> & { amount: number | null; split: string | null };
 
 type Row = Record<string, unknown>;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v : null);
+const dayOf = (v: unknown): string | null => (typeof v === "string" && DATE.test(v) ? v : null);
 
 function rowsOf<T>(answer: unknown, one: (row: Row) => T | null): T[] | null {
   const rows = (answer as { rows?: unknown } | null)?.rows;
@@ -47,7 +64,7 @@ function rowsOf<T>(answer: unknown, one: (row: Row) => T | null): T[] | null {
   return out.length ? out : null;
 }
 
-/** A `get/earnings` answer's quarters (each row `{symbol, item, name, primary, report_date, timing, eps_estimate, eps_actual, eps_surprise, eps_surprise_pct, revenue_estimate, revenue_actual, revenue_surprise, revenue_surprise_pct}`, `timing` `bmo` or `amc`); null when none. */
+/** A `get/earnings` answer's quarters (each row `{symbol, item, name, primary, report_date, timing, fiscal_year, fiscal_period, eps_estimate, eps_actual, eps_surprise, eps_surprise_pct, revenue_estimate, revenue_actual, revenue_surprise, revenue_surprise_pct}`, `timing` `bmo` or `amc`); null when none. */
 export function earningsOf(answer: unknown): Earning[] | null {
   return rowsOf(answer, (row) => {
     const symbol = str(row.symbol);
@@ -61,6 +78,8 @@ export function earningsOf(answer: unknown): Earning[] | null {
       item,
       name: str(row.name),
       primary: row.primary === true,
+      fiscalYear: typeof row.fiscal_year === "number" ? row.fiscal_year : null,
+      fiscalPeriod: str(row.fiscal_period),
       epsEstimate: decimalNumber(row.eps_estimate),
       epsActual: decimalNumber(row.eps_actual),
       epsSurprise: decimalNumber(row.eps_surprise),
@@ -74,7 +93,10 @@ export function earningsOf(answer: unknown): Earning[] | null {
   });
 }
 
-/** A `get/corporate_actions` answer's cash dividends (ISO 15022 `caev` `DVCA`: `ex_date`, `pay_date`, `amount`, `name`, `primary`); null when none. */
+/** Whether `row` is still to report: no EPS yet, and dated `today` or on. */
+export const isAhead = (row: Earning, today: string): boolean => row.epsActual === null && row.date >= today;
+
+/** A `get/corporate_actions` answer's cash dividends (ISO 15022 `caev` `DVCA`: `ex_date`, `pay_date`, `record_date`, `announce_date`, `amount`, `currency`, `name`, `primary`); null when none. */
 export function dividendsOf(answer: unknown): Dividend[] | null {
   return rowsOf(answer, (row) => {
     const symbol = str(row.symbol);
@@ -82,14 +104,25 @@ export function dividendsOf(answer: unknown): Dividend[] | null {
     const date = str(row.ex_date);
     const amount = decimalNumber(row.amount);
     if (row.caev !== "DVCA" || !symbol || !item || !date || !DATE.test(date) || amount === null) return null;
-    const paid = str(row.pay_date);
-    return { date, symbol, item, name: str(row.name), primary: row.primary === true, amount, paid: paid && DATE.test(paid) ? paid : null, yield: null };
+    return {
+      date,
+      symbol,
+      item,
+      name: str(row.name),
+      primary: row.primary === true,
+      amount,
+      currency: str(row.currency),
+      paid: dayOf(row.pay_date),
+      recorded: dayOf(row.record_date),
+      declared: dayOf(row.announce_date),
+      yield: null,
+    };
   });
 }
 
 /** `split` as a Dividends tab row, `to` new shares for `from` old: `Split 4-for-1`, a reverse one `Split 1-for-10`. */
 export function splitRow(split: Split): Payout {
-  return { date: split.date, symbol: split.symbol, item: split.item, name: split.name, primary: split.primary, amount: null, paid: null, yield: null, split: `Split ${split.to}-for-${split.from}` };
+  return { date: split.date, symbol: split.symbol, item: split.item, name: split.name, primary: split.primary, amount: null, currency: null, paid: null, recorded: null, declared: null, yield: null, split: `Split ${split.to}-for-${split.from}` };
 }
 
 export type Ipo = {
@@ -194,7 +227,7 @@ export function economicOf(answer: unknown): Economic[] | null {
 export const nextRelease = (rows: Economic[], now: number): number => Math.min(...rows.flatMap((row) => (row.timeUtc !== null && row.timeUtc * 1000 > now ? [row.timeUtc] : [])));
 
 /** `n` in its `unit` as the calendar writes it: `0.6%`, `29K` (thousands), `218K` (a count), `-59.6B` (USD millions);
- *  with no unit (the provider's figures, whose scale the provider never states) exactly as stated. */
+ *  with no unit (its provider does not say one) as stated, from 10,000 as a count. */
 export function economicText(n: number | null, unit: string | null, decimals: number | null): string | null {
   if (n === null) return null;
   const short = (v: number) => {
@@ -209,7 +242,7 @@ export function economicText(n: number | null, unit: string | null, decimals: nu
     case "usd_millions":
       return short(n * 1e6);
     case null:
-      return String(n);
+      return Math.abs(n) < 1e4 ? String(n) : short(n);
     default:
       return short(n);
   }

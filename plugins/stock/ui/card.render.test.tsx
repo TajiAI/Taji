@@ -270,6 +270,11 @@ test("the distribution's key names each bar colour drawn and the base", () => {
   expect(markup).toContain("dist-lo");
   expect(markup).toContain("dist-hi");
   expect(text(markup)).toContain("below entry at or above entry each session open");
+  // Several symbols: no base binned, so none outlined or named in the key; its rate stays in the line below.
+  const several = drawn({ ...FILM, base: [], below: 0, above: 0 });
+  expect(several).not.toContain("dist-base");
+  expect(several).not.toContain("dist-key-base");
+  expect(several.match(/class="dist-bar /g)).toHaveLength(FILM.counts.length);
 });
 
 test("the bars' colours are their own, never a hit's or a miss's: no series colour the head's dots or the days' lines wear", () => {
@@ -320,6 +325,20 @@ test("bins all above zero draw no entry line nor a below-entry key; under the fl
 
 test("a card with no props, or props of neither form, is one line saying so", () => {
   for (const props of [undefined, null, { columns: [] }]) expect(text(shown(props)).trim()).toBe("No study or product chosen for this card.");
+});
+
+test("a card over a table draws the table above it, before its study is read; a part of the card draws none", () => {
+  const { rows, columns } = { rows: [{ symbol: "equity:QRV", cells: [{ value: 9.8, provider: "yahoo", at_utc: 1_783_026_000 }] }], columns: [{ name: "pe", label: "P/E", unit: "ratio", how: "", origin: null }] };
+  const table = { id: "t1", title: "Cheap names", computed_utc: 1_783_026_000, columns, rows, filtered: 0, gaps: [], assumed: [], reading: null };
+  const seeded = { "desk/d/tables/t1": table };
+  const waiting = shown({ study: ABOVE.id, table: "t1" }, seeded);
+  expect(text(waiting)).toContain("QRV");
+  expect(waiting.indexOf('data-eid="stock.table"')).toBeLessThan(waiting.indexOf('data-eid="stock.card.pending"'));
+  const whole = shown({ study: ABOVE.id, table: "t1" }, { ...seeded, [`desk/d/studies/${ABOVE.id}`]: ABOVE });
+  expect(whole.indexOf('data-eid="stock.table"')).toBeGreaterThan(-1);
+  expect(whole.indexOf('data-eid="stock.table"')).toBeLessThan(whole.indexOf('data-eid="stock.card"'));
+  const part = shown({ study: ABOVE.id, table: "t1", part: "distribution" }, { ...seeded, [`desk/d/studies/${ABOVE.id}`]: ABOVE });
+  expect(part).not.toContain('data-eid="stock.table"');
 });
 
 test("a study card's props keep the table it was run over", () => {
@@ -387,13 +406,16 @@ test("a study the kernel refuses is worded by its reason alone, no status or cod
   expect(markup).toMatch(/data-eid="stock.card.said">Stored by an older Taji: run it again</);
 });
 
-test("the product form draws the last row's columns, a null empty, its source and time on focus", () => {
+test("the product form draws the latest row's columns, whichever end it is served at, a null empty, its source and time on focus", () => {
   const body = { rows: [{ ts_utc: 1_790_000_000, knowable_utc: 1_790_000_060, iv_rank: 31, implied_move: null }, { ts_utc: 1_790_086_400, knowable_utc: 1_790_086_460, iv_rank: 42.5, implied_move: null }], provider: "cboe", lapsed: null, lost: 0 };
   const markup = shown({ product: "statistics", words: { symbols: "equity:AAPL" }, columns: ["iv_rank", "implied_move"] }, { "get/statistics?symbols=equity%3AAAPL": body });
   expect(markup).toContain("<dd tabindex=\"0\"");
   expect(text(markup)).toContain("iv_rank 42.5");
   expect(markup).toMatch(/<dt>implied_move<\/dt><dd[^>]*><\/dd>/);
   expect(markup).toMatch(/data-tip="cboe · as of [^"]+ · knowable [^"]+"/);
+  // Filings are served newest first.
+  const filings = { rows: [{ knowable_utc: 1_790_086_460, form: "8-K" }, { knowable_utc: 1_790_000_060, form: "10-Q" }], provider: "edgar", lapsed: null, lost: 0 };
+  expect(text(shown({ product: "filings", words: { symbols: "equity:AAPL" }, columns: ["form"] }, { "get/filings?symbols=equity%3AAAPL": filings }))).toContain("form 8-K");
 });
 
 test("the product form's row the kernel marks delayed carries its D with how late; a live row, none", () => {

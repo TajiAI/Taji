@@ -1,24 +1,28 @@
 // A desk's chat session and its assistant-ui external-store runtime (`<Chat deskId>`), mounted in `Frame` whenever a
 // desk is open so the session, its `/ws/agent` frames subscription, the transcript fold (`transcript.ts`), the queue,
-// and the `pagehide` stop live above the conversation surface (`Agent.tsx`).
-import { AssistantRuntimeProvider, MessageNotSentError, useExternalStoreRuntime, type AppendMessage, type AssistantRuntime, type QuoteInfo, type TriggerItem } from "@assistant-ui/react";
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type Dispatch, type PropsWithChildren, type SetStateAction } from "react";
+// and the `pagehide` stop live above the conversation surface (`Agent.tsx`). A frame folded in renders this provider and
+// the message it lands in: what no token changes is `useChat`, one object until some of it moves, the transcript itself
+// `useTranscript`, and the kit's thread takes its messages only while it is on screen (`setDrawn`).
+import { AssistantRuntimeProvider, MessageNotSentError, useExternalStoreRuntime, type AppendMessage, type AssistantRuntime, type QuoteInfo, type ThreadMessageLike, type TriggerItem } from "@assistant-ui/react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type Dispatch, type PropsWithChildren, type SetStateAction } from "react";
 import { textOf } from "@taji/kit/state/item";
 import { decimalsOf, fmtPrice, orderTick, precision, specOf, type WireSpec } from "@taji/kit/chart/instrument";
-import { useSaid, type SaidValue } from "@taji/kit/ui/Said";
+import Said, { useSaid, type SaidValue } from "@taji/kit/ui/Said";
 import { useCompact } from "@taji/kit/shell/compact";
 import { useLink } from "@taji/kit/state/link";
-import { agentFrames, useItems } from "@taji/plugin/host";
+import { useItems } from "@taji/plugin/host";
 import type { LayoutNode } from "@taji/kit/shell/layout";
 import { getProduct, invalidate, keep, onFrame, read, useNode, verb, verbOnLeave, type Product } from "@taji/plugin";
-import { contentOf, EMPTY, fold, follow as followed, lastPick, live, messages, questionAt, retired, said, type Mention, type Option, type Picture, type Phase, type Queued, type Started, type Tool, type Transcript } from "./transcript";
+import { contentOf, EMPTY, follow as followed, lastPick, live, messages, pend, pends, questionAt, retired, said, taken, unpend, type Mention, type Option, type Picture, type Phase, type Queued, type Started, type Tool, type Transcript } from "./transcript";
+import { followChat } from "./stream";
+import { answered, publishDrawing, useDrawn } from "./drawing";
 import { commandOf, commandText, ComposerLayer, drawnComposer, fromDataUrl, MENTIONS_MAX, ownSets, perform, pluginWords, Pictures, picturesOf, quoted, refusal, slashItems, toFile, type Own, type Run } from "./composer";
 import type { PluginRow } from "../shell/installed";
-import { focusedPaneOf, refusedLine } from "../shell/layout";
+import { focusedPaneOf, refusedLine, wordOf } from "../shell/layout";
 import { productOf } from "../shell/Fault";
 import { keepPick, keptConfig, type Config, type Sets } from "./Options";
 import { AGENT_KEY, chatsOf, chosenAgent, useChats, type ChatAsk } from "./chats";
-import { draftOf, keepDraft, onDrafts, useDraftText } from "./drafts";
+import { draftOf, keepDraft, leaveBack, onDrafts, takeBack, useDraftText, type Back } from "./drafts";
 import type { components } from "@taji/wire";
 
 export type Agent = {
@@ -123,7 +127,7 @@ export function signalOf(deskId: string, layout: LayoutNode, chips: Chip[], item
 }
 
 /** A chip's node as the agent gets it: compact JSON, cut at `cap` bytes with where the rest is. A `get/<product>` read is
- *  decoded as the window reads it (details' Arrow its flat row), never parsed as JSON off the wire. */
+ *  decoded as the window reads it, never parsed as JSON off the wire. */
 export async function mentionText(path: string, cap = MENTION_MAX): Promise<string> {
   const [at, query = ""] = path.split("?") as [string, string?];
   const node = at.startsWith("get/") ? getProduct(at.slice(4) as Product, query) : read(path);
@@ -156,6 +160,16 @@ const text = (message: AppendMessage) => {
 };
 
 const pictures = new Pictures();
+const NO_CONFIG: Config = [];
+const NO_THREAD: ThreadMessageLike[] = [];
+/** The kit keeps a message's conversion only while this is the same function. */
+const convertMessage = (message: ThreadMessageLike) => message;
+
+/** A question from its press until the kernel has it. `message` is the kit's own, which a refusal returns to the composer; a Retry has none. */
+type Asked = { id: number; message: AppendMessage | null; words: string; chips: Chip[]; images: Picture[]; deskId: string | null };
+
+/** What of the transcript no token changes; `empty` with no question sent either. */
+export type ChatFacts = Omit<Transcript, "items" | "pending"> & { empty: boolean };
 
 export type ChatState = {
   deskId: string | null;
@@ -165,7 +179,13 @@ export type ChatState = {
   name: (id: string) => string;
   phase: Phase;
   setPhase: Dispatch<SetStateAction<Phase>>;
-  chat: Transcript;
+  chat: ChatFacts;
+  /** Stop pressed, and the turn not ended yet. */
+  stopping: boolean;
+  /** Stops the turn: its queued messages come back to the composer. */
+  stop: () => Promise<void>;
+  /** Told by the surface whether its thread is on screen: until it is, the kit's thread stays as it last was. */
+  setDrawn: (drawn: boolean) => void;
   session: string | null;
   config: Config;
   /** Starts the desk's chat unless one is starting or open: the surface on show, a composer's Send. */
@@ -217,6 +237,32 @@ export function useChat(): ChatState {
   return value;
 }
 
+const TranscriptContext = createContext<Transcript>(EMPTY);
+/** The chat's whole transcript, a new one each frame folded in. */
+export const useTranscript = () => useContext(TranscriptContext);
+
+/** `acts` under one identity for the component's life, each call the last render's. */
+function useActs<T extends Record<string, (...args: never[]) => unknown>>(acts: T): T {
+  const latest = useRef(acts);
+  latest.current = acts;
+  return useState(() => Object.fromEntries(Object.keys(acts).map((name) => [name, (...args: never[]) => latest.current[name]!(...args)])) as T)[0];
+}
+
+/** Says the desk's drawing as it starts, then its title as its answer opens: once each, however it grows between. */
+function DrawingSaid({ deskId }: { deskId: string }) {
+  const drawing = useDrawn(deskId);
+  const [said, say] = useSaid();
+  const last = useRef(drawing);
+  useEffect(() => {
+    const was = last.current;
+    last.current = drawing;
+    if (was?.call === drawing?.call) return;
+    const word = (one: { title: string | null }) => one.title ?? wordOf("taji.view");
+    say([was && answered(was.call) && word(was), drawing && `Drawing ${word(drawing)}`].filter(Boolean).join(". "));
+  }, [drawing, say]);
+  return <Said className="said-unseen" data-eid="agent.drawing.said" said={said} />;
+}
+
 export function Chat({
   deskId,
   chart = null,
@@ -249,24 +295,31 @@ export function Chat({
   const playbooks = useNode<Playbook[]>(deskId ? `desk/${deskId}/playbooks` : null).data;
   const [phase, setPhase] = useState<Phase>({ at: "pick" });
   const [chat, setChat] = useState<Transcript>(EMPTY);
+  const [drawn, setDrawn] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  if (stopping && !chat.busy) setStopping(false);
   const [history, setHistory] = useState(false);
   const chatsPath = deskId ? chatsOf(deskId) : null;
   const chats = useChats(history ? deskId : null);
-  const name = (id: string) => agents?.find((one) => one.id === id)?.name ?? id;
+  const name = useCallback((id: string) => agents?.find((one) => one.id === id)?.name ?? id, [agents]);
   // New chat or a reopen while a start is in flight: the user's last pick is the chat the panel lands on.
   const [pick] = useState(lastPick);
   const chips = useSyncExternalStore(onDrafts, () => draftOf(deskId).chips);
-  const setChips: Dispatch<SetStateAction<Chip[]>> = (next) => {
-    if (deskId !== null) keepDraft(deskId, { chips: typeof next === "function" ? next(draftOf(deskId).chips) : next });
-  };
-  // A `agent/edit` in flight: the original takes no question while its fork opens.
-  const [editing, setEditing] = useState(false);
+  const setChips: Dispatch<SetStateAction<Chip[]>> = useCallback(
+    (next) => {
+      if (deskId !== null) keepDraft(deskId, { chips: typeof next === "function" ? next(draftOf(deskId).chips) : next });
+    },
+    [deskId],
+  );
+  // The chat an `agent/edit` in flight forks: it takes no question while its fork opens.
+  const [forking, setForking] = useState<string | null>(null);
 
   // The desk's current chat; `reopen` one of its chats; `fresh` a new one.
   const start = async (agent: string, { reopen, fresh }: { reopen?: string; fresh?: true } = {}) => {
     keep(AGENT_KEY, agent);
     setHistory(false);
-    setChat(EMPTY);
+    const waits = held.current?.deskId === deskId ? held.current.id : null;
+    setChat((at) => ({ ...EMPTY, pending: at.pending?.filter((one) => one.id === waits) }));
     setPhase({ at: "starting", agent });
     const reply = await pick(() => verb("agent/start", { agent, desk: deskId ?? "", config: keptConfig(agent), ...(reopen ? { session: reopen } : {}), ...(fresh ? { new: true } : {}) }));
     if (!reply) return;
@@ -309,35 +362,28 @@ export function Chat({
   };
 
   const session = phase.at === "live" ? phase.session : null;
-  const config = phase.at === "live" ? phase.config : [];
+  const editing = forking !== null && forking === session;
+  const config = phase.at === "live" ? phase.config : NO_CONFIG;
   // Keyed on the session alone: an option set is the same chat's frames. Past `closed` only `moved` is heard (a phone's
-  // `taji new` or `taji agent`), so a reconnect's replay cannot wipe the ended transcript.
+  // `taji new` or `taji agent`).
   useEffect(() => {
     if (session === null) return;
     const from = session;
     const stop = new AbortController();
-    let ended = false;
-    agentFrames(
-      from,
-      (event, data) => {
-        if (event === "moved") {
-          const to = data as Started;
-          keep(AGENT_KEY, to.agent);
-          setHistory(false);
-          setChat(EMPTY);
-          return setPhase((at) => followed(at, from, to));
-        }
-        if (ended) return;
-        if (event === "config") setPhase((at) => (at.at === "live" && at.session === from ? { ...at, config: (data as { config: Config }).config } : at));
-        setChat((at) => fold(at, event, data));
-        if (event === "closed") ended = true;
-      },
-      stop.signal,
-    );
+    followChat(from, setChat, stop.signal, (event, data) => {
+      if (event === "moved") {
+        const to = data as Started;
+        stop.abort();
+        keep(AGENT_KEY, to.agent);
+        setHistory(false);
+        setChat(EMPTY);
+        setPhase((at) => followed(at, from, to));
+      } else if (event === "config") setPhase((at) => (at.at === "live" && at.session === from ? { ...at, config: (data as { config: Config }).config } : at));
+    });
     return () => stop.abort();
   }, [session]);
 
-  // A closed window takes its agent with it; the Agent's own window docks instead, and the main process stops it with the main window.
+  // A closed window stops an idle agent; the kernel spares one whose turn runs. The Agent's own window docks instead, and the main process asks as the main window closes.
   useEffect(() => {
     if (!session || popped) return;
     const leave = () => verbOnLeave("agent/stop");
@@ -345,80 +391,142 @@ export function Chat({
     return () => removeEventListener("pagehide", leave);
   }, [session, popped]);
 
+  // Before paint, with the fold or the layout it stands on. As another desk is first shown, `chat` is still the last one's (`seen`).
+  useLayoutEffect(() => {
+    if (deskId && seen.current.deskId === deskId) publishDrawing(deskId, chat, layout);
+  }, [deskId, chat, layout]);
+  // A desk left, or its chat gone with this window's panel, is drawn on no more.
+  useEffect(() => (deskId ? () => publishDrawing(deskId, EMPTY, undefined) : undefined), [deskId]);
+
   const open = session !== null && !chat.ended;
-  // The question comes back on the stream (`prompt`), so a reopened stream hears it too. Each chip's node is read now.
-  // Mid-turn, `now` steers the turn and `next` waits for its end; the kernel queues a steer the agent refuses.
-  const send = async (words: string, sent: Chip[], images: Picture[] = [], when?: "now" | "next") => {
-    if ((!words && !images.length) || !open || editing) return;
-    const own = items.find((item) => item.type === "taji" && commandText(item.label) === words);
-    if (own) return runOwn(own.label as Own);
-    const mentions = await mentioned(sent);
-    const { status, body } = await verb("agent/prompt", { session, text: words, ...(mentions.length ? { mentions } : {}), ...(images.length ? { images } : {}), ...(when ? { when } : {}) });
-    if (status !== 200) {
-      setChat((at) => fold(at, "error", { error: said(body, status) }));
-      sayLine(said(body, status));
-    } else {
-      sayLine("Sent");
-      // By uri: a settings reread replaces the array.
-      setChips((now) => (now.map((one) => one.uri).join() === sent.map((one) => one.uri).join() ? [] : now));
+  // A question is drawn from its press, before any read or post, and its chips leave the composer with its words.
+  const asks = useRef(0);
+  const drawAsked = (message: AppendMessage | null, words: string, chips: Chip[], images: Picture[], how: { next?: boolean; from?: number } = {}): Asked => {
+    const id = ++asks.current;
+    const mentions = chips.map(({ uri, name }) => ({ uri, name }));
+    setChat((at) => pend(at, id, words, mentions, images, how));
+    return { id, message, words, chips, images, deskId };
+  };
+  // Its frame (`prompt`, or `queue`) replaces it, on a reopened stream too. Each chip's node is read now. Mid-turn, `now`
+  // steers the turn and `next` waits for its end; the kernel queues a steer the agent refuses.
+  const send = async (asked: Asked, when?: "now" | "next") => {
+    const own = items.find((item) => item.type === "taji" && commandText(item.label) === asked.words);
+    if (own) {
+      setChat((at) => unpend(at, asked.id));
+      chipsBack(asked);
+      return runOwn(own.label as Own);
     }
+    const { words, images } = asked;
+    const mentions = await mentioned(asked.chips);
+    const { status, body } = await verb("agent/prompt", { session, text: words, ...(mentions.length ? { mentions } : {}), ...(images.length ? { images } : {}), ...(when ? { when } : {}) });
+    if (status !== 200) return refuse(asked, said(body, status), status);
+    setChat((at) => taken(at, asked.id));
+    if (still()) sayLine("Sent");
   };
   // A question with no chat open waits for the one its Send starts, then goes once; none can start (no agent installed),
   // it goes back to the composer, which keeps the draft. One waits at a time: another goes back the same way. A start
   // that fails hands the waiting one back too, its refusal shown where the surface shows a failed start, and so does
   // another desk's start: a question goes only into the chat of the desk it was asked on.
-  const held = useRef<{ message: AppendMessage; chips: Chip[]; deskId: string | null } | null>(null);
+  const held = useRef<Asked | null>(null);
   const ask = (message: AppendMessage, when?: "now" | "next") => {
-    const command = commandOf(text(message), items, picked.current);
+    const words = text(message);
+    const images = picturesOf(message.attachments);
+    const command = commandOf(words, items, picked.current);
     if (command) return void runCommand(command, message);
     onSend?.();
-    if (open) return send(text(message), chips, picturesOf(message.attachments), when);
-    if (held.current || (!coming() && !startable())) throw new MessageNotSentError();
-    held.current = { message, chips, deskId };
+    if (open && ((!words && !images.length) || editing)) return;
+    if (!open && (held.current || (!coming() && !startable()))) throw new MessageNotSentError();
+    const asked = drawAsked(message, words, chips, images, { next: when === "next" });
+    if (chips.length) setChips([]);
+    if (open) return send(asked, when);
+    held.current = asked;
     return void ensure();
   };
-  // A question back in the composer as it was typed, before what was typed since: its words, quote and images (its
-  // chips were never cleared).
-  const putBack = async (words: string, files: File[]) => {
+  /** The desk and chat shown now, which an answer may find moved on from the ones it was asked on, and whether the chat is starting. */
+  const here = useRef({ deskId, session, starting: false });
+  here.current = { deskId, session, starting: phase.at === "starting" };
+  const still = () => here.current.deskId === deskId && here.current.session === session;
+  /** `desk`, where it is not the one shown: what comes back to it waits there (`leaveBack`), never in the composer in view. */
+  const elsewhere = (desk: string | null) => (desk === here.current.deskId ? null : desk);
+  /** `line` in the composer's line of `desk`. */
+  const sayAt = (desk: string | null, line: string) => {
+    const away = elsewhere(desk);
+    if (away !== null) return leaveBack(away, { line });
+    sayLine(line);
+    setCommandRefusal(line);
+  };
+  const attach = async ({ quote, files = [] }: Back) => {
+    const composer = runtime.thread.composer;
+    if (quote) composer.setQuote(quote);
+    for (const file of files) await composer.addAttachment(file);
+  };
+  // A question back in the composer of the desk it was asked on, as it was typed, before what was typed since: its words, quote, images and chips.
+  const putBack = async (desk: string | null, words: string, back: Back) => {
+    const away = elsewhere(desk);
+    if (away !== null) return leaveBack(away, { ...back, text: words });
     const composer = runtime.thread.composer;
     const now = composer.getState().text;
     composer.setText(now ? `${words}\n${now}` : words);
-    for (const file of files) await composer.addAttachment(file);
+    // The chat a start opens has a composer of its own, which the draft gives the words alone.
+    if (desk !== null && here.current.starting) return leaveBack(desk, back);
+    await attach(back);
   };
-  const unsent = async (message: AppendMessage) => {
-    const quote = (message.metadata?.custom as { quote?: QuoteInfo } | undefined)?.quote;
-    if (quote) runtime.thread.composer.setQuote(quote);
-    await putBack(
-      message.content.map((part) => (part.type === "text" ? part.text : "")).join(""),
-      (message.attachments ?? []).flatMap((one) => (one.file ? [one.file] : [])),
-    );
+  const chipsBack = ({ chips, deskId }: Asked) => {
+    if (deskId === null || !chips.length) return;
+    const since = draftOf(deskId).chips.filter((one) => !chips.some((was) => was.uri === one.uri));
+    keepDraft(deskId, { chips: [...chips, ...since].slice(0, MENTIONS_MAX) });
+  };
+  const unsent = (desk: string | null, message: AppendMessage) =>
+    putBack(desk, message.content.map((part) => (part.type === "text" ? part.text : "")).join(""), {
+      quote: (message.metadata?.custom as { quote?: QuoteInfo } | undefined)?.quote,
+      files: (message.attachments ?? []).flatMap((one) => (one.file ? [one.file] : [])),
+    });
+  const giveBack = async (asked: Asked) => {
+    setChat((at) => unpend(at, asked.id));
+    if (!asked.message) return;
+    chipsBack(asked);
+    await unsent(asked.deskId, asked.message);
+  };
+  // The kernel's words in the composer's line. A post left unanswered (`status` 0) whose question was framed was heard: it
+  // is in the chat, not handed back. A chat no longer shown cannot tell, so its question comes back.
+  const refuse = async (asked: Asked, line: string, status: number) => {
+    sayAt(asked.deskId, line);
+    if (status !== 0 || !still() || pends(now.current, asked.id)) await giveBack(asked);
   };
   // Stop empties the kernel's queue and hands its messages back, as Claude Code's CLI does: their words and images
   // return to the composer, before what was typed since.
   const stop = async () => {
-    const { body } = await verb("agent/cancel", { session });
+    setStopping(true);
+    const { status, body } = await verb("agent/cancel", { session });
+    if (status !== 200) {
+      if (still()) setStopping(false);
+      return sayAt(deskId, said(body, status));
+    }
     const queued = (body as { queued?: Queued[] } | null)?.queued ?? [];
-    if (queued.length) await putBack(queued.map((one) => one.text).join("\n"), queued.flatMap((one) => (one.images ?? []).map(toFile)));
+    if (queued.length) await putBack(deskId, queued.map((one) => one.text).join("\n"), { files: queued.flatMap((one) => (one.images ?? []).map(toFile)) });
   };
   // A past question asked again: the kernel forks the chat before it (the first question is a new chat), and the panel
   // follows the new session, the old one left in the history.
   // The question keeps its mentions, read anew. A fork whose first turn was refused is still the desk's chat: the panel
-  // lands on it, where the refusal is framed.
+  // lands on it, where the refusal is framed. Another chat shown since stands: the desk opens on its fork when next shown.
   const edit = async (message: AppendMessage) => {
     const at = questionAt(thread, message.sourceId ?? "");
     const words = text(message);
     if (at < 0 || !words || phase.at !== "live" || chat.busy || editing) return;
-    const kept = (thread.find((one) => one.id === message.sourceId)?.metadata?.custom as { mentions?: Mention[] } | undefined)?.mentions;
-    setEditing(true);
+    const kept = chipsOf((thread.find((one) => one.id === message.sourceId)?.metadata?.custom as { mentions?: Mention[] } | undefined)?.mentions);
+    const from = chat.items.flatMap((item, n) => (item.kind === "user" ? [n] : []))[at];
+    setForking(session);
+    const asked = drawAsked(message, words, kept, [], { from });
     try {
-      const mentions = await mentioned(chipsOf(kept));
+      const mentions = await mentioned(kept);
       const { status, body } = await verb("agent/edit", { session, at, text: words, ...(mentions.length ? { mentions } : {}) });
       const forked = (body as { session?: string } | null)?.session;
-      if (!forked) return setChat((now) => fold(now, "error", { error: said(body, status) }));
-      setChat(EMPTY);
-      setPhase({ ...phase, session: forked });
+      if (!forked) return await refuse(asked, said(body, status), status);
+      if (!still()) return;
+      setChat((now) => ({ ...EMPTY, pending: taken(now, asked.id).pending }));
+      setPhase((now) => (now.at === "live" && now.session === session ? { ...now, session: forked } : now));
     } finally {
-      setEditing(false);
+      setForking((at) => (at === session ? null : at));
     }
   };
   // Any other failure throws: the kit shows it under the card and frees its buttons.
@@ -426,9 +534,14 @@ export function Chat({
     const { status, body } = await verb("agent/answer", { session, request, ...pick });
     if (status === 404) setChat((at) => retired(at, request, "This request is no longer waiting: the agent moved on or the chat ended."));
     else if (status === 410) setChat((at) => retired(at, request, "The agent has quit."));
-    else if (status !== 200) throw new Error(said(body, status));
+    // 409: its order's session ended first, which its `answered` frame says in the chat.
+    else if (status !== 200 && status !== 409) throw new Error(said(body, status));
   };
-  const asked = chat.items.findLast((item) => item.kind === "user");
+  // The agent has no regenerate: Retry asks the last question again, its mentions read anew.
+  const again = async () => {
+    const last = chat.items.findLast((item) => item.kind === "user");
+    if (last?.kind === "user" && open && !editing) await send(drawAsked(null, last.text, chipsOf(last.mentions), (last.images ?? []).flatMap(fromDataUrl)));
+  };
   const plugins = useNode<PluginRow[]>("plugins").data;
   const commands = useItems("composer.command@1");
   const items = useMemo(() => slashItems(chat.commands ?? [], config, pluginWords(plugins, commands)), [chat.commands, config, plugins, commands]);
@@ -473,7 +586,12 @@ export function Chat({
   };
 
   const adapter = phase.at === "pick" ? null : phase.agent;
-  const thread = useMemo(() => messages(chat, adapter), [chat, adapter]);
+  const now = useRef(chat);
+  now.current = chat;
+  // Off screen the kit's thread stays as it last was: a frame then renders none of it.
+  const shown = useRef(NO_THREAD);
+  shown.current = useMemo(() => (drawn ? messages(chat, adapter) : shown.current), [drawn, chat, adapter]);
+  const thread = shown.current;
   const [refused, setRefused] = useState<string | null>(null);
   // The phone sends nothing while its link is down: the composer keeps the words until the device answers.
   const phone = useCompact() !== null;
@@ -481,9 +599,24 @@ export function Chat({
   const [saidLine, sayLine] = useSaid();
   const [commandRefusal, setCommandRefusal] = useState<string | null>(null);
   const clearRefusal = useCallback(() => setCommandRefusal(null), []);
+  const threads = useActs({
+    onSwitchToNewThread: () => void (phase.at !== "pick" && start(phase.agent, { fresh: true })),
+    onSwitchToThread: (id: string) => {
+      const one = chats.find((row) => row.session === id);
+      if (id === session) setHistory(false);
+      else if (one) void start(one.agent, { reopen: id });
+    },
+  });
+  const adapters = useMemo(
+    () => ({
+      attachments: pictures,
+      threadList: { threadId: session ?? undefined, threads: chats.map((one) => ({ status: "regular" as const, id: one.session, title: one.title ?? "Untitled chat" })), ...threads },
+    }),
+    [session, chats, threads],
+  );
   const runtime = useExternalStoreRuntime({
     messages: thread,
-    convertMessage: (message) => message,
+    convertMessage,
     isRunning: chat.busy,
     // Open to a question with no chat open: Send starts one (`ask`).
     isDisabled: editing,
@@ -491,8 +624,7 @@ export function Chat({
     onNew: async (message) => void (await ask(message)),
     onEdit: edit,
     onCancel: stop,
-    // The agent has no regenerate: Retry asks the last question again, its mentions read anew.
-    onReload: async () => void (asked?.kind === "user" && (await send(asked.text, chipsOf(asked.mentions), (asked.images ?? []).flatMap(fromDataUrl)))),
+    onReload: again,
     onRespondToToolApproval: ({ approvalId, optionId, approved, answers }) => {
       const ask = chat.items.find((item): item is Tool => item.kind === "tool" && item.ask?.request === approvalId)?.ask;
       if (ask?.form) return answer(approvalId, answers ? { action: "accept", content: contentOf(ask.form, answers) } : { action: "decline" });
@@ -511,19 +643,7 @@ export function Chat({
       edit: () => {},
       remove: (id) => void unqueue(id),
     },
-    adapters: {
-      attachments: pictures,
-      threadList: {
-        threadId: session ?? undefined,
-        threads: chats.map((one) => ({ status: "regular" as const, id: one.session, title: one.title ?? "Untitled chat" })),
-        onSwitchToNewThread: () => void (phase.at !== "pick" && start(phase.agent, { fresh: true })),
-        onSwitchToThread: (id) => {
-          const one = chats.find((row) => row.session === id);
-          if (id === session) setHistory(false);
-          else if (one) void start(one.agent, { reopen: id });
-        },
-      },
-    },
+    adapters,
   });
   useDraftText(deskId, session, runtime.thread.composer);
   // After the runtime's own effects: a new session is a new thread whose composer starts empty, so a question handed back
@@ -532,9 +652,18 @@ export function Chat({
     const waiting = held.current;
     if (!waiting || (!open && phase.at !== "failed")) return;
     held.current = null;
-    if (open && waiting.deskId === deskId) void send(text(waiting.message), waiting.chips, picturesOf(waiting.message.attachments));
-    else void unsent(waiting.message);
+    if (open && waiting.deskId === deskId) void send(waiting);
+    else void giveBack(waiting);
   }, [open, phase.at]);
+  // What came back to this desk while another was shown, or its chat was starting: into the composer its start ended in.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: never keyed on the desk, since the commit that shows another still holds the composer of the one left
+  useEffect(() => {
+    if (deskId === null || (phase.at !== "live" && phase.at !== "failed")) return;
+    const back = takeBack(deskId);
+    if (!back) return;
+    if (back.line) sayAt(deskId, back.line);
+    void attach(back);
+  }, [session, phase.at]);
   const noImages = phase.at === "live" && !phase.images ? `${name(phase.agent)} takes no images` : null;
   // The composer notifies on every adapter set, each render: setting an unchanged refusal still schedules a render while
   // another update waits (a segmented pick's transition), whose adapter set notifies again, without end.
@@ -563,9 +692,12 @@ export function Chat({
   const runCommand = async (command: Run, sent?: AppendMessage) => {
     picked.current = null;
     const refused = await perform(command, { deskId, chart, layout, show: () => onSend?.() }).catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
-    sayLine(refused);
-    setCommandRefusal(refused);
-    if (refused !== null) return void (sent && (await unsent(sent)));
+    if (refused !== null) {
+      sayAt(deskId, refused);
+      return void (sent && (await unsent(deskId, sent)));
+    }
+    sayLine(null);
+    setCommandRefusal(null);
     if (!sent) runtime.thread.composer.setText("");
   };
   const mention = (chip: Chip) => {
@@ -615,11 +747,13 @@ export function Chat({
     setHistory(!history);
   };
 
-  const asking = chat.items.length === 0;
-  const selected = asking && deskId && layout ? pointedChart(deskId, chips, layout) : null;
+  const empty = chat.items.length === 0 && !chat.pending?.length;
+  const selected = empty && deskId && layout ? pointedChart(deskId, chips, layout) : null;
   const selectedView = useNode<ChartView & { instrument?: WireSpec | null }>(selected === null ? null : `desk/${deskId}/chart/${selected}/view`).data ?? null;
-  const signal = asking && deskId && layout ? signalOf(deskId, layout, chips, item, selectedView) : null;
-  const offered = asking && playbooks ? offers(playbooks, item, signal) : [];
+  const offered = useMemo(
+    () => (empty && playbooks ? offers(playbooks, item, deskId && layout ? signalOf(deskId, layout, chips, item, selectedView) : null) : []),
+    [empty, playbooks, item, deskId, layout, chips, selectedView],
+  );
   // `playbooks/run` answers 2 s in with the run as it stands; the kernel frames each study and table as it reads a symbol,
   // and the layout as the answer opens, so the run is read again on those.
   const [running, setRunning] = useState<string | null>(null);
@@ -654,52 +788,62 @@ export function Chat({
     return true;
   };
 
-  const state: ChatState = {
-    deskId,
-    symbol,
-    agents,
-    agentsError: agentsRead.error ?? null,
-    name,
-    phase,
-    setPhase,
-    chat,
-    session,
-    config,
-    ensure,
-    said: saidLine,
-    start,
-    chips,
-    setChips,
-    mention,
-    editing,
-    refused,
-    noImages,
-    history,
-    showHistory,
-    rowActions,
-    items,
-    layout,
-    runOwn,
-    choose,
-    refusal: commandRefusal,
-    clearRefusal,
-    setOptions,
-    planAnswer,
-    taskStop,
-    unqueue,
-    runtime,
-    offers: offered,
-    runOffer,
-    reading,
-  };
-
-  return (
-    <ChatContext.Provider value={state}>
+  const { busy, ended, usage, commands: agentCommands, queue, pending } = chat;
+  const facts = useMemo((): ChatFacts => {
+    // One `next` press is in the queue before the kernel answers it, with no id to remove it by yet.
+    const coming = (pending ?? []).flatMap(({ id, item, next }): Queued[] => (next ? [{ id: `pending-${id}`, text: item.text, pending: true }] : []));
+    return { busy, ended, usage, commands: agentCommands, queue: coming.length ? [...(queue ?? []), ...coming] : queue, empty };
+  }, [busy, ended, usage, agentCommands, queue, pending, empty]);
+  const acts = useActs({ ensure, start, stop, mention, showHistory, runOwn, choose, setOptions, planAnswer, taskStop, unqueue, runOffer });
+  const agentsError = agentsRead.error ?? null;
+  const state = useMemo(
+    (): ChatState => ({
+      deskId,
+      symbol,
+      agents,
+      agentsError,
+      name,
+      phase,
+      setPhase,
+      chat: facts,
+      stopping,
+      setDrawn,
+      session,
+      config,
+      said: saidLine,
+      chips,
+      setChips,
+      editing,
+      refused,
+      noImages,
+      history,
+      rowActions,
+      items,
+      layout,
+      refusal: commandRefusal,
+      clearRefusal,
+      runtime,
+      offers: offered,
+      reading,
+      ...acts,
+    }),
+    [deskId, symbol, agents, agentsError, name, phase, facts, stopping, session, config, saidLine, chips, setChips, editing, refused, noImages, history, rowActions, items, layout, commandRefusal, clearRefusal, runtime, offered, reading, acts],
+  );
+  const drawing = useMemo(
+    () => (
       <AssistantRuntimeProvider runtime={runtime}>
         <ComposerLayer chat={state} agentPage={agentPage}>
           {children}
+          {deskId && !agentPage && <DrawingSaid deskId={deskId} />}
         </ComposerLayer>
       </AssistantRuntimeProvider>
+    ),
+    [runtime, state, agentPage, deskId, children],
+  );
+
+  return (
+    <ChatContext.Provider value={state}>
+      <TranscriptContext.Provider value={chat}>{drawing}</TranscriptContext.Provider>
     </ChatContext.Provider>
   );
 }

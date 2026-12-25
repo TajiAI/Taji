@@ -540,7 +540,7 @@ fn a_marker_in_a_query_a_header_and_a_body_reaches_the_vendor_as_its_value() {
         let get = request(
             "GET",
             &format!("/http/{at}/v1/quotes?apiKey={marker}"),
-            &[("x-key", &marker)],
+            &[("x-key", &marker), ("x-client", "Café")],
             "",
         );
         assert_eq!(ask(relay, &get).await.status, 200);
@@ -566,6 +566,7 @@ fn a_marker_in_a_query_a_header_and_a_body_reaches_the_vendor_as_its_value() {
         assert_eq!(got.len(), 3);
         assert_eq!(got[0].url.query(), Some(format!("apiKey={KEY}").as_str()));
         assert_eq!(got[0].headers["x-key"], KEY);
+        assert_eq!(got[0].headers["x-client"].as_bytes(), "Café".as_bytes());
         assert_eq!(got[0].headers["accept-encoding"], "identity");
         assert_eq!(got[1].url.path(), "/v1/bars");
         assert_eq!(got[1].url.query(), Some(format!("apiKey={KEY}").as_str()));

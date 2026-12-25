@@ -2,7 +2,7 @@
 name = "taji-sdk"
 version = "0.2.0"
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.101"
 license = "Apache-2.0"
 description = "Taji's Rust plugin SDK: a plugin process speaking taji-plugin/1"
 repository = "https://github.com/TajiAI/Taji"

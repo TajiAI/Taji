@@ -7,7 +7,7 @@ import type { SpreadLeg } from "@taji/kit/trade/ticket";
 import BuilderChart from "./BuilderChart";
 import BuilderEditor from "./BuilderEditor";
 import { Chart } from "./FinderDetails";
-import { BASE_WHAT_IFS, optionItem, payoffPath, type PayoffAnswer } from "./legs";
+import { BASE_WHAT_IFS, occOf, optionItem, payoffPath, type PayoffAnswer } from "./legs";
 
 if (!("document" in globalThis)) registerDom();
 globalThis.ResizeObserver = class {
@@ -51,11 +51,13 @@ test("the builder's lot size sentence is the contract's multiplier", () => {
   expect(html).not.toContain("lot size is 100");
 });
 
-test("the builder's payoff off delayed legs carries the kernel's D with how late; off live legs, none", () => {
-  const drawn = (priced: PayoffAnswer) => {
+test("the builder names who quoted its legs, once with the chain it reads: delayed, how late; a leg's figure the kernel worked out, Taji", () => {
+  const drawn = (priced: PayoffAnswer, computed: string[] = []) => {
     install();
     const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false, staleTime: Infinity } } });
     client.setQueryData(["read", payoffPath([leg], new Set(), null, null, BASE_WHAT_IFS, null)], priced);
+    const row = { contract: occOf(leg), root: "XYZ", expiry: "2026-12-18", strike: "3", right: "call", delta: "0.5", computed };
+    client.setQueryData(["data", `get/chains?symbols=${encodeURIComponent("equity:XYZ")}&expiry=2026-12-18&root=XYZ&strikes=all`], { spot: 3.1, expiries: [], rows: [row], provider: priced.provider, snapshot: 1 });
     const door = { stage: null, account: null, why: "Paper or Live is still loading", post: async () => null };
     return renderToStaticMarkup(
       <QueryClientProvider client={client}>
@@ -64,9 +66,10 @@ test("the builder's payoff off delayed legs carries the kernel's D with how late
     );
   };
   const late = drawn({ ...answer, provider: "yahoo", feed: "delayed", delayed: true, delay_s: 900 });
-  expect(late).toContain('data-eid="options.builder.delayed"');
   expect(late).toContain("Delayed 15m");
-  expect(drawn({ ...answer, provider: "tradestation", delayed: false, delay_s: null })).not.toContain('data-eid="options.builder.delayed"');
+  const live = { ...answer, provider: "tradestation", delayed: false, delay_s: null };
+  expect(drawn(live, ["breakeven"])).toMatch(/data-eid="options\.builder\.source"[^>]*>tradestation<\/span>/);
+  expect(drawn(live, ["delta"])).toMatch(/data-eid="options\.builder\.source"[^>]*>tradestation and Taji<\/span>/);
 });
 
 test("the builder's hover reads the underlying to the cent", async () => {

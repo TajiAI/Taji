@@ -62,8 +62,8 @@ const BESIDE = {
 } as unknown as LayoutNode;
 
 const LAYOUTS = [
-  { id: 1, name: "Main", active: true, symbol: null, timeframe: null },
-  { id: 2, name: "Two", active: false, symbol: null, timeframe: null },
+  { id: 1, name: "Main", active: true, symbol: null, timeframe: null, panes: [1] },
+  { id: 2, name: "Two", active: false, symbol: null, timeframe: null, panes: [] },
 ];
 /** The agents `agent/adapters` lists. */
 let adapters = [{ id: "claude", name: "Claude Code", installed: true, why: null as string | null, last: true }];
@@ -873,9 +873,9 @@ test("with no agent linked, an offer the kernel refuses says the refusal on the 
       refusals.set("desk/d/playbooks/by-ticker/run", { status: 400, body: { error: "bad_ask", reason: "step 1: missing field `session`" } });
       await act(async () => offers()[0]!.click());
       await settle();
-      expect(line() ?? "no line").toContain("step 1: missing field `session`");
+      expect(line() ?? "no line").toContain("Step 1: missing field `session`");
       await settle();
-      expect(line() ?? "no line").toContain("step 1: missing field `session`");
+      expect(line() ?? "no line").toContain("Step 1: missing field `session`");
       const field = prompt()!.querySelector("textarea")!;
       await act(async () => void field.dispatchEvent(new Event("input", { bubbles: true })));
       expect(line()).toBeNull();

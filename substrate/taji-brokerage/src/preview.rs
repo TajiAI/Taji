@@ -30,7 +30,7 @@ pub struct Preview {
     pub contract: Option<Facts>,
     /// The order's size at the last close.
     pub notional: Option<Decimal>,
-    /// The venue's lines verbatim, then Taji's sentences (`multiplier unstated by <provider>: no payoff`, `no provider answers 1m bars for <symbol>: no fill`, `the simulator fills no spread off <provider>'s quotes: they carry no time`, `no net quote: <why>`).
+    /// The venue's lines verbatim, then Taji's sentences (`multiplier unstated by <provider>: no payoff`, and where `fill` is `null` but for an OCO, `Taji cannot say where this would fill: <why>`).
     pub warnings: Vec<String>,
     /// A spread's legs' figures off their quoted rows; `null` on one contract
     /// or a refused net. Taji models no greek, theoretical value or probability.

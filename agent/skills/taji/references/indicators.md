@@ -2,7 +2,9 @@
 
 One Rust file, `no_std`, starting `use taji::*;`. Taji compiles it on this machine with the `rustc` it ships, to wasm32, and runs it under wasmtime for every client. You get `core`, `alloc` and the `taji` SDK alone: no cargo, no crates, no `std`, no clock, file or randomness.
 
-The loop is `call verb/desk/<id>/indicators/write {name, source, note?}` (`source` is the file's text; `note` is an optional one-line note up to 1 KiB), then `call verb/desk/<id>/chart/<pane>/add_indicator {definition: "<name>", params: {}}` (`params` is required; `{}` takes the defaults), then read it back (`read get/indicators`). Each route's body is `describe {route}`'s `schema`, its codes `refusals`. `indicators/check` runs the same compile and checks and stores nothing.
+The loop is `call verb/desk/<id>/indicators/write {name, source, note?, expected?}` (`source` is the file's text; `note` is an optional one-line note up to 1 KiB; `expected`, answers it must give, § What a write checks), then `call verb/desk/<id>/chart/<pane>/add_indicator {definition: "<name>", params: {}}` (`params` is required; `{}` takes the defaults), then read it back (`read get/indicators`). Each route's body is `describe {route}`'s `schema`, its codes `refusals`. `indicators/check` runs the same compile and checks and stores nothing (`name` holds it to that indicator's expected answers).
+
+Those checks hold a tool to itself, not to what the user meant (an `expected` answer the user gave does): one that passes them all can still misread the user's words, and a second build from the same words, compared, shows the days the two differ. To compare two builds, two versions (`name@2`, `name@3`), or a tool and the user's own readings, `call verb/desk/<id>/indicators/compare`: it counts the bars that agree and lists the newest that differ. Send readings that all end in a zero as strings (`"31.40"`), start `from` well before the days that matter so averages warm up, and say "agree", never "right": two builds can share one mistake.
 
 - `name` is the indicator's id: `[a-z][a-z0-9_]*`, at most 64 characters, no built-in's. `NAME` in the source is what the legend shows, 1 to 64 characters of any kind.
 - A 422 `compile` answers `errors`, rustc's first 20, each `{line, column, message}` in `indicator.rs`, your file as written. Fix at that line and write again.
@@ -200,6 +202,20 @@ In order; the first that fails refuses the write and stores nothing:
 2. rustc compiles the file (422 `compile`). A source with no `taji::export!` answers ``add `taji::export!(YourType);` after your `impl Indicator` ``.
 3. It runs over a fixed fixture of 15-minute bars at the defaults; a panic or a fault refuses it (422 `check`, its `fix`).
 4. The invariants: `determinism` (a second fresh run gives the same bits), `prefix` (the first half alone gives the same values), `ticks_then_close` (forming ticks then the close equal the close alone), `declared` (every plot set on some bar).
+5. `expected`: each case the version keeps, run on its own bars; a mismatch is 422 `check` naming the bar, what was expected and what it got.
+
+```json
+{"expected": [{"name": "two-bar-mean", "params": {"length": 2}, "symbol": "equity:TOY", "timeframe": "15m",
+  "bars": [[1767623400,10,10,10,10,100],[1767624300,12,12,12,12,100],[1767625200,14,14,14,14,100]],
+  "plot": "v", "by": "hand", "said": "(10+12)/2, (12+14)/2",
+  "values": [{"at": 1767623400, "value": null}, {"at": 1767624300, "value": 11}, {"at": 1767625200, "value": 13}]}]}
+```
+
+- Before the first write, tell the user the guess about their words that would change the most answers, ask for one answer they know, and keep it as `by: "trader"`: it alone shows the indicator does what they meant, and it changes on their word alone. `hand` is your own working, in `said`; `last` is what the last version answered, never proof.
+- A bar is `[open time in UTC seconds, open, high, low, close, volume]`; `value: null` is na. A value is text (`"1.50"`) or a whole number; a JSON number with a fraction loses its last 0 and is refused. It is held to half a unit of the finest digit given, whole ones exactly (0 to 1e-9), or to `tol`. `plot` may be left out where there is one.
+- A write without `expected` keeps the newest version's cases; a list replaces them all, `[]` drops them. At most 16, 256 KiB.
+- `expected_changed`, on the answer and in `versions`, says each case the write changed or dropped, and on a `seat` of an older version each it changes of the newest's: relay every sentence to the user. Taji shows them the same.
+- A case covers its own bars: an indicator that reads another plot, a `data` product or another timeframe takes none.
 
 Passing the fixture is not the user's chart: bind it and read it back.
 
@@ -213,8 +229,8 @@ Passing the fixture is not the user's chart: bind it and read it back.
 
 - `source` 256 KiB at most.
 - `strategy` is not for indicators: it holds the message format a strategy module speaks (`Batch` in, `Turn` out), and Taji runs no strategy yet.
-- `note` is optional (1 KiB at most). Every distinct write creates immutable `<name>@1`, `@2`, … and seats the newest; a bare `<name>` follows the seated version (the newest unless `seat` moved it back; the next write seats the newest again), while `<name>@N` pins one. A `source` identical to the newest stores nothing and seats the newest.
-- List versions with `read read/desk/<id>/indicators/<name>/versions` (`{head, seated, versions: [{version, note, at_utc}]}`), read one version's source with `read read/desk/<id>/catalog/indicator/<name>@<N>`, and revert/seat with `call verb/desk/<id>/indicators/<name>/seat {version}`.
+- `note` is optional (1 KiB at most). Every distinct write creates immutable `<name>@1`, `@2`, … and seats the newest; a bare `<name>` follows the seated version (the newest unless `seat` moved it back; the next write seats the newest again), while `<name>@N` pins one. A `source` identical to the newest, with the same expected answers, stores nothing and seats the newest.
+- List versions with `read read/desk/<id>/indicators/<name>/versions` (`{head, seated, expected_changed, versions: [{version, note, at_utc, expected_changed}]}`), read one version's source and its `expected` with `read read/desk/<id>/catalog/indicator/<name>@<N>`, and revert/seat with `call verb/desk/<id>/indicators/<name>/seat {version}`.
 
 ## Worked example: MACD in four colours
 

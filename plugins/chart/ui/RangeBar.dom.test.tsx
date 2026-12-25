@@ -1,7 +1,7 @@
 // A preset on another interval asks for its window once that interval's bars are all in: a load's frames land oldest first,
 // so the first can end long before the newest bar. All starts on the first bar there is, whenever it lands.
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
-import { mountIn, press, registerDom, until } from "@taji/kit/test/dom";
+import { mountIn, press, quiet, registerDom, until } from "@taji/kit/test/dom";
 
 registerDom();
 const { act, createElement: h } = await import("react");
@@ -9,12 +9,14 @@ const { Toolbar } = await import("@base-ui/react/toolbar");
 const { QueryClientProvider } = await import("@tanstack/react-query");
 const { queryClient } = await import("@taji/plugin/window");
 const { useBarsPick, useNode } = await import("@taji/plugin");
-const { heard, install, live, sent, barRows } = await import("@taji/plugin/test");
+const { barRows, bindShell, heard, install, live, sent } = await import("@taji/plugin/test");
 const { default: RangeBar } = await import("./RangeBar");
 
 const CHART = "desk/d/chart/1";
 const END = 1_798_000_000;
 const windows: { from: number; to: number }[] = [];
+/** Why the kernel refuses the next interval, null where it takes it. */
+let refused: string | null = null;
 const real = globalThis.fetch;
 beforeAll(() => {
   install();
@@ -24,6 +26,7 @@ beforeAll(() => {
       windows.push(JSON.parse(String(init!.body)));
       return Response.json({}, { status: windows.at(-1)!.from === 0 ? 202 : 200 });
     }
+    if (refused && url.endsWith("/set_timeframe")) return Response.json({ error: "held", reason: refused }, { status: 409 });
     return url.startsWith("/verb/") ? Response.json({}) : new Response("{}", { status: 404 });
   }) as typeof fetch;
 });
@@ -78,4 +81,20 @@ test("All starts on the first bar of the whole history, though its older bars la
   await bar.land("M", MONTH, 408, 13, false);
   await until(() => true);
   expect(windows.at(-1)).toEqual(expect.objectContaining({ from: END - MONTH * 407, to: END }));
+});
+
+test("a preset whose interval the kernel refuses says why and asks for no window", async () => {
+  const said: string[] = [];
+  const unbind = bindShell({ say: (note) => void said.push(note) });
+  refused = "No 1h bars for SPY";
+  try {
+    const bar = await mount("D");
+    await bar.land("D", 86_400, 100, 0, true);
+    await bar.pick("3M");
+    await quiet(() => said.join());
+    expect([said, windows]).toEqual([["No 1h bars for SPY"], []]);
+  } finally {
+    refused = null;
+    unbind();
+  }
 });

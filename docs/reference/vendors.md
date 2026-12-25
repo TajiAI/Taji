@@ -30,6 +30,7 @@ Every vendor plugin, a manifest with `about` and `[[sources]]` or `[[link]]`, ag
 | Vendor | Key | Mark | Architecture | Offered, not read | Coverage | Live leg | Licensing | README strip | Welcome hero | No-key hosts |
 |---|---|---|---|---|---|---|---|---|---|---|
 | [Databento](../../plugins/databento/README.md) | key | brand | [ARCHITECTURE.md](../../plugins/databento/ARCHITECTURE.md) | yes | [databento.md](coverage/databento.md) | `tests/live.rs` | brand list | yes | yes | — |
+| [Financial Modeling Prep](../../plugins/fmp/README.md) | key | drawn | [ARCHITECTURE.md](../../plugins/fmp/ARCHITECTURE.md) | yes | [fmp.md](coverage/fmp.md) | `tests/live.rs` | own line | — | yes | — |
 | [FRED](../../plugins/fred/README.md) | key | drawn | [ARCHITECTURE.md](../../plugins/fred/ARCHITECTURE.md) | yes | [fred.md](coverage/fred.md) | `tests/live.rs` | own line | — | yes | — |
 | [Massive](../../plugins/massive/README.md) | key | brand | [ARCHITECTURE.md](../../plugins/massive/ARCHITECTURE.md) | yes | [massive.md](coverage/massive.md) | `tests/live.rs` | brand list | yes | yes | — |
 | [Unusual Whales](../../plugins/unusual-whales/README.md) | key | brand | [ARCHITECTURE.md](../../plugins/unusual-whales/ARCHITECTURE.md) | yes | [unusual-whales.md](coverage/unusual-whales.md) | `tests/live.rs` | brand list | yes | yes | — |

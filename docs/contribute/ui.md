@@ -36,13 +36,26 @@ The rules a change to `ui/`, `window/`, `packages/` or `plugins/*/ui` works to: 
 | Animation | `motion` (`motion/react`), never a hand-rolled spring, easing or tween | `ui/src/patterns.test.ts` (a numeric `duration`) |
 | Tailwind | Utilities only, `tw:`-prefixed, the conversation's assistant-ui kit's alone | review |
 
+## Speed
+
+A press shows something within 50 ms; a page, desk or chart seen before is whole within 100 ms; a frame of a drag, a scroll or a stream takes under 8.3 ms of main thread. `engine/crates/taji/scripts/feel_walk.sh` times them in Taji's window under a busy market. The tests below count renders, reads and commits, which never vary with the machine.
+
+| Rule | Held by |
+|---|---|
+| A body loaded when first shown is `late(() => import(…))` (`packages/plugin/late.ts`), never React's `lazy`, which holds its first open blank for 300 ms | `ui/src/patterns.test.ts` |
+| What was drawn stays until its replacement is whole: a layout, a chart's bars, a search's rows, a chat being replayed. Never one symbol's prices under another's name | `ui/src/shell/kept.dom.test.tsx`, `ui/src/agent/stream.render.test.tsx` |
+| An act that waits for the kernel says so from its press ("Adding…", "Stopping…") and takes no second press; an order says nothing the kernel has not | review |
+| A streamed frame renders the rows it moved: a row is memoised, its props values or objects that keep their identity while they state the same | `plugins/options/ui/chain.renders.dom.test.tsx`, `plugins/ladder/ui/ladder.renders.dom.test.tsx` |
+| A body out of sight stays mounted only where `usePaneShown` quiets it | `ui/src/shell/kept.dom.test.tsx` |
+| A size that follows a stream moves by transform, never by a width that lays out | review |
+
 ## Parts
 
 Use the kit's part (liquikit: `packages/kit/liquikit/`); a hand-rolled twin is a review defect. `ui/src/patterns.test.ts` greps the `title=`, `ChevronDown` and class-string rows and lists the exceptions. A kit part's change handler is `onValueChange`, its test id `eid`.
 
 | For | Use |
 |---|---|
-| Menu, list, popover, dialog | `packages/kit/ui/Pop.tsx`; a dialog `packages/kit/ui/Float.tsx` |
+| Menu, list, popover, dialog | `packages/kit/ui/Pop.tsx`, a popover opened by its `PopoverTrigger`; a dialog `packages/kit/ui/Float.tsx` |
 | Confirm, quit | `Alert` (`packages/kit/ui/Alert.tsx`) on `Float`, Keep focused |
 | On the phone, a menu of many acts, a form, a confirm | `PhoneSheet` (`packages/kit/ui/Sheet.tsx`); `OrderConfirm` (`packages/kit/trade/Confirm.tsx`) draws one itself |
 | Pick one value | `Dropdown` (`packages/kit/ui/Select.tsx`), its trigger `.select`, never `ChevronDown` |

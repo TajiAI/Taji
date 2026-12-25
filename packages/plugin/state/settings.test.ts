@@ -118,7 +118,10 @@ test("a refused keep puts back what the window held before, and says so", async 
   refused = false;
   expect(setting("taji.trading", {})).toEqual({ one_click: true });
   expect(setting("taji.gone", 0)).toBe(1);
-  expect(said.mock.calls.map((call) => call[0])).toEqual(["settings: taji.trading was not kept (413)", "settings: taji.gone was not kept (413)"]);
+  expect(said.mock.calls.map((call) => call[0])).toEqual([
+    "settings: taji.trading was not kept (413): the settings are 4 MiB at most",
+    "settings: taji.gone was not kept (413): the settings are 4 MiB at most",
+  ]);
   said.mockRestore();
 });
 

@@ -38,6 +38,8 @@ serveTaji(
     token: agentToken(),
     boot: () => boot(agentToken),
     picker: true,
+    // The Agent panel names the chat it started this bridge for.
+    loaded: process.env.TAJI_CHAT !== undefined,
   },
   transport,
 );

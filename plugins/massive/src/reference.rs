@@ -18,10 +18,11 @@ use crate::{
 };
 
 /// The `fundamentals` kinds, each one statement or series.
-pub const KINDS: [&str; 6] = [
+pub const KINDS: [&str; 7] = [
     "income",
     "balance",
     "cash_flow",
+    "ratios",
     "short_interest",
     "short_volume",
     "float",
@@ -315,6 +316,7 @@ fn statement(
             LIMIT,
             "period_end",
         ),
+        "ratios" => ("/stocks/financials/v1/ratios", "ticker", LIMIT, "date"),
         "short_interest" => (
             "/stocks/v1/short-interest",
             "ticker",
@@ -781,6 +783,7 @@ mod tests {
                 "tickers",
                 "period_end",
             ),
+            ("ratios", "/stocks/financials/v1/ratios", "ticker", "date"),
             (
                 "short_interest",
                 "/stocks/v1/short-interest",

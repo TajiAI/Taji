@@ -16,9 +16,9 @@ import type { MarketEvent } from "./socket";
 import type { DayQuote, Delay } from "@taji/kit/state/quote";
 
 /** The bid, ask, their sizes and the last trade, null each the row does not state; `bookAt` the book's own time (UTC
- *  seconds) where the vendor dated it; `delayed` or `stale` only where the kernel says the feed is, and `refused`,
+ *  seconds) where the vendor dated it; `provider` who serves it; `delayed` or `stale` only where the kernel says the feed is, and `refused`,
  *  `refused_code` or `lapsed` (`DayQuote`'s words) where the stream is not live. */
-export type Quote = { bid: number | null; ask: number | null; bidSize: number | null; askSize: number | null; trade: { price: number; at: number } | null; bookAt?: number; delayed?: true; delay?: Delay; stale?: true; refused?: string; refused_code?: string; lapsed?: string };
+export type Quote = { bid: number | null; ask: number | null; bidSize: number | null; askSize: number | null; trade: { price: number; at: number } | null; bookAt?: number; provider?: string; delayed?: true; delay?: Delay; stale?: true; refused?: string; refused_code?: string; lapsed?: string };
 
 export const NO_QUOTE: Quote = { bid: null, ask: null, bidSize: null, askSize: null, trade: null };
 const positive = (n: number | null) => (n === null || !(n > 0) ? null : n);
@@ -37,15 +37,16 @@ export function quoteFromArrow(table: Table): Quote {
     askSize: positive(price("ask_size")),
     trade: last !== null && at !== null ? { price: last, at: Math.floor(at) } : null,
     ...(cell("book_ts") === null ? {} : { bookAt: Math.floor(Number(cell("book_ts")) / 1000) }),
-    ...rowDelay(cell),
+    ...rowSource(cell),
   };
 }
 
-/** `delayed`, who serves it and how late where the row's own `delayed` says so. */
-function rowDelay(cell: (name: string) => unknown): { delayed?: true; delay?: Delay } {
-  if (cell("delayed") !== true) return {};
+/** Who serves the row, and how late where its own `delayed` says so. */
+function rowSource(cell: (name: string) => unknown): { provider?: string; delayed?: true; delay?: Delay } {
   const [provider, late] = [cell("provider"), cell("delay_s")];
-  return { delayed: true, delay: { provider: typeof provider === "string" ? provider : null, delay_s: typeof late === "number" ? late : null } };
+  const by = typeof provider === "string" ? { provider } : {};
+  if (cell("delayed") !== true) return by;
+  return { ...by, delayed: true, delay: { provider: by.provider ?? null, delay_s: typeof late === "number" ? late : null } };
 }
 
 /** Why a stream is not live, in the kernel's words: refused, or its upstream lapsed. */
@@ -62,9 +63,13 @@ type Stream = {
    *  and whether it says stale. */
   day: DayQuote | undefined;
   book: Quote | undefined;
+  /** Whether `day`'s price was stated before a lapse or a refusal: shown with it until a row ends that, and dropped then. */
+  before: boolean;
   late: Delay | null;
   stale: boolean;
   off: Off;
+  /** What refused the seed: the day's words while no row has come, since a stream of a symbol nobody lists is live and silent. */
+  unread: Off;
   shown: DayQuote | undefined;
   quote: Quote | undefined;
   /** How many rows frames the stream has framed. */
@@ -118,7 +123,7 @@ export function dayFromArrow(table: Table, item: string): DayQuote | undefined {
     session_change: text("session_change"),
     session_change_pct: text("session_change_pct"),
     next: next !== null && at !== null ? { session: next, at } : null,
-    ...rowDelay(cell),
+    ...rowSource(cell),
   };
 }
 
@@ -141,7 +146,7 @@ function compose(one: Stream): void {
   const delayed = one.late ? { delayed: true as const, delay: one.late } : {};
   const stale = one.stale ? { stale: true as const } : {};
   const off = one.off ?? {};
-  const shown = settled(one.shown, one.day ? { ...one.day, ...delayed, ...off } : one.off ? { symbol: one.item, ...EMPTY, ...off } : undefined);
+  const shown = settled(one.shown, one.day ? { ...one.day, ...delayed, ...off } : (one.off ?? one.unread) ? { symbol: one.item, ...EMPTY, ...(one.off ?? one.unread) } : undefined);
   const quote = settled(one.quote, one.book && { ...one.book, ...delayed, ...stale, ...off });
   if (shown === one.shown && quote === one.quote) return;
   if (shown !== one.shown) one.version = ++stamps;
@@ -150,6 +155,8 @@ function compose(one: Stream): void {
   wakes.moved(one.item);
 }
 
+const priced = (one: Stream) => one.day?.last != null;
+
 function frame(header: MarketEvent, arrow: Uint8Array | null): void {
   const one = byId.get(header.id);
   if (!one) return;
@@ -157,16 +164,19 @@ function frame(header: MarketEvent, arrow: Uint8Array | null): void {
   // Its lapse and its last day stand until a row: a retry's opening status or refusal is no news.
   const lapsing = one.retry.lapsing();
   // A refused stream shows nothing rather than an old streamed day, but a day that only the seed stated stays, and a seed
-  // still out is still answered, in either order. A refused reread is no longer waited for and leaves the stream's.
+  // still out is still answered, in either order. A refused reread is no longer waited for and leaves the stream's, its words
+  // the day's only where there is none.
   if (header.type === "error") {
     if (rereading) {
       one.rereadAt = null;
-      return;
+      one.unread = refusalOf(header);
+      return compose(one);
     }
     one.retry.refused();
     if (lapsing) return;
     one.off = refusalOf(header);
     if (one.streamed > 0) one.day = one.book = undefined;
+    one.before = priced(one);
   } else if (header.type === "status") {
     // A feed that is down or failed states no live book until a row comes again; one that lapsed keeps its last day, marked.
     if (rereading) return;
@@ -180,6 +190,7 @@ function frame(header: MarketEvent, arrow: Uint8Array | null): void {
     if (failed) one.retry.refused();
     else if (dead) one.retry.lapsed();
     const off: Off = lapsing && (failed || !dead) ? one.off : failed ? { refused: said ?? "failed", ...code } : dead ? { lapsed: said ?? "disconnected" } : null;
+    if (dead) one.before = priced(one);
     if (JSON.stringify(late) === JSON.stringify(one.late) && stale === one.stale && JSON.stringify(off) === JSON.stringify(one.off) && !(dead && one.book)) return;
     one.late = late;
     one.stale = stale;
@@ -187,11 +198,11 @@ function frame(header: MarketEvent, arrow: Uint8Array | null): void {
     if (dead) one.book = undefined;
     if (failed && !lapsing) one.day = undefined;
   } else if (header.type === "rows" && arrow) {
-    // The socket answers a reread later, while the stream keeps framing: a row streamed since it was sent is newer.
+    // The socket answers a reread later, while the stream keeps framing: a price streamed since it was sent is newer.
+    const behind = rereading && one.rereadAt !== one.streamed;
     if (rereading) {
-      const current = one.rereadAt === one.streamed;
       one.rereadAt = null;
-      if (!current) return;
+      if (behind && one.day?.last !== null) return;
     } else {
       one.streamed++;
       one.off = null;
@@ -200,8 +211,20 @@ function frame(header: MarketEvent, arrow: Uint8Array | null): void {
     const table = tableFromIPC(arrow);
     const day = dayFromArrow(table, one.item);
     if (!day) return;
-    one.day = day;
-    one.book = quoteFromArrow(table);
+    one.unread = null;
+    const book = quoteFromArrow(table);
+    // A row of a book alone states no price: the last one stated stands beside it, with its day, unless a lapse came
+    // between: that one is asked again, never shown as live.
+    const dropped = one.before && one.off === null;
+    const was = dropped ? { day: undefined, book: undefined } : { day: one.day, book: one.book };
+    const [newer, older] = behind ? [was, { day, book }] : [{ day, book }, was];
+    one.day = newer.day?.last === null && older.day?.last != null ? { ...older.day, session: newer.day.session, next: newer.day.next } : newer.day;
+    one.book = newer.book && { ...newer.book, trade: newer.book.trade ?? older.book?.trade ?? null };
+    one.before &&= !dropped && day.last === null;
+    if (dropped && day.last === null && one.rereadAt === null) {
+      one.rereadAt = one.streamed;
+      reread(one);
+    }
   } else return;
   compose(one);
 }
@@ -211,6 +234,7 @@ function frame(header: MarketEvent, arrow: Uint8Array | null): void {
 function down(): void {
   for (const one of streams.values()) {
     one.book = undefined;
+    one.before = priced(one);
     one.off ??= { lapsed: "disconnected" };
     compose(one);
   }
@@ -220,8 +244,9 @@ function opened(): void {
   for (const one of streams.values()) {
     one.retry.stop();
     ask(one);
-    if (one.rereadAt === null && one.seeded) one.rereadAt = one.streamed;
-    if (one.rereadAt !== null) reread(one);
+    if (one.rereadAt === null && !one.seeded) continue;
+    one.rereadAt = one.streamed;
+    reread(one);
   }
 }
 
@@ -252,7 +277,7 @@ export function watchQuote(item: string, seed = false): () => void {
   const key = item;
   let one = streams.get(key);
   if (!one) {
-    const made: Stream = { id: `q${++ids}`, item, readers: 0, day: undefined, book: undefined, late: null, stale: false, off: null, shown: undefined, quote: undefined, streamed: 0, seeded: false, rereadAt: null, retry: retry(() => again(made)), version: ++stamps };
+    const made: Stream = { id: `q${++ids}`, item, readers: 0, day: undefined, book: undefined, before: false, late: null, stale: false, off: null, unread: null, shown: undefined, quote: undefined, streamed: 0, seeded: false, rereadAt: null, retry: retry(() => again(made)), version: ++stamps };
     one = made;
     streams.set(key, one);
     heard(one);

@@ -93,9 +93,15 @@ GEX's backfill of SPY from four days back, with Taji holding one chain day of it
         "below_spot": -19390767.993270136,
         "call_wall": "143",
         "calls": 382920254.10353917,
+        "delay_s": null,
+        "delayed": null,
         "flip": "131.619428125",
         "magnet": "143",
         "max_pain": "141",
+        "move": null,
+        "move_high": null,
+        "move_low": null,
+        "move_used": null,
         "net": 21096685.866838455,
         "oi_date": null,
         "put_wall": "141",
@@ -128,7 +134,7 @@ A plugin holds at most 8 such calls; a ninth is `429 busy` before it reaches the
 
 ## Who sets a plugin's budget?
 
-You do, by hand, in Taji's window: a process plugin with verbs shows `Data budget $<budget> · $<spent> spent` on its card in the Plugins sheet, and **Set budget** opens its budget page ([Use plugins](../guide/plugins.md#a-plugins-data-budget)). The page posts `POST /verb/plugins/budget` `{id, data_budget}` with the window's [by-hand token](../reference/glossary.md#by-hand-token). Every other token is refused `403 hand`, `wire-token` included, and so is the phone's door, so neither the plugin, your agent nor a script running as you can raise it.
+You do, by hand, in Taji's window: a process plugin with verbs shows `Data budget $<budget> · $<spent> spent` on its page in the Plugins sheet, and **Set budget** opens its budget page ([Use plugins](../guide/plugins.md#a-plugins-data-budget)). The page posts `POST /verb/plugins/budget` `{id, data_budget}` with the window's [by-hand token](../reference/glossary.md#by-hand-token). Every other token is refused `403 hand`, `wire-token` included, and so is the phone's door, so neither the plugin, your agent nor a script running as you can raise it.
 
 - **It starts at $0.** A plugin you never budgeted is refused every paid buy, `402 budget`. A buy that costs $0, a free source's fill, still passes a $0 budget.
 - **The device's budget holds every buy too.** A plugin's buy is reserved at its quote against both ceilings in one step, so two buys at once never pass either together on their quotes. Its pull is logged at the source's own quote, which for a product other than bars is asked again just before the vendor call, and raised to the vendor's bill where that comes in higher; neither is checked against the ceilings again, so either can take the spend past them.

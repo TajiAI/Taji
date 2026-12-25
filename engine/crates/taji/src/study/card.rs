@@ -244,6 +244,10 @@ pub fn card(
             })
         })
         .collect();
+    // Each event's place in `measured`, in `events`' order.
+    let symbols: Vec<usize> = (measured.iter().enumerate())
+        .flat_map(|(k, m)| std::iter::repeat_n(k, m.events.len()))
+        .collect();
     // Per split, each event's side, in `events`' order.
     let split_sides: Vec<Vec<Option<bool>>> = (0..plan.splits.len())
         .map(|k| {
@@ -261,12 +265,7 @@ pub fn card(
         .filter_map(|m| m.today.as_ref())
         .max_by_key(|today| today.at);
     let horizons = &plan.horizons;
-    let mut base = vec![stat::Base::default(); horizons.len()];
-    for m in measured {
-        for (all, one) in base.iter_mut().zip(&m.base) {
-            all.add(one);
-        }
-    }
+    let base: Vec<&[stat::Base]> = measured.iter().map(|m| m.base.as_slice()).collect();
     let bar = bar(plan.timeframe);
     let benchmark = plan.benchmark.as_ref().map(ToString::to_string);
     let frame = Frame {
@@ -296,13 +295,18 @@ pub fn card(
             }
             _ => None,
         };
-        (stat::score(&only, &base, &frame).into_iter().enumerate())
+        let scored = stat::score(&only, &symbols, &base, &frame);
+        (scored.into_iter().enumerate())
             .map(|(at, mut scored)| {
                 if plan.each_event {
                     each_event(&mut scored, &only, at, &frame);
                 }
-                let distribution = (plan.bins)
-                    .and_then(|bins| stat::distribution(&only, at, &base[at], &frame, bins));
+                let usual = match base.as_slice() {
+                    [one] => Some(&one[at]),
+                    _ => None,
+                };
+                let distribution =
+                    (plan.bins).and_then(|bins| stat::distribution(&only, at, usual, &frame, bins));
                 let too_narrow = (plan.bins)
                     .filter(|&(unit, _)| unit == stat::Unit::Price)
                     .filter(|_| distribution.is_none() && scored.all.n >= stat::FLOOR)
@@ -329,12 +333,13 @@ pub fn card(
         .filter(|_| !measured.is_empty())
         .map(|(split, sides)| {
             let rows = [true, false].into_iter().flat_map(|above| {
-                let only: Vec<Event> = (events.iter().zip(sides))
-                    .filter(|(_, side)| **side == Some(above))
-                    .map(|((event, ..), _)| event.clone())
-                    .collect();
+                let (only, symbols): (Vec<Event>, Vec<usize>) =
+                    (events.iter().zip(&symbols).zip(sides))
+                        .filter(|(_, side)| **side == Some(above))
+                        .map(|(((event, ..), &symbol), _)| (event.clone(), symbol))
+                        .unzip();
                 let split_frame = &split_frame;
-                (stat::score(&only, &base, split_frame)
+                (stat::score(&only, &symbols, &base, split_frame)
                     .into_iter()
                     .enumerate())
                 .map(move |(at, mut scored)| {
@@ -586,11 +591,17 @@ impl Card {
                         format!("{:.1}%", d.quantiles[2]),
                     ),
                 };
+                let base = match d.base.as_slice() {
+                    [] => String::new(),
+                    base => format!(
+                        "; the base's on the same {}: {}",
+                        scored.all.n,
+                        joined(base)
+                    ),
+                };
                 lines.push(format!(
-                    "{horizon}: {what} in {bins} bins from {from}: {}; the base's on the same {}: {}. Median {median}.",
+                    "{horizon}: {what} in {bins} bins from {from}: {}{base}. Median {median}.",
                     joined(&d.counts),
-                    scored.all.n,
-                    joined(&d.base),
                 ));
             }
             if let Some(width) = too_narrow {

@@ -37,6 +37,10 @@
       "provider": "unusual-whales"
     },
     {
+      "about": "Company and market data from Financial Modeling Prep on your own API key: financial statements, analyst targets, earnings, news, insider and congressional trades, the economic calendar, and prices.",
+      "provider": "fmp"
+    },
+    {
       "about": "The SEC's free public filings database: every US-listed company's filings to read and search, its financial statements, its insiders' trades and the funds that hold it, straight from what was filed.",
       "provider": "edgar"
     },
@@ -49,7 +53,7 @@
       "provider": "cboe-daily"
     },
     {
-      "about": "State Street's free daily holdings file of its SPDR S&P 500 ETF, with no account: the members of the S&P 500 and each one's weight, as of the last business day.",
+      "about": "State Street's free daily holdings files of its SPDR funds, with no account: the US-listed stocks a fund such as XLK holds and each one's weight, and off SPY's the members of the S&P 500, as of the last business day.",
       "provider": "ssga"
     },
     {
@@ -1036,6 +1040,226 @@
       "product": "chains",
       "provider": "unusual-whales",
       "title": "Option chain"
+    },
+    {
+      "ahead": [
+        "massive",
+        "alpaca"
+      ],
+      "classes": [
+        "equity",
+        "index"
+      ],
+      "panel": "chart",
+      "product": "bars",
+      "provider": "fmp",
+      "title": "Chart"
+    },
+    {
+      "ahead": [
+        "massive",
+        "alpaca"
+      ],
+      "classes": [
+        "equity",
+        "crypto"
+      ],
+      "panel": "chart",
+      "product": "quotes",
+      "provider": "fmp",
+      "title": "Chart"
+    },
+    {
+      "ahead": [
+        "massive"
+      ],
+      "classes": [
+        "equity"
+      ],
+      "panel": "chart-events",
+      "product": "earnings",
+      "provider": "fmp",
+      "title": "Chart events"
+    },
+    {
+      "ahead": [
+        "massive",
+        "alpaca"
+      ],
+      "classes": [
+        "equity"
+      ],
+      "panel": "chart-events",
+      "product": "corporate_actions",
+      "provider": "fmp",
+      "title": "Chart events"
+    },
+    {
+      "ahead": [
+        "alpaca",
+        "massive"
+      ],
+      "classes": [
+        "equity"
+      ],
+      "panel": "chart-events",
+      "product": "news",
+      "provider": "fmp",
+      "title": "Chart events"
+    },
+    {
+      "ahead": [
+        "edgar"
+      ],
+      "classes": [
+        "equity"
+      ],
+      "panel": "chart-events",
+      "product": "insider_trades",
+      "provider": "fmp",
+      "title": "Chart events"
+    },
+    {
+      "ahead": [
+        "massive",
+        "alpaca"
+      ],
+      "classes": [
+        "equity"
+      ],
+      "panel": "symbol-search",
+      "product": "search",
+      "provider": "fmp",
+      "title": "Symbol search"
+    },
+    {
+      "ahead": [
+        "alpaca",
+        "massive"
+      ],
+      "classes": [
+        "equity"
+      ],
+      "panel": "symbol-info",
+      "product": "details",
+      "provider": "fmp",
+      "title": "Symbol info"
+    },
+    {
+      "ahead": [
+        "alpaca",
+        "massive"
+      ],
+      "classes": [
+        "equity"
+      ],
+      "panel": "news",
+      "product": "news",
+      "provider": "fmp",
+      "title": "News"
+    },
+    {
+      "ahead": [
+        "edgar"
+      ],
+      "classes": [
+        "equity"
+      ],
+      "panel": "insiders",
+      "product": "insider_trades",
+      "provider": "fmp",
+      "title": "Insider trades"
+    },
+    {
+      "ahead": [
+        "edgar",
+        "massive"
+      ],
+      "classes": [
+        "equity"
+      ],
+      "panel": "financials",
+      "product": "fundamentals",
+      "provider": "fmp",
+      "title": "Financials"
+    },
+    {
+      "ahead": [
+        "massive"
+      ],
+      "classes": [
+        "equity"
+      ],
+      "panel": "calendar",
+      "product": "earnings",
+      "provider": "fmp",
+      "title": "Calendar"
+    },
+    {
+      "ahead": [
+        "massive",
+        "alpaca"
+      ],
+      "classes": [
+        "equity"
+      ],
+      "panel": "calendar",
+      "product": "corporate_actions",
+      "provider": "fmp",
+      "title": "Calendar"
+    },
+    {
+      "ahead": [],
+      "classes": [],
+      "panel": "calendar",
+      "product": "economic",
+      "provider": "fmp",
+      "title": "Calendar"
+    },
+    {
+      "ahead": [],
+      "classes": [],
+      "panel": "calendar",
+      "product": "ipos",
+      "provider": "fmp",
+      "title": "Calendar"
+    },
+    {
+      "ahead": [
+        "massive",
+        "alpaca"
+      ],
+      "classes": [
+        "equity"
+      ],
+      "panel": "hotlists-screener",
+      "product": "screener",
+      "provider": "fmp",
+      "title": "Screener"
+    },
+    {
+      "ahead": [
+        "massive",
+        "alpaca"
+      ],
+      "classes": [
+        "equity",
+        "crypto"
+      ],
+      "panel": "dom",
+      "product": "trades",
+      "provider": "fmp",
+      "title": "DOM"
+    },
+    {
+      "ahead": [],
+      "classes": [
+        "index"
+      ],
+      "panel": "sector-map",
+      "product": "constituents",
+      "provider": "fmp",
+      "title": "Sector map"
     },
     {
       "ahead": [],

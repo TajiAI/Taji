@@ -27,6 +27,7 @@ register([
 
 const { default: Canvas } = await import("./Canvas");
 const { attention, Chats, Chip, frontOf, Header, holdsScreen, Strip, Theatre, useTheatre } = await import("./Phone");
+const { askApprovals } = await import("./Approvals");
 const { useWakeLock } = await import("./wakeLock");
 
 const PATH = "desk/d/layout";
@@ -99,6 +100,16 @@ test("the chip says the first that holds: unreachable, then needs you, then work
     await act(async () => root.render(<Chip said={attention(state)} onConversation={() => {}} />));
     expect(host.querySelector('[data-eid="ph.chip"]')?.textContent ?? null).toBe(words);
   }
+});
+
+test("a tap on Needs you opens the approvals in the chip's place; once they go it is back", async () => {
+  const said = attention({ down: null, needs: 1, working: undefined, busy: false });
+  await act(async () => root.render(<Chip said={said} onConversation={() => {}} />));
+  const chip = () => host.querySelector<HTMLElement>('[data-eid="ph.chip"]');
+  await act(async () => chip()!.click());
+  expect(chip()).toBeNull();
+  await act(async () => askApprovals(false));
+  expect(chip()?.textContent).toBe("Needs you · 1");
 });
 
 test("a chart in front on Desk holds the screen on; Positions or a hidden page lets it go; seen again it holds it again", async () => {
@@ -224,7 +235,7 @@ test("a refused desk switch from Chats is said, and opens no chat", async () => 
     await act(async () => host.querySelector<HTMLElement>('[data-eid="ph.chats.s1"]')!.click());
   });
   expect(posted).toEqual(["/verb/desk/e/switch"]);
-  expect(said).toEqual(["desk_busy: a replay holds it"]);
+  expect(said).toEqual(["A replay holds it"]);
   expect(opened).toEqual([]);
 });
 
@@ -234,10 +245,10 @@ test("a refused desk switch from the picker is said", async () => {
     await act(async () => host.querySelector<HTMLElement>('[data-eid="ph.header.picker"]')!.click());
     await act(async () => document.querySelector<HTMLElement>('[data-eid="ph.desk.e"]')!.click());
   });
-  expect(said).toEqual(["desk_busy: a replay holds it"]);
+  expect(said).toEqual(["A replay holds it"]);
 });
 
-test("the header's price carries the D while its quote is delayed, named by who and how late; a live quote none", async () => {
+test("the header names who serves its quote and, delayed, how late; one whose feed lapsed the time it was last seen", async () => {
   const { dayQuotesArrow, live, sent } = await import("@taji/plugin/test");
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData(["read", "desk/d/chart/1/view"], { symbol: "future:ESZ26" });
@@ -245,15 +256,18 @@ test("the header's price carries the D while its quote is delayed, named by who 
   await until(() => sent.some((one) => one.type === "stream" && one.product === "quotes"));
   const id = sent.findLast((one) => one.type === "stream" && one.product === "quotes")!.id;
   const day = { symbol: "ESZ26", last: "6699.75", prev_close: "6687.25", change: "12.50", change_pct: "0.1869", session: "regular", session_change: null, session_change_pct: null, next: null };
-  const mark = () => host.querySelector<HTMLElement>('[data-eid="ph.header.delayed"]');
+  const mark = () => host.querySelector<HTMLElement>('[data-eid="ph.header.source"]');
   await act(async () => live().frame({ type: "rows", id, history: false }, dayQuotesArrow([day])));
   expect(host.querySelector(".cf-px")?.textContent).toContain("6699.75");
-  expect(mark()).toBeNull();
-  await act(async () => live().frame({ type: "status", id, symbol: "future:ESZ26", provider: "yahoo", liveness: "delayed", delay_s: 600 }));
-  expect(mark()?.textContent).toBe("D");
-  expect(mark()?.getAttribute("aria-label")).toMatch(/^Delayed data: .+ is 10 min delayed$/);
-  await act(async () => live().frame({ type: "status", id, symbol: "future:ESZ26", provider: "yahoo", liveness: "live", delay_s: null }));
-  expect(mark()).toBeNull();
+  expect(mark()?.textContent).toBe("alpaca");
+  await act(async () => live().frame({ type: "status", id, symbol: "future:ESZ26", provider: "alpaca", liveness: "delayed", delay_s: 600 }));
+  expect(mark()?.textContent).toBe("alpacaD· Delayed 10m");
+  expect(mark()?.querySelector(".chip")?.getAttribute("data-tip")).toMatch(/^Delayed data: .+ is 10 min delayed$/);
+  await act(async () => live().frame({ type: "status", id, symbol: "future:ESZ26", provider: "alpaca", liveness: "live", delay_s: null }));
+  expect(mark()?.textContent).toBe("alpaca");
+
+  await act(async () => live().frame({ type: "status", id, symbol: "future:ESZ26", provider: "alpaca", liveness: "disconnected", error: "the feed closed" }));
+  expect(host.querySelector(".cf-px")?.textContent).toMatch(/^6699\.75as of /);
 });
 
 test("the header's price is the one its change is of: past the close the session's, not the overnight last", async () => {
@@ -265,5 +279,5 @@ test("the header's price is the one its change is of: past the close the session
   await until(() => stream() !== undefined);
   const night = { symbol: "QQQ", last: "672.27", prev_close: "677.90", change: "0.07", change_pct: "0.0103", session_close: "677.97", session: "overnight", session_change: "-5.70", session_change_pct: "-0.8407", next: null };
   await act(async () => live().frame({ type: "rows", id: stream()!.id, history: false }, dayQuotesArrow([night])));
-  expect(host.querySelector(".cf-px")?.textContent).toBe("677.970.01%");
+  expect(host.querySelector(".cf-px")?.textContent).toBe("677.970.01%alpaca");
 });
