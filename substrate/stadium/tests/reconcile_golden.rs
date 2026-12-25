@@ -7070,44 +7070,19 @@ fn listed_buy(symbol: &str, order: &str, state: &str, filled: i64) -> OrderSnaps
 }
 
 /// An order list older than a fill already booked, the positions read after it still holding
-/// the shares: the fill stands, and the next list owes nothing.
+/// the shares: the fill stands, and the next list owes nothing. A real bust its positions read
+/// lags is booked when the next list states the same total; a list that states another starts
+/// the wait again. What waits opens no break.
 #[tokio::test]
-async fn an_older_order_list_never_erases_a_booked_fill() {
-    let (journal, venue) = two_orders().await;
-    let pfe = |state: &str, filled: i64| {
-        vec![
-            listed_buy("PFE", PFE_ORDER, state, filled),
-            listed_buy("F", F_ORDER, "new", 0),
-        ]
-    };
-    let four = || vec![leg_pos("PFE", 4)];
-    let booked = passes(&journal, &venue, vec![(pfe("filled", 4), four())]).await;
-    assert_eq!(net(&booked, "PFE"), Decimal::new(4, 0));
-
-    let old = vec![(pfe("new", 0), four())];
-    let events = passes_from(&journal, &venue, "2026-11-25T14:37:01Z", old).await;
-    assert_eq!(
-        (net(&events, "PFE"), corrections(&events)),
-        (Decimal::new(4, 0), vec![])
-    );
-    let current = vec![(pfe("filled", 4), four())];
-    let events = passes_from(&journal, &venue, "2026-11-25T14:37:02Z", current).await;
-    assert_eq!(
-        fills(&events),
-        [(PFE_ORDER.to_string(), Decimal::new(4, 0))]
-    );
-}
-
-/// A real bust its positions read lags is booked when the next list states the same total; a
-/// list that states another starts the wait again. What waits opens no break.
-#[tokio::test]
-async fn a_lowered_fill_positions_deny_is_booked_when_the_next_list_repeats_it() {
+async fn a_lowered_fill_positions_deny_is_booked_only_when_the_next_list_repeats_it() {
     let (journal, venue) = two_orders().await;
     let ops: Arc<dyn ReconcileOps> = venue.clone();
     let halt = race_halt(&journal);
     let start: jiff::Timestamp = "2026-11-25T14:37:00Z".parse().unwrap();
     let mut lowered = Lowered::new();
     let steps = [
+        ("filled", 4),
+        ("new", 0),
         ("filled", 4),
         ("filled", 2),
         ("canceled", 0),
@@ -7136,6 +7111,11 @@ async fn a_lowered_fill_positions_deny_is_booked_when_the_next_list_repeats_it()
         .await
         .unwrap();
         let events = journal.events_since(PAPER, None).await.unwrap();
+        if i == 2 {
+            let four = Decimal::new(4, 0);
+            assert_eq!(fills(&events), [(PFE_ORDER.to_string(), four)]);
+            assert_eq!(corrections(&events), vec![]);
+        }
         nets.push((net(&events, "PFE"), lowered.len(), report.open.len()));
     }
     let four = Decimal::new(4, 0);
@@ -7144,42 +7124,17 @@ async fn a_lowered_fill_positions_deny_is_booked_when_the_next_list_repeats_it()
         [
             (four, 0, 0),
             (four, 1, 0),
+            (four, 0, 0),
+            (four, 1, 0),
             (four, 1, 0),
             (Decimal::ZERO, 0, 1)
         ]
     );
 }
 
-/// An order for 4 raised to 5 in the broker's own app under its one id, then filled: another
-/// symbol's fill in a later pass is still booked.
-#[tokio::test]
-async fn an_order_filled_past_its_size_leaves_other_fills_booked() {
-    let (journal, venue) = two_orders().await;
-    let listed = |f_state: &str, f: i64| {
-        vec![
-            listed_buy("PFE", PFE_ORDER, "filled", 5),
-            listed_buy("F", F_ORDER, f_state, f),
-        ]
-    };
-    let both = || vec![leg_pos("PFE", 5), leg_pos("F", 2)];
-    let events = passes(
-        &journal,
-        &venue,
-        vec![
-            (listed("new", 0), vec![leg_pos("PFE", 5)]),
-            (listed("filled", 2), both()),
-            (listed("filled", 2), both()),
-        ],
-    )
-    .await;
-    assert_eq!(
-        (net(&events, "PFE"), net(&events, "F")),
-        (Decimal::new(5, 0), Decimal::TWO)
-    );
-}
-
-/// A contradicted order is said on every pass and its symbol kept as it was, an open break
-/// included; a gap on another symbol opens, confirms and is adopted meanwhile.
+/// An order for 4 raised to 5 in the broker's own app under its one id, then filled: it is said
+/// on every pass and its symbol kept as it was, an open break included; another symbol's fill
+/// is booked, and its gap opens, confirms and is adopted meanwhile.
 #[tokio::test]
 async fn a_contradicted_order_is_set_aside_with_its_symbol_alone() {
     let (journal, venue) = two_orders().await;
@@ -7188,18 +7143,24 @@ async fn a_contradicted_order_is_set_aside_with_its_symbol_alone() {
     let start: jiff::Timestamp = "2026-11-25T14:37:00Z".parse().unwrap();
     // The third pass books the fifth share of four; the ones after it read the contradiction.
     let steps = [
-        (4, 4, 2),
-        (4, 6, 2),
-        (5, 6, 2),
-        (5, 6, 3),
-        (5, 7, 3),
-        (5, 7, 3),
+        (4, 4, 0, 0),
+        (4, 6, 0, 0),
+        (5, 6, 0, 0),
+        (5, 6, 2, 2),
+        (5, 6, 2, 3),
+        (5, 7, 2, 3),
+        (5, 7, 2, 3),
     ];
     let mut breaks = Vec::new();
-    for (i, (filled, pfe, f)) in steps.into_iter().enumerate() {
+    for (i, (filled, pfe, f_filled, f)) in steps.into_iter().enumerate() {
         let orders = vec![
             listed_buy("PFE", PFE_ORDER, "filled", filled),
-            listed_buy("F", F_ORDER, "filled", 2),
+            listed_buy(
+                "F",
+                F_ORDER,
+                if f_filled == 0 { "new" } else { "filled" },
+                f_filled,
+            ),
         ];
         venue.set(orders, vec![leg_pos("PFE", pfe), leg_pos("F", f)]);
         let now = start + jiff::SignedDuration::from_secs(60 * i as i64);
@@ -7219,6 +7180,7 @@ async fn a_contradicted_order_is_set_aside_with_its_symbol_alone() {
     }
     assert!(breaks.iter().all(|b| *b == breaks[0]), "{breaks:?}");
     let events = journal.events_since(PAPER, None).await.unwrap();
+    assert!(fills(&events).contains(&(F_ORDER.to_string(), Decimal::TWO)));
     assert_eq!(
         (net(&events, "PFE"), net(&events, "F")),
         (Decimal::new(5, 0), Decimal::new(3, 0))

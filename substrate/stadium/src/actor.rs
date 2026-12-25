@@ -6044,9 +6044,9 @@ mod batch_command {
     }
 
     /// A write whose turn never comes left nothing at the venue, so it reads not sent, never
-    /// possibly live.
+    /// possibly live: a cancel says so at once, as one held by a budget does.
     #[tokio::test(start_paused = true)]
-    async fn a_place_whose_turn_never_comes_is_not_sent() {
+    async fn a_write_whose_turn_never_comes_is_not_sent() {
         let slot = Arc::new(WriteSlot::new());
         let (journal, broker, handle) = queued_on(slot.clone());
         let _other = slot.take().await;
@@ -6058,12 +6058,7 @@ mod batch_command {
         );
         assert_eq!(broker.placed(), 0);
         assert_eq!(kinds(&journal).await, ["IntentReceived", "IntentRejected"]);
-    }
 
-    /// A cancel whose turn never comes left nothing at the venue: it says so at once, as one
-    /// held by a budget does, and the order works as before.
-    #[tokio::test(start_paused = true)]
-    async fn a_cancel_whose_turn_never_comes_is_refused_as_not_sent() {
         let slot = Arc::new(WriteSlot::new());
         let (_journal, _broker, handle) = queued_on(slot.clone());
         let mut resting = equity_intent("QQQ");
