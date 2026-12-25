@@ -144,6 +144,21 @@ test("trade history: every round trip with its account's mark and who placed it,
   expect(PERIODS.map((one) => one.label)).toContain("Last 7 days");
 });
 
+test("trade history: the P&L is headed as the gross figure it is, beside the fees the kernel states", () => {
+  const [paid, ...rest] = trades.rows;
+  const markup = live({ [tradesPath("live", "7", LIVE.since_utc)]: { ...trades, rows: [{ ...paid, fees: "4.5" }, ...rest] } });
+  const table = markup.slice(markup.indexOf('data-eid="accounts.trades"'));
+  const heads = [...table.matchAll(/<th[^>]*>(.*?)<\/th>/g)].map((one) => one[1]!.replace(/<[^>]+>/g, ""));
+  const pnl = heads.indexOf("P&amp;L");
+  expect(heads.slice(pnl, pnl + 2)).toEqual(["P&amp;L", "Fees"]);
+  const cells = (trip: { account: string; id: string }) => {
+    const row = table.slice(table.indexOf(`data-eid="accounts.trade.${trip.account}.${trip.id}"`));
+    return [...row.slice(0, row.indexOf("</tr>")).matchAll(/<td[^>]*>(.*?)<\/td>/g)].map((one) => one[1]!.replace(/<[^>]+>/g, "")).slice(pnl, pnl + 2);
+  };
+  expect(cells(paid!)).toEqual(["+$225.00", "$4.50"]);
+  expect(cells(rest[1]!)).toEqual(["−$96.00", "—"]);
+});
+
 test("one account: no Held at, no share bar, and the totals show its own buying power", () => {
   const one: BookNode = { ...LIVE, accounts: LIVE.accounts.filter((row) => row.brokerage === "schwab") };
   const markup = shown({ [bookPath("live")]: one });

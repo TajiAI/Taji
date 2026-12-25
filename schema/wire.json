@@ -12912,7 +12912,7 @@
             "type": "string"
           },
           "fee_rows": {
-            "description": "The fees the venue charged since, booked against the day and never a fill (the key-and-secret venue's `FEE` and `CFEE` activities, posted end of day, asked every ten minutes); `[]` and `fees` `\"0\"` when it charged none, both `null` from a venue that states none.",
+            "description": "The fees the venue charged since, booked against the day and never a fill (the key-and-secret venue's `FEE` and `CFEE` activities, posted end of day, asked every ten minutes); `[]` and `fees` `\"0\"` when it charged none, `null` from a venue that answers no such list.",
             "items": {
               "$ref": "#/components/schemas/FeeRow"
             },
@@ -12922,7 +12922,7 @@
             ]
           },
           "fees": {
-            "description": "The sum of `fee_rows`; `null` from a venue that states none.",
+            "description": "What today's fees come to, a charge negative: the sum of `fee_rows` where the venue answers that list, else of the fees today's fills state (a corrected fill's as corrected; a fee in kind is in the cost, never here). `null` where neither states any.",
             "pattern": "^-?\\d+(\\.\\d+)?$",
             "type": [
               "string",
@@ -34362,7 +34362,7 @@
             ]
           },
           "day_pnl": {
-            "description": "The row's part of `day.pnl`: what today's executions on the symbol `closed`, what the row made today, and today's `fee_rows` naming the symbol. `null` where the row has no mark or multiplier, or a part held into the day has no prior close; a symbol closed flat today has no row, so its part is in `day.pnl` alone. A coin's today starts at 16:00 ET of the previous NYSE session's date.",
+            "description": "The row's part of `day.pnl`: what today's executions on the symbol `closed`, what the row made today, and today's fees on the symbol, read as `day.fees` is. `null` where the row has no mark or multiplier, or a part held into the day has no prior close; a symbol closed flat today has no row, so its part is in `day.pnl` alone. A coin's today starts at 16:00 ET of the previous NYSE session's date.",
             "pattern": "^-?\\d+(\\.\\d+)?$",
             "type": [
               "string",

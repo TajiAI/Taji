@@ -155,6 +155,25 @@ test("the orders table has a Filled column and says Partially filled for a part-
   expect(markup).toContain(">60<");
 });
 
+test("a closed trade's PnL is headed as the gross figure it is, beside the fees the kernel states", async () => {
+  await streamed(NONE_HELD);
+  setTab(PLACE, "trades");
+  const trade = { id: "t1", instrument: { Equity: { symbol: "AAPL" } }, side: "long", qty: "1", entry_price: "100", exit_price: "105", opened_at: 1_700_000_000, closed_at: 1_700_000_600, last_at: 1_700_000_600, pnl: "5", fees: "4.5", return_pct: "5", fills: ["x1", "x2"] };
+  const cells = (fees: string | null) => {
+    const markup = shown({ ...ANSWERED, [`trading/${ACCOUNT}/orders`]: [], [`trading/${ACCOUNT}/trades`]: { rows: [{ ...trade, fees }], rows_total: 1 } });
+    const words = (html: string, tag: string) => [...html.matchAll(new RegExp(`<${tag}[ >].*?</${tag}>`, "g"))].map((one) => one[0].replace(/<[^>]+>/g, ""));
+    const table = markup.slice(markup.indexOf('class="tp-table"'));
+    const heads = words(table, "th");
+    const pnl = heads.indexOf("PnL");
+    const rows = words(table.slice(table.indexOf("<tbody")), "tr").length;
+    const body = words(table, "td");
+    return [heads.slice(pnl, pnl + 2), ...Array.from({ length: rows }, (_, row) => body.slice(row * heads.length + pnl, row * heads.length + pnl + 2))];
+  };
+  // The exit's row states the trade's money; the entry's states none.
+  expect(cells("4.5")).toEqual([["PnL", "Fees"], ["+5.00 USD", "4.50"], ["", ""]]);
+  expect(cells(null)).toEqual([["PnL", "Fees"], ["+5.00 USD", "—"], ["", ""]]);
+});
+
 test("two places keep separate tabs, and a new place opens on the last pick", () => {
   const activeTab = (place: string) => {
     const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });

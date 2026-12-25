@@ -400,7 +400,8 @@ export default function Trading({ chart, place }: { chart: string | null; place:
     { head: "Order ID", cell: (t) => <span className="tp-id">{orderOf.get((exit(t) ? t.fills.at(-1) : t.fills[0]) ?? "") ?? "—"}</span> },
     { head: "Price", cell: (t) => avgPrice(exit(t) ? t.exit_price : t.entry_price, t.instrument), n: true },
     { head: "Size", cell: (t) => qty(t.qty), n: true },
-    { head: "Net PnL", cell: (t) => (exit(t) ? <Pnl text={t.pnl} /> : null), n: true },
+    { head: "PnL", cell: (t) => (exit(t) ? <Pnl text={t.pnl} /> : null), n: true },
+    { head: "Fees", cell: (t) => (exit(t) ? cents(t.fees) : null), n: true },
     {
       head: "Return",
       cell: (t) => (exit(t) ? <Pnl text={t.return_pct} pct /> : null),

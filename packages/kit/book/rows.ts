@@ -6,7 +6,7 @@ import type { Order } from "./trades";
 
 const MINUS = "−"; // U+2212, never a hyphen
 export const DASH = "—";
-export const TODAY_TIP = "Today: what your positions made since the prior close (a coin's day starts 16:00 ET), fees included; deposits and withdrawals excluded";
+export const TODAY_TIP = "Today: what your positions made since the prior close (a coin's day starts 16:00 ET), with the fees your broker states; deposits and withdrawals excluded";
 
 /** A status word in sentence case: the wire's `not_connected` reads "Not connected". */
 export const sentence = (word: string) => {

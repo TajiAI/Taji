@@ -4092,9 +4092,9 @@ export interface components {
         Day: {
             /** What the same executions made today as a brokerage's day P&L states it: a part held into the day (today's reductions take it first) from its prior close, a lot opened today from its entry, never from an older one. The prior close is the daily bar's close of the trading day before the day's date exactly as the vendor serves it (`quotes::prior_close`, the quote's `prev_close` rule), read for each day until it is served, then fixed until the next; a read of another day (a Mac that slept through midnight) is none. An equity's or index's is its last regular session's (never a minute's close), a future's its last trade date's (a lot held from Friday is measured from Friday's on Saturday, Sunday and Monday, and the 18:00 Globex roll changes nothing), a coin's the close of its last 1-minute bar before its day starts; each is unpriced until that bar is served, and an option has none. */
             closed: string;
-            /** The fees the venue charged since, booked against the day and never a fill (the key-and-secret venue's `FEE` and `CFEE` activities, posted end of day, asked every ten minutes); `[]` and `fees` `"0"` when it charged none, both `null` from a venue that states none. */
+            /** The fees the venue charged since, booked against the day and never a fill (the key-and-secret venue's `FEE` and `CFEE` activities, posted end of day, asked every ten minutes); `[]` and `fees` `"0"` when it charged none, `null` from a venue that answers no such list. */
             fee_rows: (components["schemas"]["FeeRow"][] | null);
-            /** The sum of `fee_rows`; `null` from a venue that states none. */
+            /** What today's fees come to, a charge negative: the sum of `fee_rows` where the venue answers that list, else of the fees today's fills state (a corrected fill's as corrected; a fee in kind is in the cost, never here). `null` where neither states any. */
             fees: (string | null);
             /** How many executions `…/fills` lists since, whoever placed them. */
             fills: number;
@@ -10549,7 +10549,7 @@ export interface components {
             as_of: (string | null);
             /** What the open position cost; `null` on a lot whose basis Taji cannot state (see `day.unpriced`). */
             basis: (string | null);
-            /** The row's part of `day.pnl`: what today's executions on the symbol `closed`, what the row made today, and today's `fee_rows` naming the symbol. `null` where the row has no mark or multiplier, or a part held into the day has no prior close; a symbol closed flat today has no row, so its part is in `day.pnl` alone. A coin's today starts at 16:00 ET of the previous NYSE session's date. */
+            /** The row's part of `day.pnl`: what today's executions on the symbol `closed`, what the row made today, and today's fees on the symbol, read as `day.fees` is. `null` where the row has no mark or multiplier, or a part held into the day has no prior close; a symbol closed flat today has no row, so its part is in `day.pnl` alone. A coin's today starts at 16:00 ET of the previous NYSE session's date. */
             day_pnl: (string | null);
             /** The Desk whose seat owns it; `null` on a human, agent or venue-held row. */
             desk_id: (string | null);

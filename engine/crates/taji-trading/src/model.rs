@@ -11495,6 +11495,7 @@ impl TradingModel {
                         .map(|(row, stops)| {
                             let day_pnl = day_pnl(
                                 row,
+                                &fills,
                                 steps,
                                 day_start(row.instrument.class(), now),
                                 prior.get(&row.symbol()).copied(),
@@ -11631,6 +11632,7 @@ impl TradingModel {
                 let view = self.root.read_model().account(&self.account);
                 let day_pnl = day_pnl(
                     &row,
+                    view.as_ref().map_or(&[][..], |view| &view.fills),
                     view.as_ref().map_or(&[][..], |view| &view.steps),
                     day_start(row.instrument.class(), now),
                     self.root.marks().prior_close(&row.instrument, now),
@@ -14810,7 +14812,7 @@ pub struct Position {
     pub mark: Option<Decimal>,
     /// In dollars on the fills' multiplier; `null` where it is not known.
     pub unrealized: Option<Decimal>,
-    /// The row's part of `day.pnl`: what today's executions on the symbol `closed`, what the row made today, and today's `fee_rows` naming the symbol. `null` where the row has no mark or multiplier, or a part held into the day has no prior close; a symbol closed flat today has no row, so its part is in `day.pnl` alone. A coin's today starts at 16:00 ET of the previous NYSE session's date.
+    /// The row's part of `day.pnl`: what today's executions on the symbol `closed`, what the row made today, and today's fees on the symbol, read as `day.fees` is. `null` where the row has no mark or multiplier, or a part held into the day has no prior close; a symbol closed flat today has no row, so its part is in `day.pnl` alone. A coin's today starts at 16:00 ET of the previous NYSE session's date.
     pub day_pnl: Option<Decimal>,
     /// `(mark − basis) / basis × 100`, signed by the side held.
     pub pct: Option<Decimal>,
@@ -14884,9 +14886,9 @@ pub struct Day {
     pub closed: Decimal,
     /// What the open rows made today by the same rule: the part held into the day from its prior close, the rest from today's entry. `null` where no row has one.
     pub unrealized: Option<Decimal>,
-    /// The sum of `fee_rows`; `null` from a venue that states none.
+    /// What today's fees come to, a charge negative: the sum of `fee_rows` where the venue answers that list, else of the fees today's fills state (a corrected fill's as corrected; a fee in kind is in the cost, never here). `null` where neither states any.
     pub fees: Option<Decimal>,
-    /// The fees the venue charged since, booked against the day and never a fill (the key-and-secret venue's `FEE` and `CFEE` activities, posted end of day, asked every ten minutes); `[]` and `fees` `"0"` when it charged none, both `null` from a venue that states none.
+    /// The fees the venue charged since, booked against the day and never a fill (the key-and-secret venue's `FEE` and `CFEE` activities, posted end of day, asked every ten minutes); `[]` and `fees` `"0"` when it charged none, `null` from a venue that answers no such list.
     pub fee_rows: Option<Vec<Fee>>,
     /// `closed`, `unrealized` and `fees` together; `null` with no fill, fee or open row, and while an open row has no mark.
     pub pnl: Option<Decimal>,
@@ -14944,10 +14946,10 @@ fn position_node(
 /// Today's P&L, as the brokers' day P&L states it: what today's executions
 /// `closed` (a lot held into the day from its prior close, one opened today
 /// from its entry), plus what the book's open rows made today
-/// ([`day_unrealized`]), plus the fees the venue charged today, and that over
-/// the equity the day started on. `realized` is what the same executions
-/// booked against the average cost each met (gross of money fees, a buy's fee
-/// in kind in that cost), the journal's
+/// ([`day_unrealized`]), plus today's fees (the venue's list alone where it
+/// answers one, else [`fill_fees`]), and that over the equity the day started
+/// on. `realized` is what the same executions booked against the average cost
+/// each met (gross of money fees, a buy's fee in kind in that cost), the journal's
 /// fills and the venue's `outside` ones alike. `unpriced` counts today's
 /// executions that closed a lot whose basis the fold cannot state
 /// (`fold_unpriced`; nothing into `realized`) or closed a held lot with no
@@ -14957,9 +14959,9 @@ fn position_node(
 ///
 /// `null` rather than a confident zero wherever there is nothing to state — no
 /// fill of either set, fee or marked row today is no P&L, nor is a day whose
-/// open row has no mark, a venue that states
-/// no fees has `fees` `null`, and a venue that has not answered its equity
-/// gives no percentage.
+/// open row has no mark, a venue that states no fee on its list or its fills
+/// has `fees` `null`, and a venue that has not answered its equity gives no
+/// percentage.
 #[allow(clippy::too_many_arguments)]
 fn day_node(
     now: jiff::Timestamp,
@@ -15029,9 +15031,10 @@ fn day_node(
             })
             .collect()
     });
-    let fee_total = fee_rows
-        .as_ref()
-        .map(|rows| rows.iter().map(|f| f.amount).sum::<Decimal>());
+    let fee_total = match &fee_rows {
+        Some(rows) => Some(rows.iter().map(|f| f.amount).sum::<Decimal>()),
+        None => fill_fees(today.iter().copied()),
+    };
     let pnl = (unmarked == 0
         && (!today.is_empty()
             || !today_outside.is_empty()
@@ -15057,6 +15060,15 @@ fn day_node(
         pnl,
         pct,
     }
+}
+
+/// What `fills` state they cost, at the fee list's sign: a charge negative.
+/// `None` where none states a money fee; a fee in kind is in the cost already.
+fn fill_fees<'a>(fills: impl Iterator<Item = &'a taji_brokerage::Fill>) -> Option<Decimal> {
+    fills
+        .filter_map(|f| f.fee)
+        .map(|fee| -fee)
+        .reduce(|a, b| a + b)
 }
 
 /// One symbol's fold steps since its day began split as the brokers' day P&L
@@ -15162,11 +15174,12 @@ fn day_unrealized(
 }
 
 /// `row`'s part of [`day_node`]'s `pnl`, by its rule: what today's executions
-/// on the symbol `closed`, what the row made today, and today's fees naming
+/// on the symbol `closed`, what the row made today, and today's fees on
 /// the symbol. `None` where a part has no price: no mark or multiplier, or a
 /// part held into the day with no prior close.
 fn day_pnl(
     row: &crate::read_model::BookRow,
+    fills: &[taji_brokerage::Fill],
     steps: &[taji_brokerage::trips::Step],
     since_utc: i64,
     prior: Option<Decimal>,
@@ -15178,12 +15191,16 @@ fn day_pnl(
     if held_unpriced || !walk.unpriced.is_empty() {
         return None;
     }
-    let fees: Decimal = fees
-        .unwrap_or_default()
-        .iter()
-        .filter(|f| f.at_utc >= since_utc && f.symbol.as_deref() == Some(symbol.as_str()))
-        .map(|f| f.amount)
-        .sum();
+    let fees: Decimal = match fees {
+        Some(list) => (list.iter())
+            .filter(|f| f.at_utc >= since_utc && f.symbol.as_deref() == Some(symbol.as_str()))
+            .map(|f| f.amount)
+            .sum(),
+        None => {
+            fill_fees((fills.iter()).filter(|f| f.at >= since_utc && f.instrument.id() == symbol))
+                .unwrap_or_default()
+        }
+    };
     Some(walk.closed + made? + fees)
 }
 
@@ -20362,7 +20379,8 @@ mod tests {
         .expect("a day")
     }
 
-    /// The day nets the venue's fee rows; `realized` stays gross.
+    /// The day nets the venue's fee list alone where it answers one, else what
+    /// its fills today state; `realized` stays gross.
     #[test]
     fn the_day_nets_the_venues_fees_and_realized_stays_gross() {
         let now = today().as_second();
@@ -20404,57 +20422,94 @@ mod tests {
             amount,
             description: None,
         };
-        let fees = [fee("a", d(-2, 2)), fee("b", d(-1, 2))];
         let steps = [aapl_step(now, 2, -1, 110)];
         let prior = BTreeMap::from([("AAPL".to_string(), d(100, 0))]);
-        let none = BTreeSet::new();
-
-        let day = day_node(
-            today(),
-            std::slice::from_ref(&fill),
-            &[],
-            &none,
-            std::slice::from_ref(&row),
-            &steps,
-            &prior,
-            None,
-            Some(&fees),
-        );
-        assert_eq!(
-            (&day["pnl"], &day["realized"], &day["fees"]),
-            (&json!("14.97"), &json!("10"), &json!("-0.03")),
-            "{day}"
-        );
-        assert_eq!(day["fee_rows"].as_array().map(Vec::len), Some(2), "{day}");
-
-        let answered_none = day_node(
-            today(),
-            std::slice::from_ref(&fill),
-            &[],
-            &none,
-            std::slice::from_ref(&row),
-            &steps,
-            &prior,
-            None,
-            Some(&[]),
-        );
-        assert_eq!(answered_none["fees"], json!("0"), "{answered_none}");
-        let states_none = day_node(
-            today(),
-            &[fill],
-            &[],
-            &none,
-            &[row],
-            &steps,
-            &prior,
-            None,
-            None,
-        );
-        assert_eq!(
-            (&states_none["fees"], &states_none["pnl"]),
-            (&Value::Null, &json!("15")),
-            "{states_none}"
-        );
+        let charged = |at, fee| taji_brokerage::Fill {
+            at,
+            fee,
+            ..fill.clone()
+        };
+        let in_kind = taji_brokerage::Fill {
+            fee_in_kind: Some(d(1, 2)),
+            ..fill.clone()
+        };
+        let yesterday = day_start(InstrumentClass::Equity, today()) - 1;
+        let (paid, more) = (charged(now, Some(d(125, 2))), charged(now, Some(d(1, 0))));
+        let earlier = charged(yesterday, Some(d(9, 0)));
+        let listed = [fee("a", d(-2, 2)), fee("b", d(-1, 2))];
+        for (case, list, fills, fees, fee_rows, pnl) in [
+            (
+                "a list, no fill's fee",
+                Some(&listed[..]),
+                vec![fill.clone()],
+                json!("-0.03"),
+                Some(2),
+                "14.97",
+            ),
+            (
+                "a list over a fill's fee",
+                Some(&listed[..]),
+                vec![paid.clone()],
+                json!("-0.03"),
+                Some(2),
+                "14.97",
+            ),
+            (
+                "an empty list over a fill's fee",
+                Some(&[][..]),
+                vec![paid.clone()],
+                json!("0"),
+                Some(0),
+                "15",
+            ),
+            (
+                "no list, today's fills' fees",
+                None,
+                vec![earlier.clone(), paid, more],
+                json!("-2.25"),
+                None,
+                "12.75",
+            ),
+            (
+                "no list, a rebate",
+                None,
+                vec![charged(now, Some(d(-5, 1)))],
+                json!("0.5"),
+                None,
+                "15.5",
+            ),
+            (
+                "no list, a fee in kind and yesterday's",
+                None,
+                vec![earlier, in_kind],
+                Value::Null,
+                None,
+                "15",
+            ),
+        ] {
+            let day = day_node(
+                today(),
+                &fills,
+                &[],
+                &BTreeSet::new(),
+                std::slice::from_ref(&row),
+                &steps,
+                &prior,
+                None,
+                list,
+            );
+            let realized = 10 * day["fills"].as_i64().expect("a count");
+            assert_eq!(
+                (&day["fees"], &day["pnl"], &day["realized"]),
+                (&fees, &json!(pnl), &json!(realized.to_string())),
+                "{case}: {day}"
+            );
+            assert_eq!(
+                day["fee_rows"].as_array().map(Vec::len),
+                fee_rows,
+                "{case}: {day}"
+            );
+        }
     }
 
     /// The day over a journal sell that booked 10, an open row 5 up, and an
@@ -21033,35 +21088,37 @@ mod tests {
             ("AAPL".to_string(), d(110, 0)),
             ("MSFT".to_string(), d(402, 0)),
         ]);
-        let day = day_node(
-            today(),
-            &fills,
-            &[],
-            &BTreeSet::new(),
-            &book,
-            &steps,
-            &prior,
-            None,
-            Some(&fees),
-        );
-        let rows: Vec<Option<Decimal>> = book
-            .iter()
-            .map(|row| {
-                day_pnl(
-                    row,
-                    &steps,
-                    since,
-                    prior.get(&row.symbol()).copied(),
-                    Some(&fees),
-                )
-            })
-            .collect();
-        assert_eq!(rows, [Some(d(3297, 2)), Some(d(210, 0))], "{day}");
-        assert_eq!(
-            day["pnl"],
-            json!(rows.iter().flatten().sum::<Decimal>().to_string()),
-            "{day}"
-        );
+        let mut charged = fills.clone();
+        charged[1].fee = Some(d(3, 2));
+        for (case, fills, fees) in [
+            ("the venue's list", &fills, Some(&fees[..])),
+            ("the fills' own", &charged, None),
+        ] {
+            let day = day_node(
+                today(),
+                fills,
+                &[],
+                &BTreeSet::new(),
+                &book,
+                &steps,
+                &prior,
+                None,
+                fees,
+            );
+            let rows: Vec<Option<Decimal>> = book
+                .iter()
+                .map(|row| {
+                    let prior = prior.get(&row.symbol()).copied();
+                    day_pnl(row, fills, &steps, since, prior, fees)
+                })
+                .collect();
+            assert_eq!(rows, [Some(d(3297, 2)), Some(d(210, 0))], "{case}: {day}");
+            assert_eq!(
+                day["pnl"],
+                json!(rows.iter().flatten().sum::<Decimal>().to_string()),
+                "{case}: {day}"
+            );
+        }
     }
 
     /// A close of a part held into the day with no prior close, a row held
@@ -21074,18 +21131,25 @@ mod tests {
         let unpriced_close = [carried.clone(), aapl_step(now, 10, -4, 113)];
         let row = aapl_held(6, 10_000);
         assert_eq!(
-            day_pnl(&row, &unpriced_close, since, None, None),
+            day_pnl(&row, &[], &unpriced_close, since, None, None),
             None,
             "the sale closed held shares with no prior close"
         );
         assert_eq!(
-            day_pnl(&row, std::slice::from_ref(&carried), since, None, None),
+            day_pnl(&row, &[], std::slice::from_ref(&carried), since, None, None),
             None,
             "held into the day with no prior close"
         );
         let unmarked = BookRow { mark: None, ..row };
         assert_eq!(
-            day_pnl(&unmarked, &unpriced_close, since, Some(d(110, 0)), None),
+            day_pnl(
+                &unmarked,
+                &[],
+                &unpriced_close,
+                since,
+                Some(d(110, 0)),
+                None
+            ),
             None,
             "no mark"
         );
@@ -40841,7 +40905,7 @@ mod tests {
                     side: Side::Buy,
                     price: d(19995, 2),
                     quantity: d(fill, 0),
-                    fee: None,
+                    fee: Some(d(100, 2)),
                     fee_in_kind: None,
                     execution_id: "exec-1".to_string(),
                     fill_source: taji_brokerage::FillSource::ReconcilerDiscovery,
@@ -40868,7 +40932,7 @@ mod tests {
                     replaces: "exec-1".to_string(),
                     price: d(*price, 2),
                     quantity: d(*quantity, 0),
-                    fee: None,
+                    fee: Some(d(100 + *quantity, 2)),
                 };
                 journal_all(&model, &journal, vec![correction]).await;
                 model.settle().await;
@@ -40882,6 +40946,15 @@ mod tests {
                 picked(&row, &["state", "filled_qty"]),
                 json!({"state": state, "filled_qty": left}),
                 "{corrections:?}"
+            );
+            let account = model
+                .read(&format!("trading/{ACCOUNT}/account"))
+                .expect("the account");
+            let (_, last) = corrections.last().expect("a correction");
+            assert_eq!(
+                account["day"]["fees"],
+                json!(d(-100 - last, 2).normalize().to_string()),
+                "the fee the last correction states, once: {corrections:?}"
             );
             let said: Vec<_> = outcomes_of(&model)
                 .into_iter()
