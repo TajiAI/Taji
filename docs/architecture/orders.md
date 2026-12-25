@@ -185,7 +185,7 @@ Holding is opt-in: a plan arm or a draft place that leaves legs for Taji is refu
 
 An order whose `activate` price rule the venue does not take is held the same way, and is placed once its rule passes.
 
-Arming a plan is refused, naming the order, where an exit Taji works for you or your agent already sells its shares, or where a pair of an earlier plan may still rest: its cancel went unanswered, or a listing missed it.
+Arming a plan is refused, naming the order, where an exit Taji works for you or your agent already sells its shares, or where an exit pair whose cancel failed, or that a listing missed, may still rest.
 
 ## What can trade beside a close?
 

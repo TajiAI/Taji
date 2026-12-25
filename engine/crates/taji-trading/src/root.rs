@@ -22,19 +22,15 @@ use stadium::boot::{
     AccountBindings, AccountSources, fold_and_reconcile, halt_confirmed, lift_cleared, spawn_actors,
 };
 use stadium::clock::Clock;
-use stadium::discrepancy::{
-    DiscrepancyKind, OpenBreak, PENDING_AGE_BOUND_SECS, Resolution, SplitRatio, open_breaks,
-};
+use stadium::discrepancy::SplitRatio;
 use stadium::gate::RiskGate;
 use stadium::halt::{HaltController, HaltRecord, HaltScope, HaltTaxonomy};
 use stadium::journal::Journal;
-use stadium::projection::{canonical_id, instrument_underlying_key, source_key};
-use stadium::reconcile::{
-    Lowered, OutOfScopePosition, PassFindings, SplitSource, listed_row, reconcile_pass,
-};
+use stadium::projection::{instrument_underlying_key, source_key};
+use stadium::reconcile::{Lowered, PassFindings, SplitSource, reconcile_pass};
 use stadium::reconcile_ops::ReconcileOps;
 use stadium::settlement::{SettlementOutcome, SettlementSession, settlement_pass};
-use taji_brokerage::execution::{InstrumentPosition, LegRole, OrderSnapshot};
+use taji_brokerage::execution::{LegRole, OrderSnapshot};
 use taji_brokerage::intent::Instrument;
 use taji_brokerage::intent::OrderIntent;
 use taji_brokerage::intent::OrderSource;
@@ -1675,9 +1671,8 @@ impl TradingRoot {
     }
 
     /// The `VenueAdopted` row moving `symbol`'s venue-held position into the
-    /// book, with the end of the break it stood on ([`unbooked`]), which would
-    /// adopt it again and holds every exit on it back; or none when the journal
-    /// already holds a net on it or the venue holds nothing there outside Taji.
+    /// book, or none when the journal already holds a net on it or the venue
+    /// holds nothing there out of scope.
     fn position_rows(
         &self,
         account: &str,
@@ -1702,33 +1697,15 @@ impl TradingRoot {
             word: Word::NoBasis,
             detail: format!("the venue reports no average entry price for {symbol} on {account}"),
         })?;
-        let now = self.clock.now();
-        let mut rows = stadium::discrepancy::adopt_position(
+        Ok(stadium::discrepancy::adopt_position(
             account,
             &source_key(&OrderSource::Human),
             reason,
             held.key,
             held.net,
             basis,
-            now,
-        );
-        let open = open_breaks(events).map_err(|e| TradingError::Config(e.to_string()))?;
-        rows.extend(
-            (open.into_values().map(|b| b.current))
-                .filter(|d| canonical_id(&d.instrument) == symbol && d.actual == held.net)
-                .map(|d| {
-                    let kind = stadium::event::EventKind::DiscrepancyResolved {
-                        break_id: d.break_id,
-                        account: account.to_string(),
-                        instrument: d.instrument,
-                        resolution: Resolution::Operator {
-                            reason: reason.to_string(),
-                        },
-                    };
-                    stadium::event::NewEvent::new(account, now, kind)
-                }),
-        );
-        Ok(rows)
+            self.clock.now(),
+        ))
     }
 
     /// The venue's own working order `order_id` as the last pass listed it.
@@ -1930,13 +1907,13 @@ impl TradingRoot {
         reason: &str,
         class: Option<InstrumentClass>,
     ) -> Result<(), TradingError> {
-        let _adopting = self.adopting.lock().await;
         let events = self
             .journal
             .events_since(account, None)
             .await
             .map_err(core)?;
-        let open = open_breaks(&events).map_err(|e| TradingError::Config(e.to_string()))?;
+        let open = stadium::discrepancy::open_breaks(&events)
+            .map_err(|e| TradingError::Config(e.to_string()))?;
         let broker = self.broker(account)?;
         let mut venue_avg = None;
         let found = open.values().find(|b| b.current.break_id == break_id);
@@ -2661,9 +2638,10 @@ fn spawn_reconcile_driver(
                         .map(|a| a.reason.as_str())
                         .collect();
                     let mut moved = match &report.findings {
-                        PassFindings::Compared { out_of_scope, .. } => {
-                            let unbooked = unbooked(&report.open, &report.positions, now);
-                            let mut held = held_outside(out_of_scope.iter().chain(&unbooked));
+                        PassFindings::Compared {
+                            out_of_scope: held, ..
+                        } => {
+                            let mut held = out_of_scope(held);
                             // Not compared this pass, so it keeps its last set.
                             held.extend(
                                 read_model
@@ -3482,41 +3460,12 @@ fn venue_holds(order: &OrderSnapshot) -> bool {
     order.cancelable && order.state != "replaced"
 }
 
-/// What the venue holds of a leg Taji traded and its own book holds none of,
-/// once its break is confirmed: no policy adopts one, so it is held outside
-/// Taji as an out-of-scope leg is, its break standing beside it. Not before it
-/// has stood [`PENDING_AGE_BOUND_SECS`]: a listing that trails a close shows
-/// what was just sold, and closing that would sell it twice.
-fn unbooked(
-    open: &BTreeMap<String, OpenBreak>,
-    listed: &[InstrumentPosition],
-    now: jiff::Timestamp,
-) -> Vec<OutOfScopePosition> {
-    (open.values())
-        .filter(|b| {
-            b.confirmed.is_some()
-                && now.as_second() - b.opened_at.as_second() >= PENDING_AGE_BOUND_SECS
-        })
-        .map(|b| &b.current)
-        .filter(|d| d.kind == DiscrepancyKind::QuantityExcess && d.expected.is_zero())
-        .map(|d| {
-            let row = listed_row(listed, &d.instrument);
-            OutOfScopePosition {
-                instrument_id: d.instrument.clone(),
-                broker_qty: d.actual,
-                avg_entry_price: row.and_then(|p| p.avg_entry_price),
-                current_price: row.and_then(|p| p.current_price),
-                unconfirmed: false,
-            }
-        })
-        .collect()
-}
-
-/// `positions` as typed keys, each by its id's spelling: what the venue holds
-/// that this root did not place. An option spelling with an impossible date
-/// reads as the bare symbol.
-fn held_outside<'a>(positions: impl Iterator<Item = &'a OutOfScopePosition>) -> Vec<VenuePosition> {
+/// A pass's out-of-scope set as typed keys, each by its id's spelling: what the
+/// venue holds that this root did not place. An option spelling with an impossible
+/// date reads as the bare symbol.
+fn out_of_scope(positions: &[stadium::reconcile::OutOfScopePosition]) -> Vec<VenuePosition> {
     positions
+        .iter()
         .map(|p| VenuePosition {
             key: Instrument::of_symbol(&p.instrument_id).unwrap_or_else(|| Instrument::Equity {
                 symbol: p.instrument_id.clone(),
@@ -5774,109 +5723,6 @@ pub(crate) mod tests {
             },
         ]
         .map(|k| NewEvent::new(ACCOUNT, at, k))
-    }
-
-    /// `rows` as [`holds`] wrote them, sold under a second order.
-    fn sold(mut rows: [stadium::event::NewEvent; 4]) -> [stadium::event::NewEvent; 4] {
-        use stadium::event::EventKind;
-        for row in &mut rows {
-            match &mut row.kind {
-                EventKind::IntentReceived { intent } => {
-                    if let OrderKind::Order { side, .. } = &mut intent.kind {
-                        *side = taji_brokerage::intent::Side::Sell;
-                    }
-                }
-                EventKind::OrderAcked { order_id, .. }
-                | EventKind::OrderTerminated { order_id, .. } => *order_id = "o2".into(),
-                EventKind::LegFilled {
-                    order_id,
-                    side,
-                    execution_id,
-                    ..
-                } => {
-                    *side = taji_brokerage::intent::Side::Sell;
-                    (*order_id, *execution_id) = ("o2".into(), "e2".into());
-                }
-                _ => {}
-            }
-        }
-        rows
-    }
-
-    /// [`ACCOUNT`]'s book, as `(symbol, net, basis)`, once the broker has listed AMD at each of
-    /// `nets` in turn, a pass every two minutes, over a journal of `rows`; and the breaks then open.
-    async fn book_after(
-        rows: &[stadium::event::NewEvent],
-        clock: Arc<stadium::clock::VirtualClock>,
-        nets: &[i64],
-    ) -> (Vec<(String, Decimal, Option<Decimal>)>, String) {
-        let dir = tempfile::tempdir().unwrap();
-        let journal = Arc::new(NotifyingJournal::in_memory());
-        journal.append_money(rows).await.unwrap();
-        let (sim, ops) = crate::arms::sim_arm(None, None).unwrap();
-        let list = |net: i64| {
-            let amd = (net != 0).then(|| InstrumentPosition {
-                instrument_id: "AMD".into(),
-                side_quantity: Decimal::new(net, 0),
-                avg_entry_price: Some(Decimal::new(50, 0)),
-                current_price: None,
-            });
-            sim.set_positions(ACCOUNT, amd.into_iter().collect());
-        };
-        list(nets[0]);
-        let root = TradingRoot::boot_clocked(
-            &TradingConfig {
-                carry: Some(Carry::hub(Hub::quiet(tokio::runtime::Handle::current()))),
-                ..sim_config(dir.path(), ACCOUNT)
-            },
-            BTreeMap::from([(ACCOUNT.to_string(), ops)]),
-            BTreeMap::new(),
-            BTreeMap::new(),
-            journal,
-            Clock::Virtual(clock.clone()),
-        )
-        .await
-        .unwrap();
-        first_pass(&root).await;
-        for net in nets {
-            list(*net);
-            clock.advance(120);
-            root.sighted(ACCOUNT).await.expect("a pass");
-        }
-        root.read_model().refolded(ACCOUNT).await;
-        let book = (root.read_model().book(ACCOUNT).iter())
-            .map(|row| (row.symbol(), row.net, row.basis))
-            .collect();
-        (book, format!("{:?}", root.read_model().breaks(ACCOUNT)))
-    }
-
-    /// Shares the broker goes on listing for five minutes, of a symbol Taji traded and its own book
-    /// holds none of, are on the book at what they cost.
-    #[tokio::test]
-    async fn listed_shares_the_own_book_holds_none_of_are_on_the_book() {
-        for (case, flat, nets) in [
-            (
-                "bought outside after a flat trade",
-                true,
-                &[100, 100, 100, 100][..],
-            ),
-            (
-                "listed again after two empty lists",
-                false,
-                &[100, 0, 0, 100, 100, 100, 100],
-            ),
-        ] {
-            let clock = crate::hub::tests::open_clock();
-            let (qty, price) = (Decimal::ONE_HUNDRED, Decimal::new(50, 0));
-            let bought = || holds(&OrderSource::Human, "AMD", qty, price, clock.now());
-            let mut rows = bought().to_vec();
-            if flat {
-                rows.extend(sold(bought()));
-            }
-            let (book, open) = book_after(&rows, clock.clone(), nets).await;
-            let amd = ("AMD".to_string(), qty, Some(price));
-            assert_eq!(book, [amd], "{case}; the breaks open: {open}");
-        }
     }
 
     /// Poll `root`'s halt on `scope` until it reads `want`.

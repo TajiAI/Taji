@@ -30992,48 +30992,6 @@ mod tests {
         );
     }
 
-    /// Closing shares bought outside on a symbol Taji traded flat ends the
-    /// break they stood on with their adopt: no halt outlives it, and an adopt
-    /// of that break counts them no second time.
-    #[tokio::test]
-    async fn closing_shares_a_break_stands_on_adopts_them_once() {
-        let dir = tempfile::tempdir().expect("a temp state dir");
-        let clock = crate::hub::tests::open_clock();
-        let (model, sim, _ops) = model_with(
-            dir.path(),
-            crate::arms::Refuses::Nothing,
-            Clock::Virtual(clock.clone()),
-        )
-        .await;
-        model.mark("AMD", SPOT, clock.now());
-        for side in [Side::Buy, Side::Sell] {
-            model
-                .place_at_market(&item("equity:AMD"), side, d(2, 0), false)
-                .await
-                .expect("the sim fills at market");
-            model.settle().await;
-        }
-        for _ in 0..4 {
-            clock.advance(120);
-            held_by_venue(&sim, &model, "AMD", d(2, 0), d(200, 0)).await;
-            model.settle().await;
-        }
-        let breaks = || model.root.read_model().breaks(ACCOUNT);
-        let [open] = breaks().try_into().expect("one break");
-
-        model
-            .close_position("AMD", false, &Actor::Human, taji_types::ids::mint("intent"))
-            .await
-            .expect("the close sends");
-        model.settle().await;
-        assert_eq!(venue_adopted(&model).await, 1);
-        assert_eq!(model.held("AMD"), Decimal::ZERO);
-        assert!(breaks().is_empty(), "{:?}", breaks());
-        let class = Some(taji_brokerage::InstrumentClass::Equity);
-        (model.adopt_break(open.break_id, "theirs", class).await).expect_err("the break ended");
-        assert_eq!(venue_adopted(&model).await, 1);
-    }
-
     /// (e) A plan over a venue-held position anchors on its net and basis, and
     /// arming it adopts the shares its exits are sized on.
     #[tokio::test]

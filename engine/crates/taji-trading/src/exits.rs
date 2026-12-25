@@ -70,9 +70,8 @@
 //!   before the day, framed `flagged`. Where no provider answers within
 //!   [`ACTIONS_WAIT`], that is framed once, they stay live, and their rows
 //!   say so (`ExitRow::actions_unchecked`) until a read answers: that one,
-//!   late, or one an update asks [`ACTIONS_AGAIN`] after it failed. A day's
-//!   reads hold its updates no longer than [`ACTIONS_WAIT`] in all. A short or
-//!   an excess reconcile adopts that no fill Taji saw explains suspends the
+//!   late, or one of those asked every [`ACTIONS_AGAIN`] after a failure, which
+//!   hold no update. A short or an excess reconcile adopts that no fill Taji saw explains suspends the
 //!   account's levels and activations held on that symbol before it
 //!   ([`Exits::unseen`]).
 //! - Judged inside its position's own session only (an equity's or option's
@@ -216,15 +215,14 @@ pub(crate) type StreamKey = (Subject, DataProduct);
 /// How long `current` waits on a probe for a live price, and how long a tick
 /// reader's quote stream may quote with no print before it is framed.
 const PROBE_WAIT: Duration = Duration::from_secs(3);
-/// The longest corporate-actions reads hold a day's updates or a reconcile
+/// The longest a corporate-actions read holds a day's first update or a reconcile
 /// pass: a stop at the open never waits on a slow provider.
 pub(crate) const ACTIONS_WAIT: Duration = Duration::from_secs(2);
 
 /// How long a failed save of `exits.json` waits to be tried again.
 const SAVE_AGAIN: Duration = Duration::from_secs(5);
-/// How long after a corporate-actions read that failed an update asks again,
-/// in seconds of the feed's time.
-const ACTIONS_AGAIN: i64 = 60;
+/// How long after a corporate-actions read that failed the next one asks.
+const ACTIONS_AGAIN: Duration = Duration::from_secs(60);
 /// How old the registry's last update may be for `current` to price off it.
 const FRESH_S: i64 = 10;
 
@@ -338,7 +336,7 @@ pub struct Exits {
     minted: Mutex<BTreeMap<String, Vec<Weak<Minted>>>>,
     /// Each equity's New York day its corporate actions were last asked for
     /// and how that stands ([`Self::screen`]).
-    screened: Mutex<BTreeMap<Subject, (jiff::civil::Date, Screen)>>,
+    screened: Mutex<BTreeMap<Subject, Screened>>,
     /// Each equity whose last corporate-actions read got no answer, with its
     /// notice: what its `trading/exits` rows carry until a read answers.
     unchecked: Mutex<BTreeMap<Subject, String>>,
@@ -380,19 +378,9 @@ struct Bound {
     seen: usize,
 }
 
-/// How an equity's corporate actions of one day stand ([`Exits::screen`]).
-enum Screen {
-    /// A read is out: closed once it answered, or held an update for as long
-    /// as it may.
-    Out(watch::Receiver<()>),
-    /// The read the update stamped `asked` began failed; the day's reads may
-    /// hold an update `left` more.
-    Unanswered {
-        asked: i64,
-        left: Duration,
-    },
-    Checked,
-}
+/// The New York day an equity's corporate actions were last asked for, and
+/// that day's first read ([`Exits::ask_actions`]).
+type Screened = (jiff::civil::Date, watch::Receiver<()>);
 
 /// An exit decided and not yet answered, written before its submit: a crash
 /// between the two is noticed `unresolved` at relaunch, never sent again.
@@ -2178,7 +2166,7 @@ impl Exits {
             return;
         };
         let out: Vec<_> = (self.equities(symbols, spreads).into_iter())
-            .filter_map(|equity| self.ask_actions(equity, &day, at))
+            .map(|equity| self.ask_actions(equity, &day, at))
             .collect();
         for mut read in out {
             // Closed, never sent on: `Err` is the read answered or waited out.
@@ -2186,87 +2174,87 @@ impl Exits {
         }
     }
 
-    /// The read of `equity`'s corporate actions on `day` an update stamped
-    /// `at` waits on, begun in a task of its own where none is out: `None`
-    /// once one answered, and for [`ACTIONS_AGAIN`] after one failed. The
-    /// day's reads hold its updates [`ACTIONS_WAIT`] in all; one still out
-    /// then goes on, its answer taken when it comes.
+    /// What an update waits on for `equity`'s corporate actions on `day`: the
+    /// day's first read, begun by the update stamped `at` in a task of its
+    /// own, closed once it answered, failed or took [`ACTIONS_WAIT`]. The task
+    /// goes on to its answer, asking again [`ACTIONS_AGAIN`] after a failure
+    /// until the day ends, and holds no update meanwhile.
     fn ask_actions(
         &self,
         equity: Subject,
         day: &jiff::ZonedDateTime,
         at: i64,
-    ) -> Option<watch::Receiver<()>> {
+    ) -> watch::Receiver<()> {
         let (on, since) = (day.date(), day.timestamp().as_second());
         let mut screened = self.screened();
-        let today = (screened.get(&equity)).and_then(|(of, stands)| (*of == on).then_some(stands));
-        let (first, left) = match today {
-            None => (true, ACTIONS_WAIT),
-            Some(Screen::Checked) => return None,
-            Some(Screen::Out(read)) => return Some(read.clone()),
-            Some(Screen::Unanswered { asked, .. }) if at - asked < ACTIONS_AGAIN => return None,
-            Some(Screen::Unanswered { left, .. }) => (false, *left),
-        };
-        let (holding, read) = watch::channel(());
-        screened.insert(equity.clone(), (on, Screen::Out(read.clone())));
+        if let Some((_, first)) = screened.get(&equity).filter(|(of, _)| *of == on) {
+            return first.clone();
+        }
+        let (holding, first) = watch::channel(());
+        screened.insert(equity.clone(), (on, first.clone()));
         drop(screened);
-        #[cfg(test)]
-        let gate = (self.actions_gate.lock())
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let (me, hub) = (self.me.clone(), self.hub.clone());
+        let left = day
+            .tomorrow()
+            .map_or(0, |next| next.timestamp().as_second() - at);
+        let ends = tokio::time::Instant::now() + Duration::from_secs(left.unsigned_abs());
+        let me = self.me.clone();
+        let hub = self.hub.clone();
         self.runtime.spawn(async move {
-            let until = tokio::time::Instant::now() + left;
-            let asked = async {
+            let (mut holding, mut say) = (Some(holding), true);
+            loop {
                 #[cfg(test)]
-                if let Some(gate) = gate {
-                    let _ = gate.acquire().await;
-                }
-                let now = taji_types::clock::now().as_second();
-                reference::actions_since(&hub, &equity, at, now).await
-            };
-            let mut asked = std::pin::pin!(std::panic::AssertUnwindSafe(asked).catch_unwind());
-            let mut holding = Some(holding);
-            let mut say = first;
-            let answer = match tokio::time::timeout_at(until, &mut asked).await {
-                Ok(answer) => answer,
-                Err(_) => {
-                    if let Some(exits) = me.upgrade() {
-                        let why = format!("no answer in {}s", ACTIONS_WAIT.as_secs());
+                let gate = me.upgrade().and_then(|exits| {
+                    (exits.actions_gate.lock())
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clone()
+                });
+                let asked = async {
+                    #[cfg(test)]
+                    if let Some(gate) = gate {
+                        let _ = gate.acquire().await;
+                    }
+                    let now = taji_types::clock::now().as_second();
+                    reference::actions_since(&hub, &equity, at, now).await
+                };
+                let mut asked = std::pin::pin!(std::panic::AssertUnwindSafe(asked).catch_unwind());
+                let answer = match tokio::time::timeout(ACTIONS_WAIT, &mut asked).await {
+                    Ok(answer) => answer,
+                    Err(_) => {
+                        if let Some(exits) = me.upgrade() {
+                            let why = format!("no answer in {}s", ACTIONS_WAIT.as_secs());
+                            exits.unanswered(&equity, on, &why, std::mem::take(&mut say));
+                        }
+                        holding = None;
+                        asked.await
+                    }
+                };
+                let Some(exits) = me.upgrade().filter(|exits| !exits.quiet()) else {
+                    return;
+                };
+                match answer.unwrap_or_else(|_| Err("it panicked".into())) {
+                    Ok(actions) => {
+                        exits.unchecked().remove(&equity);
+                        let moved = (actions.iter())
+                            .filter(|(_, ex)| ex.is_some_and(|ex| ex.to_string() == on.to_string()))
+                            .find_map(|(caev, _)| moves_levels(*caev));
+                        if let Some(word) = moved {
+                            let why = format!("{} {word} ex {on}; move or close it", equity.key());
+                            exits.suspend_over(&equity, since, &why);
+                        }
+                        return;
+                    }
+                    Err(why) => {
                         exits.unanswered(&equity, on, &why, std::mem::take(&mut say));
                     }
-                    holding = None;
-                    asked.await
                 }
-            };
-            let Some(exits) = me.upgrade().filter(|exits| !exits.quiet()) else {
-                return;
-            };
-            let stands = match answer.unwrap_or_else(|_| Err("it panicked".into())) {
-                Ok(actions) => {
-                    exits.unchecked().remove(&equity);
-                    let moved = (actions.iter())
-                        .filter(|(_, ex)| ex.is_some_and(|ex| ex.to_string() == on.to_string()))
-                        .find_map(|(caev, _)| moves_levels(*caev));
-                    if let Some(word) = moved {
-                        let why = format!("{} {word} ex {on}; move or close it", equity.key());
-                        exits.suspend_over(&equity, since, &why);
-                    }
-                    Screen::Checked
+                drop((exits, holding.take()));
+                tokio::time::sleep(ACTIONS_AGAIN).await;
+                if tokio::time::Instant::now() >= ends {
+                    return;
                 }
-                Err(why) => {
-                    exits.unanswered(&equity, on, &why, say);
-                    let left = until.saturating_duration_since(tokio::time::Instant::now());
-                    Screen::Unanswered { asked: at, left }
-                }
-            };
-            // A day begun since has its own.
-            if let Some(today) = (exits.screened().get_mut(&equity)).filter(|(of, _)| *of == on) {
-                today.1 = stands;
             }
-            drop(holding);
         });
-        Some(read)
+        first
     }
 
     /// `equity`'s corporate actions ex `on` were not read, for `why`: its rows
@@ -3332,9 +3320,7 @@ impl Exits {
     }
 
     /// Locked alone, never across an await.
-    fn screened(
-        &self,
-    ) -> std::sync::MutexGuard<'_, BTreeMap<Subject, (jiff::civil::Date, Screen)>> {
+    fn screened(&self) -> std::sync::MutexGuard<'_, BTreeMap<Subject, Screened>> {
         self.screened
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -5923,10 +5909,10 @@ mod tests {
     }
 
     /// A day is checked only once a read answered: the day's first print, at
-    /// 07:00 ET, comes while no source answers for corporate actions. One does
-    /// by the open, with a 2:1 split ex that day: the open's print at 50 sends
-    /// nothing.
-    #[tokio::test]
+    /// 07:00 ET, comes while no source answers for corporate actions. The read
+    /// asked again a minute later hangs, and holds up no print; it answers a
+    /// 2:1 split ex that day before the open, whose print at 50 sends nothing.
+    #[tokio::test(start_paused = true)]
     async fn a_corporate_actions_check_that_failed_is_asked_again() {
         let dir = tempfile::tempdir().unwrap();
         let root = root(dir.path(), &["SIM"], &FakeStream::new()).await;
@@ -5936,18 +5922,26 @@ mod tests {
         let unchecked = exits.node()["rows"][0]["actions_unchecked"].clone();
         assert!(unchecked.is_string(), "not checked at 07:00: {unchecked}");
 
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *exits.actions_gate.lock().unwrap() = Some(gate.clone());
         crate::hub::reference::hold_actions(
             root.hub(),
             &"equity:AMD".parse().unwrap(),
             &[("split", "forward", "2026-09-15", (1, 2))],
         );
+        tokio::time::sleep(ACTIONS_AGAIN).await;
+        let arrived = tokio::time::Instant::now();
+        print(exits, 100.0, SEVEN_ET + 60).await;
+        assert_eq!(arrived.elapsed(), Duration::ZERO, "a print waited on it");
+        gate.add_permits(1);
+        settle("the answer suspends it", || suspended(exits).len() == 1).await;
+
         print(exits, 50.0, MINUTE).await;
         drained(&root, "SIM").await;
-        let sold: Vec<Decimal> = (exits_sent(&root, "SIM").iter())
-            .map(|exit| exit.kind.qty())
-            .collect();
-        assert_eq!(sold, Vec::<Decimal>::new(), "shares sold on the split");
-        assert_eq!(suspended(exits).len(), 1, "suspended for the split");
+        assert!(
+            exits_sent(&root, "SIM").is_empty(),
+            "shares sold on the split"
+        );
     }
 
     /// A corporate-actions read that answers past its [`ACTIONS_WAIT`] still

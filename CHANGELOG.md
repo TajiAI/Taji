@@ -11,12 +11,11 @@ Order fixes since 0.5.5. The wire stays at 0.12.0 and the plugin contract at 0.4
 - A stop Taji holds on shares or a single option keeps trying for about a minute when its close can't reach your broker (a rate limit, a dropped connection, a halt), where two tries switched it off.
 - Arming a plan again no longer places a second stop and target over shares the first pair still sells: Taji names the order in the way.
 - Moving an exit that part-fills no longer leaves one for more shares than you hold.
-- Shares bought in the broker's own app show in Taji within minutes, even if you traded that symbol in Taji the same day.
 - An out-of-date order list no longer takes a fill back, nor lets go of the stop over it.
 - An order filled past its size holds up its own symbol alone: Taji still books every other fill.
 - A cancel that never left says so at once, and one asked on a full disk still goes to the broker.
 - A halted or crossed quote, or a print at zero, no longer fires a stop.
-- If Taji can't check for a stock split before the open, it keeps asking, and a split it finds suspends your stop.
+- If Taji can't check for a stock split, it asks again each minute, and a split it finds suspends your stop.
 - Taji says when it could not save the exits it watches, keeps trying, and names any it stopped watching at the next start.
 - Quitting waits for your broker to answer an order just sent.
 - Trades that outrun Taji in a burst on Alpaca or Massive are counted, and a stop they may have touched is checked.
@@ -36,11 +35,14 @@ Order fixes since 0.5.5. The wire stays at 0.12.0 and the plugin contract at 0.4
 - Quitting or crashing while a bracket's entry is on its way can bring its ticket back at the next start, ready to send: check the venue first. One while an order is being moved can leave the moved order working with no plan over it.
 - A bracket that replaces a resting entry cancels that entry first; where the bracket is then refused, neither is left working.
 - A fill Interactive Brokers corrects while Taji runs can read as zero for up to a minute, and where it was the whole position Taji lets go of a stop it holds for you. Check the position's stop after a correction.
+- Shares bought in the broker's own app, on a symbol traded to flat in Taji the same day, can be missing from Taji until the next New York open; so can a holding the broker listed as empty twice and then again. Check the broker's own positions if you trade a symbol in both places.
 - At TradeStation, a cancel of an exit pair, or of an order from before Taji's last start, is not sent where its order read fails just before. The window says so: cancel it there.
 - A price feed that drops and reconnects (Alpaca and Coinbase among them) does not say so to a stop Taji holds: a price touched during the gap can be missed without a warning.
-- A rate limit at Schwab or Robinhood can hold back a cancel for a few seconds.
+- A rate limit at Schwab, Robinhood or Alpaca can hold back a cancel for a few seconds.
 - A stop Taji holds for you is switched off when its close could not be sent for about a minute, or the venue refused it twice. One whose price is crossed while an account is linked or reconnects is switched off, as if Taji had been closed. The window says so each time: move the stop or close the position yourself.
 - A spread's stop is sent once, at the price it tripped at. Where that order rests unfilled, or could not be sent, Taji neither moves it nor watches the spread again: work it yourself.
+- A stop set in Taji while your computer's clock runs ahead of the market's does not fire until the market's time passes the time it was set.
+- An approval waiting for your answer keeps the words it was made with, such as "reduces your position", after the position changes.
 - An Interactive Brokers futures stop is sent without leave to trigger outside regular hours: do not count on one overnight.
 - Where Robinhood answers the close of an option or crypto stop Taji holds in words Taji does not know, the close can be sent a second time. Check Robinhood's orders where the window asks you to.
 - A Databento futures contract that an earlier version stored keeps its old point value until it is read again: up to seven days for a root's list, sooner where the read says `refresh`.
