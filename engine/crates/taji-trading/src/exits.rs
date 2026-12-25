@@ -71,9 +71,9 @@
 //!   [`ACTIONS_WAIT`], that is framed once, they stay live, and their rows
 //!   say so (`ExitRow::actions_unchecked`) until a read answers: that one,
 //!   late, or one of those asked every [`ACTIONS_AGAIN`] after a failure, which
-//!   hold no update. A short or an excess reconcile adopts that no fill Taji saw explains suspends the
-//!   account's levels and activations held on that symbol before it
-//!   ([`Exits::unseen`]).
+//!   hold no update. A short or an excess reconcile adopts that no fill Taji
+//!   saw explains suspends the account's levels and activations held on that
+//!   symbol before it ([`Exits::unseen`]).
 //! - Judged inside its position's own session only (an equity's or option's
 //!   regular hours, a future's Globex day): a print outside it is neither judged nor
 //!   flagged, and the first one inside it past the level fires.
@@ -2233,7 +2233,9 @@ impl Exits {
                 };
                 match answer.unwrap_or_else(|_| Err("it panicked".into())) {
                     Ok(actions) => {
-                        exits.unchecked().remove(&equity);
+                        if exits.screens(&equity, on) {
+                            exits.unchecked().remove(&equity);
+                        }
                         let moved = (actions.iter())
                             .filter(|(_, ex)| ex.is_some_and(|ex| ex.to_string() == on.to_string()))
                             .find_map(|(caev, _)| moves_levels(*caev));
@@ -2247,9 +2249,10 @@ impl Exits {
                         exits.unanswered(&equity, on, &why, std::mem::take(&mut say));
                     }
                 }
+                let stands = exits.screens(&equity, on);
                 drop((exits, holding.take()));
                 tokio::time::sleep(ACTIONS_AGAIN).await;
-                if tokio::time::Instant::now() >= ends {
+                if !stands || tokio::time::Instant::now() >= ends {
                     return;
                 }
             }
@@ -2257,9 +2260,18 @@ impl Exits {
         first
     }
 
+    /// Whether `on` is still the last day `equity` was asked for: a read left
+    /// from before a computer slept speaks for no later day's rows.
+    fn screens(&self, equity: &Subject, on: jiff::civil::Date) -> bool {
+        (self.screened().get(equity)).is_some_and(|(of, _)| *of == on)
+    }
+
     /// `equity`'s corporate actions ex `on` were not read, for `why`: its rows
-    /// say so, and a frame where `say`.
+    /// say so, and a frame where `say`, unless a later day was asked for since.
     fn unanswered(&self, equity: &Subject, on: jiff::civil::Date, why: &str, say: bool) {
+        if !self.screens(equity, on) {
+            return;
+        }
         let notice = format!(
             "{}: corporate actions ex {on} not checked: {why}; what Taji holds on it stays live",
             equity.key()
@@ -5942,6 +5954,28 @@ mod tests {
             exits_sent(&root, "SIM").is_empty(),
             "shares sold on the split"
         );
+    }
+
+    /// A day's read still out when the next day's failed, a computer asleep
+    /// between them: its answer leaves the row saying today is not checked.
+    #[tokio::test(start_paused = true)]
+    async fn yesterdays_corporate_actions_answer_clears_no_row_of_today() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = root(dir.path(), &["SIM"], &FakeStream::new()).await;
+        held_over_a_hundred(&root).await;
+        let exits = root.exits();
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *exits.actions_gate.lock().unwrap() = Some(gate.clone());
+        print(exits, 100.0, MINUTE).await;
+        *exits.actions_gate.lock().unwrap() = None;
+        print(exits, 100.0, MINUTE + 86_400).await;
+        let today = exits.node()["rows"][0]["actions_unchecked"].clone();
+        assert!(today.as_str().unwrap().contains("ex 2026-09-16"), "{today}");
+
+        crate::hub::reference::hold_actions(root.hub(), &"equity:AMD".parse().unwrap(), &[]);
+        gate.add_permits(1);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(exits.node()["rows"][0]["actions_unchecked"], today);
     }
 
     /// A corporate-actions read that answers past its [`ACTIONS_WAIT`] still
