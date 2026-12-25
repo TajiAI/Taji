@@ -7,11 +7,6 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 ### Fixed
 
 - A Databento future quoted in cents or in percent of par states what one point of its price is worth: corn's reads $50 a contract, where it read $5,000, and the 10-year note's $1,000, where it read $100,000. A contract whose definition gives no price scale states none.
-- A fill whose price Interactive Brokers corrects while Taji runs stays in your position: Taji counted it as zero for up to a minute, and where that fill was the whole position it let go of a stop it held for you. Its fee counts once, where it counted twice.
-
-### Known limits
-
-- An IBKR correction that changes how many shares filled can still be misread, or read as zero, as in 0.5.4: check the position at IBKR after one.
 
 ## [0.5.4] - 2026-12-24
 

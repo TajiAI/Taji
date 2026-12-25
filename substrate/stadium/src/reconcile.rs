@@ -2976,15 +2976,6 @@ pub async fn listed_pass<J: Journal>(
     .await
 }
 
-/// Whether `rows` put an execution `orders` lists in the place of the one it corrects.
-fn corrects_a_fill(orders: &[OrderSnapshot], rows: &[NewEvent]) -> bool {
-    rows.iter().any(|row| {
-        matches!(&row.kind, EventKind::FillCorrected { execution_id, .. }
-            if (orders.iter().flat_map(|o| &o.legs).flat_map(|leg| &leg.executions))
-                .any(|ex| ex.execution_id.as_ref() == Some(execution_id)))
-    })
-}
-
 /// One reconcile pass: fetch broker truth (orders + per-leg positions), run
 /// the pure `run()` fold, commit any synthetic events it produced, then journal
 /// the discrepancy lifecycle its sightings imply. The caller (`ReconcileDriver::tick`,
@@ -3056,8 +3047,7 @@ pub async fn reconcile_pass<J: Journal>(
     // sum breach from `PassReport::sum_breaches`.
     halt: &crate::halt::HaltController<J>,
 ) -> Result<PassReport, StadiumError> {
-    let on_file = journal.events_since(account, None).await?;
-    let local = crate::event::corrected(&on_file);
+    let local = crate::event::corrected(&journal.events_since(account, None).await?);
     let open = open_breaks(&local)
         .map_err(|e| StadiumError::Brokerage(format!("discrepancy fold: {e}")))?;
     // Compute-on-demand `expected_refs` -- fold the journaled
@@ -3289,37 +3279,22 @@ pub async fn reconcile_pass<J: Journal>(
             Some((bo.order_id.clone(), old))
         })
         .collect();
-    let read = |local: &[Event]| {
-        run_with_replacements(
-            account,
-            local,
-            broker_orders,
-            &broker_positions,
-            &expected_refs,
-            // The venue broker enters the pure run() as DATA (the
-            // expected_refs pattern); this is an existing `ops` read in the IO
-            // wrapper, not a new capability.
-            ops.broker_id(),
-            &settlement_windows,
-            &leg_resolution,
-            &replacements,
-            fill_source,
-            now,
-        )
-    };
-    let mut res = read(&local);
-    // A venue's correction books over two reads: the first puts it in the corrected
-    // fill's place and takes that fill's id, now unlisted, for a bust; the second books
-    // it again. One write holds both, or the book reads the pair as nothing between them.
-    if corrects_a_fill(broker_orders, &res.synthetic_events) {
-        let ahead = crate::journal::mem::MemJournal::new();
-        ahead.replay(&on_file.into_iter().map(NewEvent::from).collect::<Vec<_>>())?;
-        ahead.replay(&res.synthetic_events)?;
-        let again = read(&crate::event::corrected(
-            &ahead.events_since(account, None).await?,
-        ));
-        res.synthetic_events.extend(again.synthetic_events);
-    }
+    let res = run_with_replacements(
+        account,
+        &local,
+        broker_orders,
+        &broker_positions,
+        &expected_refs,
+        // The venue broker enters the pure run() as DATA (the
+        // expected_refs pattern); this is an existing `ops` read in the IO
+        // wrapper, not a new capability.
+        ops.broker_id(),
+        &settlement_windows,
+        &leg_resolution,
+        &replacements,
+        fill_source,
+        now,
+    );
     if !res.synthetic_events.is_empty() {
         let outcomes = journal
             .append_money_reporting(&res.synthetic_events)

@@ -1626,12 +1626,6 @@ impl NewEvent {
     }
 }
 
-impl From<Event> for NewEvent {
-    fn from(on_file: Event) -> Self {
-        Self::new(on_file.stream_id, on_file.ts, on_file.kind)
-    }
-}
-
 /// Read-side row. Both clocks present (`ts` business, `committed_at` commit).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
 pub struct Event {
