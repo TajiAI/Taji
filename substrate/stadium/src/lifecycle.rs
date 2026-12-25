@@ -5,8 +5,8 @@
 //!
 //! ## Contract
 //! - The fold is TOTAL: no panic, no Result. Contradictions are DATA
-//!   (`anomalies`), consumed by the reconciler's pre-pass, which reserves the
-//!   pass (`PassFindings::Reserved`) for any intent kind.
+//!   (`anomalies`), consumed by the reconciler's pre-pass, which sets the
+//!   order aside (`PassReport::set_aside`) for any intent kind.
 //!   A panic here would crash boot-replay on a classifiable incident.
 //! - Dedup precedes legality: an already-seen execution_id / ack order_id /
 //!   terminal label is a benign no-op in ANY state, including terminal.
@@ -143,7 +143,7 @@ pub struct OrderLifecycle {
     /// A composite (bracket, OTO, multibracket, OCO): `legs` are its entry's,
     /// and exits rest past the entry's fill, so only a terminal closes it.
     pub exits_rest: bool,
-    /// Non-empty => the reconciler reserves the pass on this intent.
+    /// Non-empty => the reconciler sets this intent aside.
     pub anomalies: Vec<Anomaly>,
     /// A `FillCorrected` lowered a fill: a `Filled` claim the legs fall short
     /// of was busted, not outrun by fills still to land.
@@ -545,7 +545,7 @@ impl OrderLifecycle {
         self.state.is_terminal()
     }
 
-    /// The reconciler's channel: non-empty anomalies => a reserved pass.
+    /// The reconciler's channel: non-empty anomalies => the intent is set aside.
     pub fn is_contradicted(&self) -> bool {
         !self.anomalies.is_empty()
     }

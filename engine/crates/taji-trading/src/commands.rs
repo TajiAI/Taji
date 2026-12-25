@@ -242,7 +242,21 @@ impl TradingRoot {
         reason: &str,
     ) -> Result<CancelOutcome, TradingError> {
         unseated(source)?;
-        self.cancel_by(source, account, intent_id, reason).await
+        self.cancel_by(source, account, intent_id, reason, false)
+            .await
+    }
+
+    /// [`Self::cancel_as`] on the way to another order
+    /// (`StadiumHandle::cancel_if_saved`).
+    pub(crate) async fn cancel_if_saved(
+        &self,
+        source: &OrderSource,
+        account: &str,
+        intent_id: Uuid,
+        reason: &str,
+    ) -> Result<CancelOutcome, TradingError> {
+        self.cancel_by(source, account, intent_id, reason, true)
+            .await
     }
 
     /// [`Self::cancel_as`] as `seat`, on its own intents alone: the
@@ -255,7 +269,8 @@ impl TradingRoot {
         reason: &str,
     ) -> Result<CancelOutcome, TradingError> {
         let source = OrderSource::Seat(seat.to_string());
-        self.cancel_by(&source, account, intent_id, reason).await
+        self.cancel_by(&source, account, intent_id, reason, false)
+            .await
     }
 
     async fn cancel_by(
@@ -264,6 +279,7 @@ impl TradingRoot {
         account: &str,
         intent_id: Uuid,
         reason: &str,
+        if_saved: bool,
     ) -> Result<CancelOutcome, TradingError> {
         if let Some(released) = self.exits().release_activation(source, account, intent_id) {
             return released.map(|()| CancelOutcome::Canceled);
@@ -271,10 +287,13 @@ impl TradingRoot {
         self.owned_by(source, account, intent_id).await?;
         self.chases().end(intent_id, "cancelled");
         self.exits().end_spread(intent_id, "cancelled");
-        self.account_handle(account)?
-            .cancel_and_resolve(intent_id, reason)
-            .await
-            .map_err(core)
+        let handle = self.account_handle(account)?;
+        if if_saved {
+            handle.cancel_if_saved(intent_id, reason).await
+        } else {
+            handle.cancel_and_resolve(intent_id, reason).await
+        }
+        .map_err(core)
     }
 
     /// Re-price one working order at the venue as `source`: the SAME intent

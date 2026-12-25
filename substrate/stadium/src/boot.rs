@@ -298,8 +298,8 @@ pub async fn halt_confirmed<J: Journal>(
 }
 
 /// Lift each break-latched `Source` halt on `account` that this pass no longer justifies: no open
-/// confirmed-`Halt` break resolves to it and no sum is breached. A `Reserved` pass compared
-/// nothing, so it lifts nothing. Answers the scopes lifted.
+/// confirmed-`Halt` break resolves to it, no order set aside does, and no sum is breached. A
+/// `Reserved` pass compared nothing, so it lifts nothing. Answers the scopes lifted.
 pub async fn lift_cleared<J: Journal>(
     account: &str,
     report: &PassReport,
@@ -311,6 +311,10 @@ pub async fn lift_cleared<J: Journal>(
         return Ok(Vec::new());
     }
     let mut held: Vec<HaltScope> = Vec::new();
+    for aside in &report.set_aside {
+        let legs: Vec<&str> = aside.per_leg.keys().map(String::as_str).collect();
+        held.extend(sources.scopes_for(account, &legs, projections)?);
+    }
     for b in report.open.values() {
         if matches!(b.confirmed, Some((Action::Halt, _))) {
             held.extend(sources.scopes_for(
@@ -837,22 +841,29 @@ pub async fn fold_and_reconcile<J: Journal + 'static>(
         // book is owned per `(account, claim_key)`, and a halt stops exactly what is unsafe
         // (a halt stops no more than is unsafe). First-writer-wins on `boot_halt_reason` (a halt latched earlier
         // keeps the ORIGINAL taxonomy/reason on `/health`).
-        let label = match &report.findings {
-            PassFindings::Reserved { reason, per_leg } => {
-                // Venue-reserved: halts on the FIRST occurrence, no retry window.
-                tracing::warn!(
-                    account,
-                    reason,
-                    "boot reconcile: Irreconcilable -- halting the named leg(s) owner(s)"
-                );
-                let legs: Vec<&str> = per_leg.keys().map(String::as_str).collect();
-                for scope in sources.scopes_for(account, &legs, &pre_pass[account])? {
-                    halt.halt(scope, HaltTaxonomy::ReconcileIrreconcilable, reason)
-                        .await;
-                    boot_halt_reason.get_or_insert_with(|| reason.clone());
-                }
-                "Irreconcilable"
+        let whole = match &report.findings {
+            PassFindings::Reserved {
+                reason, per_leg, ..
+            } => Some((reason, per_leg)),
+            PassFindings::Compared { .. } => None,
+        };
+        let aside = (report.set_aside.iter()).map(|a| (&a.reason, &a.per_leg));
+        for (reason, per_leg) in aside.chain(whole) {
+            // Venue-reserved: halts on the FIRST occurrence, no retry window.
+            tracing::warn!(
+                account,
+                reason,
+                "boot reconcile: Irreconcilable -- halting the named leg(s) owner(s)"
+            );
+            let legs: Vec<&str> = per_leg.keys().map(String::as_str).collect();
+            for scope in sources.scopes_for(account, &legs, &pre_pass[account])? {
+                halt.halt(scope, HaltTaxonomy::ReconcileIrreconcilable, reason)
+                    .await;
+                boot_halt_reason.get_or_insert_with(|| reason.clone());
             }
+        }
+        let label = match &report.findings {
+            PassFindings::Reserved { .. } => "Irreconcilable",
             PassFindings::Compared { .. } => {
                 let mut adopted = false;
                 for t in &report.transitions {
@@ -893,7 +904,7 @@ pub async fn fold_and_reconcile<J: Journal + 'static>(
                     .open
                     .values()
                     .any(|b| matches!(b.confirmed, Some((Action::Halt, _))));
-                if !report.sum_breaches.is_empty() {
+                if !(report.sum_breaches.is_empty() && report.set_aside.is_empty()) {
                     "Irreconcilable"
                 } else if halted {
                     "Confirmed"

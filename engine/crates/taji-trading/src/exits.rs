@@ -8462,6 +8462,7 @@ mod tests {
                 "tok",
                 taji_brokerage::FillSource::BrokerWire,
                 None,
+                &mut stadium::reconcile::Lowered::new(),
                 taji_types::clock::now() + jiff::SignedDuration::from_secs(secs),
                 &halt,
             )
@@ -13381,9 +13382,9 @@ mod tests {
 
     /// A broker holding 4 AMD off one filled order, which it lists as it was before the fill
     /// while `0` is set; its positions are never old.
-    struct AuditOldList(std::sync::atomic::AtomicBool);
+    struct OldList(std::sync::atomic::AtomicBool);
 
-    impl ExecutionOps for AuditOldList {
+    impl ExecutionOps for OldList {
         fn broker_id(&self) -> &'static str {
             "sim"
         }
@@ -13486,7 +13487,7 @@ mod tests {
     /// One order list older than a fill already booked, the positions beside it still holding
     /// the shares, and a trade printing above the stop meanwhile: the stop is still held.
     #[tokio::test(start_paused = true)]
-    async fn audit_11_1_an_older_order_list_never_drops_a_held_stop() {
+    async fn an_older_order_list_never_drops_a_held_stop() {
         use crate::root::tests::{ACCOUNT, holds};
         use stadium::journal::Journal;
         use std::sync::atomic::Ordering;
@@ -13501,7 +13502,7 @@ mod tests {
             clock.now(),
         );
         journal.append_money(&bought).await.unwrap();
-        let venue = Arc::new(AuditOldList(false.into()));
+        let venue = Arc::new(OldList(false.into()));
         let ops: Arc<dyn ExecutionOps> = venue.clone();
         let root = TradingRoot::boot_clocked(
             &config(dir.path(), &[ACCOUNT], hub_over(FakeStream::new())),

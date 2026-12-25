@@ -6614,7 +6614,7 @@ impl TradingModel {
     }
 
     async fn cancel_order(&self, id: Uuid) -> Result<(), TradingError> {
-        match self.cancel_outcome(id).await? {
+        match self.cancel_outcome(id, false).await? {
             CancelOutcome::AlreadyTerminal(state) => Err(TradingError::Refused(nothing_to_cancel(
                 self.successor(id).unwrap_or(id),
                 state,
@@ -6627,20 +6627,27 @@ impl TradingModel {
     }
 
     /// [`Self::cancel`], answering the outcome it recorded: the last wire
-    /// action on `id`'s lane, on the order working in its stead.
-    async fn cancel_outcome(&self, id: Uuid) -> Result<CancelOutcome, TradingError> {
+    /// action on `id`'s lane, on the order working in its stead. `if_saved`
+    /// where nobody asked for the cancel itself ([`TradingRoot::cancel_if_saved`]).
+    async fn cancel_outcome(
+        &self,
+        id: Uuid,
+        if_saved: bool,
+    ) -> Result<CancelOutcome, TradingError> {
         let (_lane, id) = self.close(id).await;
-        self.cancel_closed(id).await
+        self.cancel_closed(id, if_saved).await
     }
 
     /// [`Self::cancel_outcome`] of `id` itself, its lane claimed.
-    async fn cancel_closed(&self, id: Uuid) -> Result<CancelOutcome, TradingError> {
+    async fn cancel_closed(&self, id: Uuid, if_saved: bool) -> Result<CancelOutcome, TradingError> {
         let node = format!("orders/{id}");
-        let outcome = match self
-            .root
-            .cancel_as(&OrderSource::Human, &self.account, id, "cancel")
-            .await
-        {
+        let (root, human) = (&self.root, &OrderSource::Human);
+        let asked = if if_saved {
+            (root.cancel_if_saved(human, &self.account, id, "cancel")).await
+        } else {
+            root.cancel_as(human, &self.account, id, "cancel").await
+        };
+        let outcome = match asked {
             Ok(outcome) => outcome,
             Err(err) => {
                 self.failed(&node, &err.to_string());
@@ -6746,7 +6753,7 @@ impl TradingModel {
         };
         let (answer, why) = match self
             .root
-            .cancel_as(&OrderSource::Human, &self.account, id, reason)
+            .cancel_if_saved(&OrderSource::Human, &self.account, id, reason)
             .await
         {
             Ok(CancelOutcome::Canceled) => {
@@ -8520,7 +8527,7 @@ impl TradingModel {
                 }
                 continue;
             }
-            match self.cancel_outcome(id).await {
+            match self.cancel_outcome(id, false).await {
                 Ok(CancelOutcome::Canceled | CancelOutcome::ExitsWithdrawn) => {
                     all.cancelled.push(id);
                 }
@@ -8767,7 +8774,7 @@ impl TradingModel {
             latch.withdraws(id);
             let (_lane, last) = self.close(id).await;
             self.unexpired(symbol, *expires)?;
-            let cancelled = self.cancel_closed(last).await;
+            let cancelled = self.cancel_closed(last, true).await;
             // One filled in part may have ended by this cancel, the rest of it an exit lost.
             if let Ok(CancelOutcome::AlreadyTerminal(state)) = cancelled
                 && state != TerminalState::PartiallyFilled
@@ -9671,7 +9678,7 @@ impl TradingModel {
                 if refused > 0 {
                     let words = format!(
                         "the venue refused {refused} of {asked} protective seats; nothing armed{}",
-                        self.cancel_seats(symbol).await.words
+                        self.cancel_seats(symbol, true).await.words
                     );
                     self.failed(&path, &words);
                     return Err(TradingError::Refused(words));
@@ -9684,7 +9691,7 @@ impl TradingModel {
                 {
                     let words = format!(
                         "no_feed: {err}; nothing armed{}",
-                        self.cancel_seats(symbol).await.words
+                        self.cancel_seats(symbol, true).await.words
                     );
                     self.failed(&path, &words);
                     return Err(err);
@@ -9889,7 +9896,8 @@ impl TradingModel {
     /// An arm that did not complete takes back every seat `symbol`'s plan
     /// placed: each accepted seat is cancelled and its binding cleared, but a
     /// seat whose cancel the venue refused still rests and stays bound.
-    async fn cancel_seats(&self, symbol: &str) -> Unseated {
+    /// `if_saved` as [`Self::cancel_outcome`]'s.
+    async fn cancel_seats(&self, symbol: &str, if_saved: bool) -> Unseated {
         let seated: Vec<(Uuid, Vec<String>)> = self
             .write()
             .plans
@@ -9898,7 +9906,7 @@ impl TradingModel {
             .unwrap_or_default();
         let mut out = Unseated::default();
         for (id, tranches) in seated {
-            match self.cancel_outcome(id).await {
+            match self.cancel_outcome(id, if_saved).await {
                 Ok(CancelOutcome::Refused { reason }) => {
                     out.rests = true;
                     out.words.push_str(&format!(
@@ -10053,7 +10061,7 @@ impl TradingModel {
             let Some((id, _)) = self.plan_order_of(&symbol, tranche) else {
                 continue;
             };
-            let outcome = match self.cancel_outcome(id).await {
+            let outcome = match self.cancel_outcome(id, true).await {
                 Ok(
                     CancelOutcome::Canceled
                     | CancelOutcome::AlreadyTerminal(TerminalState::PartiallyFilled),
@@ -10196,7 +10204,7 @@ impl TradingModel {
         let mut words = String::new();
         let mut rests = BTreeMap::new();
         for (id, tranches) in placed {
-            match self.cancel_outcome(id).await {
+            match self.cancel_outcome(id, true).await {
                 Ok(CancelOutcome::Canceled) => {}
                 // Bound, so a disarm's cancel reaches it.
                 outcome => {
@@ -10250,7 +10258,7 @@ impl TradingModel {
         let mut words = String::new();
         let mut gone = true;
         for id in fresh {
-            match self.cancel_outcome(*id).await {
+            match self.cancel_outcome(*id, true).await {
                 Ok(CancelOutcome::Canceled) => {}
                 Ok(CancelOutcome::Unresolved { .. }) | Err(_) => {
                     gone = false;
@@ -10312,7 +10320,7 @@ impl TradingModel {
                 ),
             );
         } else {
-            let unseated = self.cancel_seats(&symbol).await;
+            let unseated = self.cancel_seats(&symbol, true).await;
             words.push_str(&unseated.words);
             if unseated.rests {
                 lost.extend(unseated.gone);
@@ -10367,7 +10375,7 @@ impl TradingModel {
         };
         let path = Plan::tail(&plan.symbol);
         let ids = self.orders_of(symbol);
-        let unseated = self.cancel_seats(symbol).await;
+        let unseated = self.cancel_seats(symbol, false).await;
         let unresolved = unseated.words;
         if unseated.rests {
             let bare = tranches_qty(&plan, &unseated.gone);
@@ -10656,7 +10664,10 @@ impl TradingModel {
                     .plans
                     .get_mut(symbol)
                     .and_then(|m| m.orders.remove(&id));
-                if !matches!(self.cancel_outcome(id).await, Ok(CancelOutcome::Canceled)) {
+                if !matches!(
+                    self.cancel_outcome(id, false).await,
+                    Ok(CancelOutcome::Canceled)
+                ) {
                     if let Some(bound) = bound
                         && let Some(m) = self.write().plans.get_mut(symbol)
                     {
@@ -26269,6 +26280,58 @@ mod tests {
         );
     }
 
+    /// On a full disk a close leaves the resting exit working, for its market
+    /// order could not go; a cancel of that exit itself still reaches the venue.
+    #[tokio::test]
+    async fn on_a_full_disk_a_close_keeps_the_resting_exit_and_a_cancel_withdraws_it() {
+        use taji_brokerage::traits::ExecutionOps as _;
+        let dir = tempfile::tempdir().unwrap();
+        let sim = Arc::new(stadium::sim::SimBroker::new());
+        let ops: Arc<dyn ExecutionOps> = sim.clone();
+        let cadence = std::time::Duration::from_secs(3600);
+        let (model, journal) = launch_every(dir.path(), &ops, cadence).await;
+        model
+            .place_at_market(&item("equity:AMD"), Side::Buy, d(100, 0), false)
+            .await
+            .expect("the sim fills at market");
+        let exit = model
+            .place_order(
+                limit("AMD", Side::Sell, 100, d(42000, 2)),
+                None,
+                Actor::Human,
+                false,
+                None,
+                taji_types::ids::mint("intent"),
+            )
+            .await
+            .expect("the sell rests");
+        model.settle().await;
+        let ended = async || {
+            let listed = sim
+                .orders_since("tok", ACCOUNT, jiff::Timestamp::UNIX_EPOCH)
+                .await
+                .expect("the sim lists");
+            listed.iter().filter(|o| o.state == "canceled").count()
+        };
+
+        let file = config(dir.path()).journal_path(ACCOUNT);
+        journal.swap_file(ACCOUNT, std::fs::File::open(file).expect("the journal"));
+        model
+            .close_position("AMD", false, &Actor::Human, taji_types::ids::mint("intent"))
+            .await
+            .expect_err("nothing is recorded, so nothing is sent");
+        assert_eq!(ended().await, 0, "the exit still rests");
+
+        let _ = model.cancel(exit).await;
+        assert_eq!(ended().await, 1);
+        let said = model.read_state().answers.get(&exit).cloned();
+        assert!(
+            said.as_deref()
+                .is_some_and(|w| w.contains("Taji could not record it")),
+            "{said:?}"
+        );
+    }
+
     /// 100 AMD held and its resting SELL 100 repriced in place.
     async fn held_with_repriced_exit(
         dir: &std::path::Path,
@@ -29836,7 +29899,7 @@ mod tests {
             framed(&mut heard, id),
             [format!("{id} {UNCONFIRMED_CANCEL_ASK}")]
         );
-        let second = model.cancel_outcome(id).await;
+        let second = model.cancel_outcome(id, false).await;
         assert!(
             matches!(&second, Ok(CancelOutcome::Unresolved { reason }) if reason.starts_with("the cancel request errored")),
             "the second cancel goes out: {second:?}"
@@ -39281,6 +39344,7 @@ mod tests {
                 "tok",
                 taji_brokerage::FillSource::BrokerWire,
                 None,
+                &mut stadium::reconcile::Lowered::new(),
                 taji_types::clock::now() + jiff::SignedDuration::from_secs(secs),
                 &halt,
             )

@@ -192,11 +192,10 @@ pub enum CancelOutcome {
     /// No terminal in the record within the cancel's wait. The order may be
     /// live. Caller MUST abort to reconcile. Nothing beyond the
     /// `CancelRequested` row was journaled by the cancel. `reason` says whether
-    /// the cancel itself errored.
+    /// the cancel itself errored, and whether that row could not be saved.
     Unresolved { reason: String },
-    /// The venue did not take the cancel (a 429, or the key's budget held it
-    /// unsent): the order works as before. Nothing beyond `CancelRequested`
-    /// was journaled; `reason` names the retry.
+    /// The venue did not take the cancel (a 429, or it was never sent): the
+    /// order works as before. Nothing beyond `CancelRequested` was journaled.
     Refused { reason: String },
 }
 
@@ -323,6 +322,7 @@ enum PendingOp {
         intent_id: uuid::Uuid,
         order_id: String,
         exits: bool,
+        unsaved: Option<String>,
     },
 }
 
@@ -346,6 +346,8 @@ enum CancelAdmission {
         order_id: String,
         /// A protected entry whose entry filled: withdraw its exits.
         exits: bool,
+        /// Why the record does not hold the `CancelRequested` row.
+        unsaved: Option<String>,
     },
     Decided(CancelOutcome),
 }
@@ -378,6 +380,8 @@ enum Command {
     Cancel {
         intent_id: uuid::Uuid,
         reason: String,
+        /// Whether the cancel leaves though the record cannot take it.
+        unsaved: bool,
         reply: oneshot::Sender<Result<CancelReply, StadiumError>>,
     },
     Replace {
@@ -413,10 +417,20 @@ impl<'a> Slot<'a> {
         intent_id: uuid::Uuid,
         reason: impl Into<String>,
     ) -> impl Future<Output = Result<CancelOutcome, StadiumError>> {
+        self.send_cancel(intent_id, reason.into(), true)
+    }
+
+    fn send_cancel(
+        self,
+        intent_id: uuid::Uuid,
+        reason: String,
+        unsaved: bool,
+    ) -> impl Future<Output = Result<CancelOutcome, StadiumError>> {
         let (reply, rx) = oneshot::channel();
         self.permit.send(Command::Cancel {
             intent_id,
-            reason: reason.into(),
+            reason,
+            unsaved,
             reply,
         });
         let handle = self.handle;
@@ -517,13 +531,27 @@ impl StadiumHandle {
 
     /// Cancel the order for `intent_id`, then wait up to 8 s for its terminal
     /// in the record: the reply is the walk's synchronization barrier. `reason`
-    /// is forensic (journaled on the `CancelRequested` row).
+    /// is forensic (journaled on the `CancelRequested` row). A cancel the
+    /// record cannot take still leaves, answered at once and so said.
     pub async fn cancel_and_resolve(
         &self,
         intent_id: uuid::Uuid,
         reason: impl Into<String>,
     ) -> Result<CancelOutcome, StadiumError> {
         self.reserve().await?.cancel(intent_id, reason).await
+    }
+
+    /// [`Self::cancel_and_resolve`] on the way to another order: one the record
+    /// cannot take is an `Err` and stays unsent, since the other could not
+    /// leave either and the position would lose its exit.
+    pub async fn cancel_if_saved(
+        &self,
+        intent_id: uuid::Uuid,
+        reason: impl Into<String>,
+    ) -> Result<CancelOutcome, StadiumError> {
+        (self.reserve().await?)
+            .send_cancel(intent_id, reason.into(), false)
+            .await
     }
 
     /// A place in the mailbox, for a caller that decides under its own lock
@@ -884,10 +912,12 @@ impl AccountActor {
                     Command::Cancel {
                         intent_id,
                         reason,
+                        unsaved,
                         reply,
                     } => {
                         let res = Self::handle_cancel(
-                            &account, &journal, &ops, &token, intent_id, reason, &clock,
+                            &account, &journal, &ops, &token, intent_id, reason, unsaved, &clock,
+                            &halt,
                         )
                         .await;
                         if let Err(ref e) = res {
@@ -1891,8 +1921,9 @@ impl AccountActor {
     /// BYPASSES the admission halt check AND the RiskGate: a working order
     /// is EXISTING exposure the operator may need reduced — a halt must not trap
     /// it , and the gate's five rules are all
-    /// intent-shaped. The pre-wire `CancelRequested` commit is the ONLY
-    /// fail-closed point (journal-down there escalates a Global halt via the loop).
+    /// intent-shaped. A record that cannot be read stops it, and one that
+    /// cannot be written unless `unsaved` lets it leave.
+    #[allow(clippy::too_many_arguments)] // money-path collaborators passed plainly (handle precedent)
     async fn handle_cancel<J: Journal>(
         account: &str,
         journal: &Arc<J>,
@@ -1900,26 +1931,36 @@ impl AccountActor {
         token: &str,
         intent_id: uuid::Uuid,
         reason: String,
+        unsaved: bool,
         clock: &Clock,
+        halt: &HaltController<J>,
     ) -> Result<CancelReply, StadiumError> {
         Ok(
-            match Self::admit_cancel(account, journal, intent_id, reason, clock).await? {
+            match Self::admit_cancel(account, journal, intent_id, reason, unsaved, clock, halt)
+                .await?
+            {
                 CancelAdmission::Decided(outcome) => CancelReply::Decided(outcome),
-                CancelAdmission::Requested { order_id, exits } => {
-                    Self::cancel_admitted(ops, token, &order_id, exits).await
-                }
+                CancelAdmission::Requested {
+                    order_id,
+                    exits,
+                    unsaved,
+                } => Self::cancel_admitted(ops, token, &order_id, exits, unsaved).await,
             },
         )
     }
 
     /// A cancel's PRE-WIRE half: the fold, the replay guard, the current-lineage
-    /// resolution and the `CancelRequested` commit.
+    /// resolution and the `CancelRequested` commit. A commit that fails halts
+    /// here, before the wire, and the cancel is `Requested` only if `unsaved`
+    /// lets it leave.
     async fn admit_cancel<J: Journal>(
         account: &str,
         journal: &Arc<J>,
         intent_id: uuid::Uuid,
         reason: String,
+        unsaved: bool,
         clock: &Clock,
+        halt: &HaltController<J>,
     ) -> Result<CancelAdmission, StadiumError> {
         // 1. FOLD + admission (journal truth only, NO wire, NO halt/gate/rate).
         //    Same read the submit path does.
@@ -1957,12 +1998,10 @@ impl AccountActor {
         };
         let (order_id, broker) = (current.order_id, current.broker);
 
-        // 2. CancelRequested commit, BEFORE the wire. A journal `Err`
-        //    propagates -> the loop escalates a Global JournalUnavailable halt
-        //    before the reply, and NO cancel POST happened (the venue order rests
-        //    untouched — strictly the prior state, safe).
+        // 2. CancelRequested commit, BEFORE the wire. A drained journal is
+        //    another owner's now, and the cancel is its to send.
         let now = clock.now();
-        journal
+        let saved = journal
             .append_money(&[NewEvent::new(
                 account,
                 now,
@@ -1973,24 +2012,50 @@ impl AccountActor {
                     reason,
                 },
             )])
-            .await?;
-        Ok(CancelAdmission::Requested { order_id, exits })
+            .await;
+        let unsaved = match saved {
+            Ok(_) => None,
+            Err(e) if unsaved && !matches!(e, JournalError::Drained) => {
+                let e = StadiumError::Journal(e);
+                Self::escalate_durability_failure(halt, &e).await;
+                Some(e.to_string())
+            }
+            Err(e) => return Err(e.into()),
+        };
+        Ok(CancelAdmission::Requested {
+            order_id,
+            exits,
+            unsaved,
+        })
     }
 
     /// A cancel's WIRE half: the DELETE, and nothing after it. The
-    /// `CancelRequested` row is already durable. Do NOT conclude on `Err` of any
-    /// kind (a venue may refuse a cancel of an already-terminal order; a network
-    /// error may or may not have landed): the record decides.
+    /// `CancelRequested` row is already durable, or `unsaved` says why not and
+    /// the answer repeats it. Do NOT conclude on an `Err` but a cancel that
+    /// never left (a venue may refuse a cancel of an already-terminal order; a
+    /// network error may or may not have landed): the record decides.
     async fn cancel_admitted(
         ops: &Arc<dyn ExecutionOps>,
         token: &str,
         order_id: &str,
         exits: bool,
+        unsaved: Option<String>,
     ) -> CancelReply {
+        use taji_brokerage::error::BrokerageError;
         let post = venue_call(&**ops, ops.cancel_order(token, order_id)).await;
-        if let Err(e @ taji_brokerage::error::BrokerageError::RateLimited { .. }) = &post {
+        if let Err(e @ (BrokerageError::RateLimited { .. } | BrokerageError::NotSent(_))) = &post {
             return CancelReply::Decided(CancelOutcome::Refused {
                 reason: e.to_string(),
+            });
+        }
+        // Answered now: a record that takes no row shows no terminal to wait for.
+        if let Some(why) = unsaved {
+            let sent = match post {
+                Ok(()) => "the venue has the request".to_string(),
+                Err(e) => format!("the cancel request errored: {e}"),
+            };
+            return CancelReply::Decided(CancelOutcome::Unresolved {
+                reason: format!("{sent}; Taji could not record it: {why}"),
             });
         }
         // A protected entry whose entry filled: the parent's DELETE reaches its
@@ -2365,11 +2430,18 @@ impl AccountActor {
                     }
                 }
                 BatchOp::Cancel { intent_id, reason } => {
-                    match Self::admit_cancel(account, journal, intent_id, reason, clock).await {
-                        Ok(CancelAdmission::Requested { order_id, exits }) => PendingOp::Cancel {
+                    match Self::admit_cancel(account, journal, intent_id, reason, true, clock, halt)
+                        .await
+                    {
+                        Ok(CancelAdmission::Requested {
+                            order_id,
+                            exits,
+                            unsaved,
+                        }) => PendingOp::Cancel {
                             intent_id,
                             order_id,
                             exits,
+                            unsaved,
                         },
                         Ok(CancelAdmission::Decided(o)) => PendingOp::Done(OpReply::Cancelled(
                             intent_id,
@@ -2428,10 +2500,11 @@ impl AccountActor {
                     intent_id,
                     order_id,
                     exits,
+                    unsaved,
                 } => {
                     out.push(None);
                     wire.push(Box::pin(async move {
-                        let r = Self::cancel_admitted(ops, token, &order_id, exits).await;
+                        let r = Self::cancel_admitted(ops, token, &order_id, exits, unsaved).await;
                         (i, OpReply::Cancelled(intent_id, Ok(r)))
                     }));
                 }
@@ -2672,6 +2745,7 @@ pub(crate) fn drive_passes<J: Journal + 'static>(
     let view: Arc<dyn crate::reconcile_ops::ReconcileOps> =
         Arc::new(crate::reconcile_ops::ReconcileView::new(ops));
     tokio::spawn(async move {
+        let mut lowered = crate::reconcile::Lowered::new();
         loop {
             tokio::select! {
                 () = signals.refresh.notified() => {}
@@ -2692,6 +2766,7 @@ pub(crate) fn drive_passes<J: Journal + 'static>(
                     "tok",
                     taji_brokerage::FillSource::BrokerWire,
                     None,
+                    &mut lowered,
                     now,
                     &halt,
                 )
@@ -3866,9 +3941,10 @@ mod halt_checks {
         }
     }
 
-    /// A trader's cancel on a full disk still reaches the venue, as the guide says.
+    /// A cancel on a full disk still reaches the venue and says at once that it is not
+    /// recorded, trading halted; one on the way to another order stays unsent.
     #[tokio::test(start_paused = true)]
-    async fn audit_4_4_a_cancel_on_a_full_disk_still_reaches_the_venue() {
+    async fn a_cancel_on_a_full_disk_still_reaches_the_venue_unless_an_order_follows_it() {
         use taji_brokerage::traits::ExecutionOps;
 
         let journal = Arc::new(FullDisk {
@@ -3876,6 +3952,11 @@ mod halt_checks {
             full: AtomicBool::new(false),
         });
         let sim = Arc::new(SimBroker::with_clock(Clock::Wall));
+        let halt = Arc::new(HaltController::new(
+            journal.clone(),
+            temp_dir(),
+            Clock::Wall,
+        ));
         let handle = AccountActor::spawn(
             ACCOUNT,
             journal.clone(),
@@ -3883,11 +3964,7 @@ mod halt_checks {
             sim.clone(),
             "tok",
             Clock::Wall,
-            Arc::new(HaltController::new(
-                journal.clone(),
-                temp_dir(),
-                Clock::Wall,
-            )),
+            halt.clone(),
             crate::actor::AccountSignals::new(),
         );
         let mut order = equity_intent("alpha", "AMD", Side::Buy, 1);
@@ -3902,13 +3979,36 @@ mod halt_checks {
             "{placed:?}"
         );
 
+        let state = async || {
+            let mut listed = (sim.orders_since("tok", ACCOUNT, jiff::Timestamp::UNIX_EPOCH))
+                .await
+                .unwrap();
+            assert_eq!(listed.len(), 1);
+            listed.remove(0).state
+        };
+        let working = state().await;
         journal.full.store(true, Ordering::SeqCst);
+        let step = handle.cancel_if_saved(id, "move").await;
+        assert!(matches!(step, Err(StadiumError::Journal(_))), "{step:?}");
+        assert_eq!(state().await, working);
+
+        let asked = tokio::time::Instant::now();
         let answered = handle.cancel_and_resolve(id, "cancel").await;
-        let listed = (sim.orders_since("tok", ACCOUNT, jiff::Timestamp::UNIX_EPOCH))
-            .await
-            .unwrap();
-        let states: Vec<&str> = listed.iter().map(|o| o.state.as_str()).collect();
-        assert_eq!(states, ["canceled"], "the cancel answered {answered:?}");
+        assert_eq!(
+            state().await,
+            "canceled",
+            "the cancel answered {answered:?}"
+        );
+        assert_eq!(
+            answered.unwrap(),
+            crate::actor::CancelOutcome::Unresolved {
+                reason: "the venue has the request; Taji could not record it: \
+                         journal unavailable: disk full"
+                    .into()
+            }
+        );
+        assert_eq!(asked.elapsed(), std::time::Duration::ZERO);
+        assert!(halt.is_halted(&HaltScope::Global));
     }
 
     /// A logger over stderr, counting the lines it could not write.
@@ -5963,7 +6063,7 @@ mod batch_command {
     /// A cancel whose turn never comes left nothing at the venue: it says so at once, as one
     /// held by a budget does, and the order works as before.
     #[tokio::test(start_paused = true)]
-    async fn audit_1_4_a_cancel_whose_turn_never_comes_is_refused_as_not_sent() {
+    async fn a_cancel_whose_turn_never_comes_is_refused_as_not_sent() {
         let slot = Arc::new(WriteSlot::new());
         let (_journal, _broker, handle) = queued_on(slot.clone());
         let mut resting = equity_intent("QQQ");
