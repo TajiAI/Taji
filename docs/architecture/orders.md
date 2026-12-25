@@ -185,6 +185,8 @@ Holding is opt-in: a plan arm or a draft place that leaves legs for Taji is refu
 
 An order whose `activate` price rule the venue does not take is held the same way, and is placed once its rule passes.
 
+Before a plan cancels or places a protective order, Taji checks that those shares are not already on sale by an exit it works for you or your agent, or by an order it cannot account for. If they are, the change is refused naming that order, and a pair Taji was placing by itself it holds instead. After a refused close with no live feed Taji cannot hold them, so the pairs go back unchecked.
+
 ## What can trade beside a close?
 
 Nothing that would leave an order behind it. From the moment a close, a reverse or a flatten starts on a symbol, nothing Taji holds there fires, and every other order passes one check before it reaches the venue (`engine/crates/taji-trading/src/clearance.rs`): `place_phased`, the one path to a venue, takes a `Clearance`, and none is given for an order the close would cross. That covers a new order on the closing side, and on either side whatever would stand in for an order the close withdraws: a reprice's replacement, a plan's orders, a bracket, the stop a rule places. Each is refused `a close of <symbol> is in flight; nothing sent`. The check runs before the old order is cancelled, so a refused reprice leaves it where it was.

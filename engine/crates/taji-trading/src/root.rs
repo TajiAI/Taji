@@ -3239,11 +3239,18 @@ async fn seat_venue_orders(
         .filter(|order| stadium::reconcile::cancel_pending(&order.state))
         .map(|order| order.order_id.clone())
         .collect();
-    let mine = mine
-        .iter()
-        .map(|order| (order.order_id.clone(), venue_holds(order)))
-        .collect();
-    let moved = read_model.venue_held().set_ours(account, mine)
+    let mut ours = BTreeMap::new();
+    for order in &mine {
+        let id = owner(&order.order_id, order.ref_id.as_deref());
+        for key in id
+            .map(|id| id.to_string())
+            .into_iter()
+            .chain([order.order_id.clone()])
+        {
+            *ours.entry(key).or_insert(false) |= venue_holds(order);
+        }
+    }
+    let moved = read_model.venue_held().set_ours(account, ours)
         | read_model.venue_held().set_cancel_pending(account, pending);
     let regrouped = read_model.venue_held().set_groups(account, groups);
     if read_model.venue_held().set_orders(account, foreign) || moved || regrouped {

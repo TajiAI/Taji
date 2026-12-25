@@ -86,9 +86,9 @@ impl HaltView {
 #[derive(Debug, Clone)]
 pub struct OrderView {
     pub intent: OrderIntent,
-    /// When the journal received the intent, UTC seconds — the one instant an
-    /// order of ours is dated by, and what `orders?from=&to=` bounds on.
-    pub at_utc: i64,
+    /// When the journal received the intent — the one instant an order of ours
+    /// is dated by, and what `orders?from=&to=` bounds on.
+    pub at: jiff::Timestamp,
     pub lifecycle: OrderLifecycle,
     /// The prices the venue holds NOW when a replace moved this order ITSELF
     /// off the intent's — the last `OrderReplaced` folded after an ask that
@@ -114,6 +114,8 @@ pub struct OrderView {
     pub stamps: Stamps,
     /// Whether the venue held it before Taji did: an `OrderAdopted` names it.
     pub adopted: bool,
+    /// Whether Taji ever asked the venue to cancel it.
+    pub cancel_asked: bool,
 }
 
 /// An order's dated venue events past its receipt, read by the trading panel's Activity log.
@@ -477,8 +479,9 @@ pub(crate) struct VenueHeld(RwLock<BTreeMap<String, Held>>);
 struct Held {
     positions: Vec<VenuePosition>,
     orders: Vec<OrderSnapshot>,
-    /// Our venue order ids the last listing named, each `true` while the
-    /// venue still holds it.
+    /// Our orders the last listing named, each by the venue's id and by ours
+    /// (one whose ack never came has no other), `true` while the venue still
+    /// holds it.
     ours: BTreeMap<String, bool>,
     /// Those of ours the last listing named as a cancel the venue is
     /// carrying out ([`stadium::reconcile::cancel_pending`]).
@@ -730,8 +733,8 @@ impl VenueHeld {
             .insert(order_id.to_string(), false);
     }
 
-    /// Whether the last listing held our `order_id`; `None` when it did not
-    /// name it (none yet, or the order is newer than it).
+    /// Whether the last listing held our `order_id`, the venue's or our own;
+    /// `None` when it did not name it (none yet, or the order is newer than it).
     pub(crate) fn holds(&self, account: &str, order_id: &str) -> Option<bool> {
         self.with(account, |h| h.ours.get(order_id).copied())
     }
@@ -2039,7 +2042,7 @@ fn fold(
     let mut intents: BTreeMap<Uuid, OrderIntent> = BTreeMap::new();
     // When each intent was received and the venue answered it: this walk is
     // where each event's own stamp is in hand.
-    let mut received: BTreeMap<Uuid, i64> = BTreeMap::new();
+    let mut received: BTreeMap<Uuid, jiff::Timestamp> = BTreeMap::new();
     let mut stamps: BTreeMap<Uuid, Stamps> = BTreeMap::new();
     let mut by_intent: BTreeMap<Uuid, Vec<EventKind>> = BTreeMap::new();
     // The same rows as journaled: the lifecycle applies each correction itself,
@@ -2054,7 +2057,7 @@ fn fold(
         }
         if let EventKind::IntentReceived { intent } = &event.kind {
             intents.insert(intent.intent_id, intent.clone());
-            received.insert(intent.intent_id, event.ts.as_second());
+            received.insert(intent.intent_id, event.ts);
         }
         match &event.kind {
             EventKind::OrderAcked {
@@ -2178,6 +2181,8 @@ fn fold(
                 _ => None,
             });
             let adopted = (kinds.iter()).any(|k| matches!(k, EventKind::OrderAdopted { .. }));
+            let cancel_asked =
+                (kinds.iter()).any(|k| matches!(k, EventKind::CancelRequested { .. }));
             let mut dated = stamps.remove(&id).unwrap_or_default();
             dated.ended = installed.and_then(|i| ats.get(&id)?.get(i).copied());
             (
@@ -2186,7 +2191,7 @@ fn fold(
                     intent,
                     // Every id in `intents` came from an `IntentReceived`, so
                     // the stamp is there.
-                    at_utc: received.get(&id).copied().unwrap_or_default(),
+                    at: received.get(&id).copied().unwrap_or_default(),
                     lifecycle,
                     limit_now,
                     stop_now,
@@ -2197,6 +2202,7 @@ fn fold(
                     terminal,
                     stamps: dated,
                     adopted,
+                    cancel_asked,
                 },
             )
         })
@@ -4202,7 +4208,7 @@ mod tests {
 
         let view = fold(&events, &[], None, ACCOUNT, &BTreeMap::new());
         let order = &view.orders[&intent_id];
-        assert_eq!(order.at_utc, 100);
+        assert_eq!(order.at.as_second(), 100);
         assert_eq!(
             order.stamps,
             Stamps {

@@ -534,8 +534,9 @@ pub(crate) struct Room {
     flight: Decimal,
     /// The open break on the symbol, which leaves nothing held.
     broken: Option<Uuid>,
-    /// The orders working on that side: ours by id, the venue's by its own.
-    pub(crate) orders: Vec<String>,
+    /// The orders working on that side and what each has left there: ours by
+    /// id, the venue's by its own.
+    pub(crate) orders: Vec<(String, Decimal)>,
 }
 
 impl Room {
@@ -545,6 +546,14 @@ impl Room {
 
     pub(crate) fn held(&self) -> Decimal {
         self.held
+    }
+
+    /// The room beside the orders `counted` alone, and every exit in flight;
+    /// `None` where there is neither.
+    pub(crate) fn beside(mut self, counted: impl Fn(&str) -> bool) -> Option<Self> {
+        self.orders.retain(|(id, _)| counted(id));
+        self.working = self.orders.iter().map(|(_, qty)| *qty).sum();
+        (self.working + self.flight > Decimal::ZERO).then_some(self)
     }
 
     /// Why nothing is free where the book alone would leave some: the venue
@@ -3075,7 +3084,7 @@ impl Exits {
             working: by_order.iter().map(|(_, qty)| *qty).sum(),
             flight,
             broken,
-            orders: by_order.into_iter().map(|(id, _)| id).collect(),
+            orders: by_order,
         }
     }
 
