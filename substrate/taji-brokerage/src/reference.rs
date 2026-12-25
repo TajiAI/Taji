@@ -35,17 +35,35 @@ pub fn knowable(stated: Option<i64>, date: Option<NaiveDate>, first_seen: i64) -
         .unwrap_or(first_seen)
 }
 
-/// `time` on `date` in America/New_York, UTC seconds.
+/// When a report from before the open of its `day` could first be traded:
+/// that session's open, where its row's instant, `known`, is later on `day`,
+/// the stamp of its date's end ([`knowable`]) or of a fetch. Any other instant
+/// is the row's own: one already sooner, one past `day`, or one on a day with
+/// no session, which waits for the next.
 #[must_use]
-pub fn new_york(date: NaiveDate, time: NaiveTime) -> Option<i64> {
-    let tz = jiff::tz::TimeZone::get("America/New_York").ok()?;
-    let civil = jiff::civil::Date::new(
+pub fn before_open(known: i64, day: NaiveDate) -> i64 {
+    let ended = knowable(None, Some(day), known);
+    civil(day)
+        .and_then(crate::calendar::session_open_utc)
+        .map(jiff::Timestamp::as_second)
+        .filter(|open| (*open..=ended).contains(&known))
+        .unwrap_or(known)
+}
+
+fn civil(date: NaiveDate) -> Option<jiff::civil::Date> {
+    jiff::civil::Date::new(
         i16::try_from(date.year()).ok()?,
         i8::try_from(date.month()).ok()?,
         i8::try_from(date.day()).ok()?,
     )
-    .ok()?
-    .to_datetime(
+    .ok()
+}
+
+/// `time` on `date` in America/New_York, UTC seconds.
+#[must_use]
+pub fn new_york(date: NaiveDate, time: NaiveTime) -> Option<i64> {
+    let tz = jiff::tz::TimeZone::get("America/New_York").ok()?;
+    let civil = civil(date)?.to_datetime(
         jiff::civil::Time::new(
             i8::try_from(time.hour()).ok()?,
             i8::try_from(time.minute()).ok()?,
@@ -2211,7 +2229,8 @@ mod tests {
     }
 
     #[test]
-    fn knowable_prefers_stated_then_date_end_in_new_york_then_first_seen() {
+    fn knowable_prefers_stated_then_date_end_then_first_seen_and_a_report_before_the_open_is_known_at_it()
+     {
         let utc = |y, m, d, h| {
             chrono::Utc
                 .with_ymd_and_hms(y, m, d, h, 0, 0)
@@ -2240,5 +2259,29 @@ mod tests {
             utc(2026, 11, 2, 5)
         );
         assert_eq!(knowable(None, None, 99), 99);
+
+        // A report from before the open, by its row's own instant.
+        let winter = ymd(2026, 1, 5);
+        for (day, known, out) in [
+            // Its date's end: 09:30 in New York, a day closing at 13:00 too.
+            (winter, utc(2026, 1, 6, 5), utc(2026, 1, 5, 14) + 1_800),
+            (
+                ymd(2026, 11, 27),
+                utc(2026, 11, 28, 5),
+                utc(2026, 11, 27, 14) + 1_800,
+            ),
+            // Fetched that afternoon.
+            (winter, utc(2026, 1, 5, 19), utc(2026, 1, 5, 14) + 1_800),
+            // Out at 07:00, a day later, and on Christmas.
+            (winter, utc(2026, 1, 5, 12), utc(2026, 1, 5, 12)),
+            (winter, utc(2026, 1, 6, 19), utc(2026, 1, 6, 19)),
+            (
+                ymd(2026, 12, 25),
+                utc(2026, 12, 26, 5),
+                utc(2026, 12, 26, 5),
+            ),
+        ] {
+            assert_eq!(before_open(known, day), out, "{day} known {known}");
+        }
     }
 }

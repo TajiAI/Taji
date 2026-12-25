@@ -67,7 +67,7 @@ Nothing knowable after `at`. A `to` past `at`'s second (`at + 1`) is refused `40
 | Rows | Knowable at |
 |---|---|
 | Bars | Their end, or their session's close where that is sooner (`engine/crates/taji-trading/src/hub/store/knowable.rs`). A daily bar at its date's session close, early closes included |
-| Reference rows | `knowable_utc`: the vendor's instant, else the next `America/New_York` midnight after their date, else when Taji first saw them (`reference.rs`). Earnings carry their report instant |
+| Reference rows | `knowable_utc`: the vendor's instant, else the next `America/New_York` midnight after their date, else when Taji first saw them (`reference.rs`). Earnings carry their report instant; a study takes a report from before the open, where its row is stamped later that day, as known at that open (`before_open`) |
 | Ticks, depth, status, imbalance, statistics | `ts_init` in nanoseconds, kept beside the vendor's `ts_event` |
 | Registered datasets (`series:<name>`) | Their release instant (`release_at` in `engine/crates/taji-trading/src/hub/store.rs`), rounded up to the minute. A row whose time is missing or does not exist is withheld, never released early |
 

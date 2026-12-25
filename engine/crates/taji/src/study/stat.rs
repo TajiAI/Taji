@@ -63,8 +63,7 @@ pub fn window(close: &[f64], base: usize, h: usize) -> Option<f64> {
 }
 
 /// The last close before an earnings report on `day` (its UTC midnight):
-/// `bmo`, the prior session's; `amc`, the report day's. A date-only row is
-/// knowable at the next midnight, after the move it reports.
+/// `bmo`, the prior session's; `amc`, the report day's.
 #[must_use]
 pub fn earnings_base(starts: &[i64], day: i64, timing: Timing) -> Option<usize> {
     let before = match timing {
@@ -1324,7 +1323,9 @@ mod tests {
 
         let day = 86_400;
         let starts = [0, day, 2 * day, 3 * day];
-        // Reported on day 2: knowable at day 3's midnight, entering bar 3.
+        // Reported on day 2: before its open, entering bar 2; after its close,
+        // knowable at day 3's midnight, entering bar 3.
+        assert_eq!(entry(&starts, 2 * day), Some(2));
         assert_eq!(entry(&starts, 3 * day), Some(3));
         assert_eq!(earnings_base(&starts, 2 * day, Timing::Bmo), Some(1));
         assert_eq!(earnings_base(&starts, 2 * day, Timing::Amc), Some(2));
