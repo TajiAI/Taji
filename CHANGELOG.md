@@ -2,15 +2,9 @@
 
 Every release of Taji, newest first, in the [Common Changelog](https://common-changelog.org) format with a Security group, and a Known limits group where a release ships with any. From 0.5.1, each release is a signed tag, and its GitHub release carries the same text; the versions before it predate this repository and have no public tag. While the version is 0.x any release may break a client: each entry names the wire and plugin-contract versions it ships, and `docs/reference/compatibility.md` says what a change in those breaks.
 
-## Unreleased
-
-### Fixed
-
-- A row of a table of bars, or of any data served by ticker alone, moves the chart when pressed: it did nothing.
-
 ## [0.5.5] - 2026-12-24
 
-One fix since 0.5.4. Orders, brackets and exits work as in 0.5.4; Known limits names the order faults both versions have. The wire stays at 0.12.0 and the plugin contract at 0.4.0.
+Fixes since 0.5.4. Orders, brackets and exits work as in 0.5.4; Known limits names the order faults both versions have. The wire stays at 0.12.0 and the plugin contract at 0.4.0.
 
 ### Changed
 
@@ -19,6 +13,7 @@ One fix since 0.5.4. Orders, brackets and exits work as in 0.5.4; Known limits n
 ### Fixed
 
 - A Databento future quoted in cents or in percent of par states what one point of its price is worth: corn's reads $50 a contract, where it read $5,000, and the 10-year note's $1,000, where it read $100,000. A contract whose definition gives no price scale states none.
+- A row of a table of bars, or of any data served by ticker alone, moves the chart when pressed: it did nothing.
 
 ### Known limits
 
