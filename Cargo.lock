@@ -826,7 +826,7 @@ dependencies = [
 
 [[package]]
 name = "cboe-daily"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "arrow",
  "bytes",
@@ -1724,7 +1724,7 @@ dependencies = [
 
 [[package]]
 name = "echo"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "serde_json",
  "taji-sdk",
@@ -2272,7 +2272,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hello"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "serde_json",
  "taji-plugin",
@@ -2606,7 +2606,7 @@ dependencies = [
 
 [[package]]
 name = "indicators"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "taji-plugin",
 ]
@@ -3972,7 +3972,7 @@ dependencies = [
 
 [[package]]
 name = "probe"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "serde_json",
  "taji-sdk",
@@ -5166,7 +5166,7 @@ dependencies = [
 
 [[package]]
 name = "ssga"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "arrow",
  "bytes",
@@ -5337,7 +5337,7 @@ dependencies = [
 
 [[package]]
 name = "taji"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "arrow",
  "async-trait",
@@ -5435,7 +5435,7 @@ dependencies = [
 
 [[package]]
 name = "taji-alpaca"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "arrow",
  "bytes",
@@ -5461,7 +5461,7 @@ dependencies = [
 
 [[package]]
 name = "taji-bitstamp"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "futures-util",
  "log",
@@ -5506,11 +5506,11 @@ dependencies = [
 
 [[package]]
 name = "taji-bun"
-version = "0.5.4"
+version = "0.5.5"
 
 [[package]]
 name = "taji-chart"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "bitflags 2.13.2",
  "jiff 1.1.1",
@@ -5525,7 +5525,7 @@ dependencies = [
 
 [[package]]
 name = "taji-chart-objects"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "jsonschema",
  "schemars 1.2.3",
@@ -5540,7 +5540,7 @@ dependencies = [
 
 [[package]]
 name = "taji-coinbase"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "arrow",
  "futures-util",
@@ -5558,7 +5558,7 @@ dependencies = [
 
 [[package]]
 name = "taji-databento"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "arrow",
  "bytes",
@@ -5581,7 +5581,7 @@ dependencies = [
 
 [[package]]
 name = "taji-discord"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "futures-util",
  "reqwest",
@@ -5594,7 +5594,7 @@ dependencies = [
 
 [[package]]
 name = "taji-docs"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "chrono",
  "serde_json",
@@ -5604,7 +5604,7 @@ dependencies = [
 
 [[package]]
 name = "taji-edgar"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "bytes",
  "chrono",
@@ -5624,7 +5624,7 @@ dependencies = [
 
 [[package]]
 name = "taji-fmp"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "bytes",
  "chrono",
@@ -5647,7 +5647,7 @@ dependencies = [
 
 [[package]]
 name = "taji-fred"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "chrono",
  "jiff 1.1.1",
@@ -5665,7 +5665,7 @@ dependencies = [
 
 [[package]]
 name = "taji-gemini"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
@@ -5681,7 +5681,7 @@ dependencies = [
 
 [[package]]
 name = "taji-host"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "arrow",
  "base64 0.23.1",
@@ -5719,7 +5719,7 @@ dependencies = [
 
 [[package]]
 name = "taji-ibkr"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "arrow",
  "async-trait",
@@ -5746,7 +5746,7 @@ dependencies = [
 
 [[package]]
 name = "taji-imessage"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "rusqlite",
  "taji-plugin",
@@ -5765,7 +5765,7 @@ dependencies = [
 
 [[package]]
 name = "taji-indicators-host"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "chrono",
  "jiff 1.1.1",
@@ -5783,7 +5783,7 @@ dependencies = [
 
 [[package]]
 name = "taji-kraken"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "arrow",
  "crc32fast",
@@ -5815,7 +5815,7 @@ dependencies = [
 
 [[package]]
 name = "taji-massive"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "arrow",
  "bytes",
@@ -5841,7 +5841,7 @@ dependencies = [
 
 [[package]]
 name = "taji-open"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "arrow",
  "async-trait",
@@ -5901,7 +5901,7 @@ dependencies = [
 
 [[package]]
 name = "taji-open-ties"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "taji-brokerage",
  "taji-plugin",
@@ -5909,7 +5909,7 @@ dependencies = [
 
 [[package]]
 name = "taji-openai"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
@@ -5925,7 +5925,7 @@ dependencies = [
 
 [[package]]
 name = "taji-pane-layout"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "chrono",
  "log",
@@ -5946,7 +5946,7 @@ dependencies = [
 
 [[package]]
 name = "taji-persist"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "dirs",
  "tempfile",
@@ -5954,7 +5954,7 @@ dependencies = [
 
 [[package]]
 name = "taji-plugin"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "arrow",
  "async-trait",
@@ -5995,7 +5995,7 @@ dependencies = [
 
 [[package]]
 name = "taji-robinhood"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "bytes",
  "chrono",
@@ -6020,7 +6020,7 @@ dependencies = [
 
 [[package]]
 name = "taji-robinhood-reads"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "bytes",
  "chrono",
@@ -6033,7 +6033,7 @@ dependencies = [
 
 [[package]]
 name = "taji-robinhood-window"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "futures-util",
  "libc",
@@ -6044,7 +6044,7 @@ dependencies = [
 
 [[package]]
 name = "taji-schwab"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "arrow",
  "base64 0.23.1",
@@ -6068,7 +6068,7 @@ dependencies = [
 
 [[package]]
 name = "taji-script"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "rustix",
  "schemars 1.2.3",
@@ -6098,7 +6098,7 @@ dependencies = [
 
 [[package]]
 name = "taji-secrets"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -6117,7 +6117,7 @@ dependencies = [
 
 [[package]]
 name = "taji-slack"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "futures-util",
  "reqwest",
@@ -6145,7 +6145,7 @@ dependencies = [
 
 [[package]]
 name = "taji-tailscale"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -6156,7 +6156,7 @@ dependencies = [
 
 [[package]]
 name = "taji-tradestation"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "bytes",
  "chrono",
@@ -6182,7 +6182,7 @@ dependencies = [
 
 [[package]]
 name = "taji-trading"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "arrow",
  "async-trait",
@@ -6246,7 +6246,7 @@ dependencies = [
 
 [[package]]
 name = "taji-tradovate"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "bytes",
  "chrono",
@@ -6288,7 +6288,7 @@ dependencies = [
 
 [[package]]
 name = "taji-unusual-whales"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "chrono",
  "futures-util",
@@ -6308,7 +6308,7 @@ dependencies = [
 
 [[package]]
 name = "taji-webhook"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "base64 0.23.1",
  "reqwest",
@@ -6320,7 +6320,7 @@ dependencies = [
 
 [[package]]
 name = "taji-yahoo"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "async-trait",
  "base64 0.23.1",

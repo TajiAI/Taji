@@ -96,7 +96,6 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 - A read from before what a provider keeps, such as earnings past Robinhood's eight quarters, goes on to your next provider: it answered as if there were none. A read a provider cut short says so beside the rows it has: only bars did.
 - `political_trades` keeps to the `kinds` and `politician` you ask for: it took both words and ignored them. Its `limit`, as `insider_trades`', counts the trades kept.
 - The economic calendar's figures from Yahoo are on one scale: housing starts read 1.19 beside FRED's 1,190 thousand. When no calendar answers, each is named with its reason.
-- A future quoted in cents or in percent of par states what one point of its price is worth on Databento: corn's reads $50 a contract, where it read $5,000, and the 10-year note's $1,000, where it read $100,000.
 - A trading day with no bar, between two that have one, is said to be missing: a daily read of a share or an index names it in `gaps`, as an hourly one names an hour, and a view over it reads `Some bars missing`. Yahoo sent 22 December empty, so a change worked out from the bars either side spanned two days with nothing to say so.
 - A parquet file registered as an indicator lands its bars at their instants whatever unit its times are in: nanoseconds, milliseconds and dates landed in another year. A time or value in it that is missing or text is refused, its row or column named, as in a CSV: a missing one read as 0. A series registered from such a file before is still in the wrong year: register the same file again, before you add rows to it.
 
@@ -108,11 +107,36 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 ### Known limits
 
-- [0.5.4's known limits](https://github.com/TajiAI/Taji/releases/tag/v0.5.4) still hold, those on orders whose answer is lost among them.
+- [0.5.5's known limits](https://github.com/TajiAI/Taji/releases/tag/v0.5.5) still hold, among them those on orders whose answer is lost and on a fill Interactive Brokers corrects.
 - With no brokerage linked, the simulator still refuses option orders: Yahoo dates no option quote.
 - The value screen reads a company's filings from the SEC the first time it meets one, 15 to 30 s each, so eight new names take a few minutes; its rows fill in as they land. Its yearly record needs a source with past ratios: with no key it says it has none.
 - **Undo** under an answer reaches your last 20 requests and forgets them when Taji restarts.
 - With TradeStation as the source of option chains, GEX draws nothing on an index or a busy ETF and says to pick another source: TradeStation gives no open interest on a read of over 500 contracts. A chain opened before its options are quoted (a stock's, overnight) draws once most of it is.
+
+## [0.5.5] - 2026-12-24
+
+One fix since 0.5.4. Orders, brackets and exits work as in 0.5.4; Known limits names the order faults both versions have. The wire stays at 0.12.0 and the plugin contract at 0.4.0.
+
+### Changed
+
+- The Tailscale sidecar runs tailscale.com 1.106.7, from 1.106.5.
+
+### Fixed
+
+- A Databento future quoted in cents or in percent of par states what one point of its price is worth: corn's reads $50 a contract, where it read $5,000, and the 10-year note's $1,000, where it read $100,000. A contract whose definition gives no price scale states none.
+
+### Known limits
+
+- [0.5.1's known limits](https://github.com/TajiAI/Taji/releases/tag/v0.5.1) still hold.
+- When a venue's answer to an order is lost (a timeout, a dropped connection), Taji calls the order rejected though it may be working. A bracket then drops its stop and target and leaves its ticket ready to send again. Check the venue's orders before sending again; at Schwab, Robinhood and TradeStation Taji cannot find the order by reference later either.
+- Where Taji holds an armed plan's exits itself, dragging one target past another, or any leg of a pair the venue refused, can take another pair's stop and target off the plan, which still reads armed. Check the plan's lines after such a drag.
+- Where a venue never answers for an exit, check that account's orders there. Until you do, arming the plan again can send a second exit over the same shares, closing the position from Taji can be refused, and a moved stop can read Working with nothing resting.
+- Quitting or crashing while a bracket's entry is on its way can bring its ticket back at the next start, ready to send: check the venue first. One while an order is being moved can leave the moved order working with no plan over it.
+- A bracket that replaces a resting entry cancels that entry first; where the bracket is then refused, neither is left working.
+- A fill Interactive Brokers corrects while Taji runs can read as zero for up to a minute, and where it was the whole position Taji lets go of a stop it holds for you. Check the position's stop after a correction.
+- A Databento futures contract that an earlier version stored keeps its old point value until it is read again: up to seven days for a root's list, sooner where the read says `refresh`.
+- An IBKR option chain on a future that an earlier version stored shows no multiplier until it is read again.
+- A 4h bar built from 1h bars with an hour missing does not say so.
 
 ## [0.5.4] - 2026-12-24
 
@@ -722,6 +746,7 @@ _Initial release: a signed macOS installer, a signed Windows installer, and Linu
 - On Ubuntu 24.04 CI runs the workspace tests, but no installed build has been walked there, and the Windows installer has not been run on a Windows machine.
 - A source build needs six toolchains and about 10 GB, with no preflight check.
 
+[0.5.5]: https://github.com/TajiAI/Taji/releases/tag/v0.5.5
 [0.5.4]: https://github.com/TajiAI/Taji/releases/tag/v0.5.4
 [0.5.3]: https://github.com/TajiAI/Taji/releases/tag/v0.5.3
 [0.5.1]: https://github.com/TajiAI/Taji/releases/tag/v0.5.1
