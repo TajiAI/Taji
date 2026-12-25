@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use serde_json::Value;
-use taji_plugin::vendor::brokerage::queue::{self, Charge, Held, Kind};
+use taji_plugin::vendor::brokerage::queue::{self, Held, Kind};
 
 use reqwest::header::{ACCEPT, AUTHORIZATION};
 
@@ -76,9 +76,9 @@ impl SchwabClient {
         }
     }
 
-    /// The chokepoint: admit on `path`'s budget, send once, resend once after
-    /// a 401 refresh; a 429 holds the budget [`HOLD`], and an order POST's or
-    /// PUT's answers as its status.
+    /// The chokepoint: admit on what [`RateLimits::draw`] names, send once, resend
+    /// once after a 401 refresh; a 429 holds the budget it names [`HOLD`], and an
+    /// order POST's or PUT's answers as its status.
     async fn send(
         &self,
         method: &reqwest::Method,
@@ -89,12 +89,12 @@ impl SchwabClient {
         let placing = *method == reqwest::Method::PUT
             || (*method == reqwest::Method::POST && path.ends_with("/orders"));
         let kind = if write { Kind::Write } else { Kind::Read };
-        let budget = self.limits.budget(write, path);
         let url = format!("{}{path}", self.base);
         let mut token = self.tokens.token().await.map_err(tokenless)?;
         let mut refreshed = false;
         loop {
-            queue::admit(kind, vec![Charge::one(&budget)]).map_err(SchwabError::RateLimited)?;
+            let (charges, budget) = self.limits.draw(method, path);
+            queue::admit(kind, charges).map_err(SchwabError::RateLimited)?;
             let request = build(self.http.request(method.clone(), &url))
                 .header(AUTHORIZATION, self.tokens.bearer())
                 .header(ACCEPT, "application/json");

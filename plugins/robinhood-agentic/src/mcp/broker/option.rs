@@ -24,6 +24,7 @@ use crate::mcp::calls::options::{
     OptionOrder,
 };
 use crate::mcp::calls::{data_of, maybe_text, next_of, rows_of, tool_payload};
+use crate::mcp::session::Pages;
 
 /// One option leg as the order asks it, `chain` the venue's chain its root names.
 struct Wanted {
@@ -612,8 +613,8 @@ async fn listing(
     state: Option<&str>,
 ) -> Result<Vec<(String, OptionRight, Decimal)>, BrokerageError> {
     let mut found = Vec::new();
-    let mut cursor = None;
-    for _ in 0..super::MAX_PAGES {
+    let (mut pages, mut cursor) = (Pages::default(), None);
+    loop {
         let req = OptionInstruments {
             ids: Some(ids.to_string()),
             state: state.map(str::to_string),
@@ -627,15 +628,14 @@ async fn listing(
             .map_err(read_failure)?;
         let (page, next) = terms(&value)?;
         found.extend(page);
-        match next {
+        match pages
+            .follow("get_option_instruments", next)
+            .map_err(read_failure)?
+        {
             None => return Ok(found),
             next => cursor = next,
         }
     }
-    Err(BrokerageError::Provider(format!(
-        "get_option_instruments kept answering a cursor past {} pages",
-        super::MAX_PAGES
-    )))
 }
 
 /// `review_option_order` -> the preview: the one leg's `mark_price` (a spread

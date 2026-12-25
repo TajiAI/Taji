@@ -220,7 +220,7 @@ The numbers live on [the plugin page's Transport and limits](README.md#transport
   - A path under `/marketdata/` draws `schwab-market`.
   - A write under `/trader/v1/accounts/<hash>/` draws that account's `schwab-orders <hash>`, a 120-a-minute window that refuses unsent once full.
   - Everything else draws `schwab-account`.
-  - `market` and `account` count but refuse nothing, because Schwab publishes no read limit. A 429 holds the budget it hit for `HOLD`, 4 s, since Schwab sends no `Retry-After`. Later sends on that budget are refused unsent with `RateLimited` until the hold ends.
+  - `market` and `account` count but refuse nothing, because Schwab publishes no read limit. A 429 holds the budget it hit for `HOLD`, 4 s, since Schwab sends no `Retry-After`. Later sends on that budget are refused unsent with `RateLimited` until the hold ends. A preview's 429 instead holds `schwab-previews <hash>`, which the account's previews, places and replaces keep to and a cancel does not.
   - A 429 on a read answers `RateLimited`. On an order POST or PUT it answers its status, because a 429 there does not prove the order absent, and `place` and the reprice read back.
   - Nothing is resent on a 429.
   - The hub sends at most `REACH_SHARE`, 16, bar requests at once for one reach.
