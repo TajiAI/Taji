@@ -105,7 +105,8 @@
 //!   found at boot is noticed `unresolved`, never sent again, and a level's
 //!   tranche, kept beside it, is held again suspended.
 //! - Never dropped silently: an entry of `exits.json` that does not read is
-//!   noticed at boot.
+//!   noticed at boot, and a save of it that fails is framed once and tried
+//!   again until one is written.
 //! - What boot says (an unresolved exit, an unbound account's level, a
 //!   dropped entry, an expired activation, a spread not in the book; a plan,
 //!   staged draft or account file that does not read) is the exits read's
@@ -209,6 +210,9 @@ const PROBE_WAIT: Duration = Duration::from_secs(3);
 /// The longest a corporate-actions read holds a day's first update or a
 /// reconcile pass: a stop at the open never waits on a slow provider.
 pub(crate) const ACTIONS_WAIT: Duration = Duration::from_secs(2);
+
+/// How long a failed save of `exits.json` waits to be tried again.
+const SAVE_AGAIN: Duration = Duration::from_secs(5);
 /// How old the registry's last update may be for `current` to price off it.
 const FRESH_S: i64 = 10;
 
@@ -301,6 +305,8 @@ pub struct Exits {
     ended: Mutex<HashMap<Uuid, Ended>>,
     /// Set by [`Self::quiesce`]: nothing is judged, placed or written again.
     quiet: std::sync::atomic::AtomicBool,
+    /// The last save failed: [`Self::save_again`] is at it.
+    unsaved: std::sync::atomic::AtomicBool,
     /// Each exit decided and not yet answered, by the id it is sent under.
     fired: Mutex<BTreeMap<Uuid, Latch>>,
     /// Each position an arm bound, with or without levels Taji holds, and
@@ -797,6 +803,7 @@ impl Exits {
             firing: Mutex::default(),
             ended: Mutex::new(ended),
             quiet: std::sync::atomic::AtomicBool::new(false),
+            unsaved: std::sync::atomic::AtomicBool::new(false),
             // Kept until boot serves it as a notice, counted in flight meanwhile.
             fired: Mutex::new(unresolved.clone()),
             bindings: Mutex::new(bindings),
@@ -1137,8 +1144,12 @@ impl Exits {
 
     /// Stop judging for good, as a drop would: every stream aborted, nothing
     /// judged, no exit placed and `exits.json` never written again, so the
-    /// next root's [`Self::boot`] reads the last save whole.
+    /// next root's [`Self::boot`] reads the last save whole, one that failed
+    /// tried once more.
     pub(crate) fn quiesce(&self) {
+        if self.unsaved.load(std::sync::atomic::Ordering::SeqCst) {
+            self.save(&self.lock(), &self.spreads());
+        }
         self.quiet.store(true, std::sync::atomic::Ordering::SeqCst);
         for stream in self.streams().values() {
             stream.task.abort();
@@ -3666,9 +3677,11 @@ impl Exits {
     /// position bound, under `spreads` each spread with a tranche still
     /// supervised, and under `ended` each activation ended unsent. Called
     /// under both locks, `held`'s first, so two writers never interleave.
-    fn save(&self, held: &BTreeMap<String, Held>, spreads: &HashMap<Uuid, Spread>) {
+    /// `false` where it was not written, said once and tried again
+    /// ([`Self::save_again`]).
+    fn save(&self, held: &BTreeMap<String, Held>, spreads: &HashMap<Uuid, Spread>) -> bool {
         if self.quiet() {
-            return;
+            return false;
         }
         self.prune_streams(held, spreads);
         self.keep_awake(held, spreads);
@@ -3766,9 +3779,38 @@ impl Exits {
         let written = serde_json::to_vec(&Value::Object(file))
             .map_err(std::io::Error::from)
             .and_then(|bytes| taji_persist::write_atomic(&self.path, &bytes));
-        if let Err(e) = written {
-            log::error!("the held exits were not written to {:?}: {e}", self.path);
+        let Err(e) = written else {
+            return true;
+        };
+        if !(self.unsaved).swap(true, std::sync::atomic::Ordering::SeqCst) {
+            self.failed(&format!(
+                "exits.json did not save ({e}): Taji still watches what it holds, but a relaunch \
+                 may not; tried again every {} s",
+                SAVE_AGAIN.as_secs()
+            ));
+            self.save_again();
         }
+        false
+    }
+
+    /// Saves every [`SAVE_AGAIN`] until one is written.
+    fn save_again(&self) {
+        let me = self.me.clone();
+        self.runtime.spawn(async move {
+            loop {
+                tokio::time::sleep(SAVE_AGAIN).await;
+                let Some(exits) = me.upgrade().filter(|exits| !exits.quiet()) else {
+                    return;
+                };
+                let (held, spreads) = (exits.lock(), exits.spreads());
+                if exits.save(&held, &spreads) {
+                    // Under the locks a save takes: none fails unheard in between.
+                    (exits.unsaved).store(false, std::sync::atomic::Ordering::SeqCst);
+                    log::info!("exits.json saved again");
+                    return;
+                }
+            }
+        });
     }
 
     fn changed(&self) {
@@ -9966,6 +10008,28 @@ mod tests {
             "{failed:?}"
         );
         assert_eq!(std::fs::read(dir.path().join("exits.json")).unwrap(), saved);
+    }
+
+    /// A save of `exits.json` that fails is framed once, however often it fails
+    /// again, and what Taji holds is written once the file takes it.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_save_is_said_once_and_written_once_the_file_takes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = root(dir.path(), &["SIM"], &FakeStream::new()).await;
+        let mut heard = root.exits().subscribe();
+        let file = dir.path().join("exits.json");
+        let _ = std::fs::remove_file(&file);
+        std::fs::create_dir(&file).expect("a folder no file is renamed over");
+        held_over_a_hundred(&root).await;
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        let said = failures(&mut heard);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("exits.json did not save"), "{said:?}");
+
+        std::fs::remove_dir(&file).expect("the folder is still empty");
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let levels = &exits_file(dir.path())["AMD"]["SIM|human"]["levels"];
+        assert_eq!(levels.as_array().map(Vec::len), Some(1), "{levels}");
     }
 
     /// `account`'s AMD net moved by `qty` at market (a sell negative), once

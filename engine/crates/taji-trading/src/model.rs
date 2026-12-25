@@ -3670,6 +3670,9 @@ struct Managed {
     held_over: Option<Vec<SupervisedLevel>>,
     /// Why that hold was last refused, said once.
     held_refused: Option<String>,
+    /// The legs this start found Taji to hold no level for
+    /// ([`TradingModel::name_unwatched`]).
+    unwatched: Vec<(String, Leg)>,
 }
 
 impl Managed {
@@ -3684,6 +3687,7 @@ impl Managed {
             seat_asked: false,
             held_over: None,
             held_refused: None,
+            unwatched: Vec::new(),
         }
     }
 }
@@ -4179,6 +4183,7 @@ impl TradingModel {
         model.resume_successors();
         model.resume_sent();
         model.drop_orphaned_plans();
+        model.name_unwatched();
         root.marks().sync();
         model.fold_outcomes(false);
         model
@@ -6745,10 +6750,11 @@ impl TradingModel {
             .await
         {
             Ok(CancelOutcome::Canceled) => {
+                // What its caller sizes next counts every fill the cancel carried.
+                self.settle().await;
                 let Some(built_on) = built_on else {
                     return Ok(None);
                 };
-                self.settle().await;
                 if self.order_view(id).as_ref().map_or(built_on, filled_qty) <= built_on {
                     return Ok(None);
                 }
@@ -6804,6 +6810,7 @@ impl TradingModel {
                     .as_ref()
                     .is_some_and(|kind| kind.entry().is_none() && grouped) =>
             {
+                self.settle().await;
                 let left = self.unfilled_pair(id);
                 return (self.re_place_exits(id, moved, left, path, cleared).await).map(Some);
             }
@@ -10846,8 +10853,15 @@ impl TradingModel {
             }
         });
         let (exits, symbol) = (self.root.exits(), plan.symbol.key());
+        let unwatched = (self.read_state().plans.get(&symbol))
+            .map(|m| m.unwatched.clone())
+            .unwrap_or_default();
+        let held = self.held_levels(&symbol);
         for leg in legs.iter_mut().filter(|l| l.state == LineState::Supervised) {
-            leg.suspended = exits.suspension(&self.account, &symbol, &leg.tranche, leg.leg);
+            let lost = (unwatched.iter()).any(|(t, at)| *t == leg.tranche && *at == leg.leg)
+                && !watches(&held, leg);
+            leg.suspended = (exits.suspension(&self.account, &symbol, &leg.tranche, leg.leg))
+                .or_else(|| lost.then(|| UNWATCHED.to_string()));
         }
         if matches!(plan.plan.anchor, PlanAnchor::Position { .. }) {
             for leg in legs.iter_mut().filter(|l| l.state == LineState::Working) {
@@ -12210,6 +12224,59 @@ impl TradingModel {
                 Err(why) => self.set_aside("the plan", &path, &why),
             }
         }
+    }
+
+    /// Notice each leg an armed plan over a position leaves to Taji that Taji
+    /// holds no level for, as a save of `exits.json` that failed leaves it, and
+    /// have it read suspended ([`Self::legs_of`]). Not held here: whether its
+    /// price was reached meanwhile, or its close sent, is not known. A tranche
+    /// nothing holds is one that closed where the others cover the position.
+    fn name_unwatched(&self) {
+        let managed: Vec<Managed> = self.read_state().plans.values().cloned().collect();
+        for m in managed {
+            let plan = &m.plan;
+            if !plan.armed || !matches!(plan.plan.anchor, PlanAnchor::Position { .. }) {
+                continue;
+            }
+            let symbol = plan.symbol.key();
+            let held = self.held_levels(&symbol);
+            let works = |tranche: &str| {
+                held.iter().any(|l| l.tranche_id == tranche)
+                    || (self.plan_order_of(&symbol, tranche))
+                        .is_some_and(|(id, _)| self.venue_live(id))
+            };
+            let covered: Decimal = (plan.plan.tranches.iter())
+                .filter(|t| works(&t.id))
+                .map(|t| t.qty)
+                .sum();
+            let bare = self.own_net(&symbol).abs() > covered;
+            let missing: Vec<PlanLeg> = (plan.legs().into_iter())
+                .filter(|leg| leg.state == LineState::Supervised)
+                .filter(|leg| !watches(&held, leg) && (bare || works(&leg.tranche)))
+                .collect();
+            if missing.is_empty() {
+                continue;
+            }
+            let legs: Vec<String> = (missing.iter())
+                .map(|leg| format!("{} {}", leg.label, leg.price.normalize()))
+                .collect();
+            self.root.exits().notice(format!(
+                "{} on {}: Taji does not watch {}: {UNWATCHED}",
+                plan.symbol,
+                self.account,
+                legs.join(", ")
+            ));
+            if let Some(m) = self.write().plans.get_mut(&symbol) {
+                m.unwatched = missing.into_iter().map(|l| (l.tranche, l.leg)).collect();
+            }
+        }
+    }
+
+    /// Every level Taji holds on `symbol` in this account, whoever's.
+    fn held_levels(&self, symbol: &str) -> Vec<SupervisedLevel> {
+        (self.root.exits().held(&self.account, symbol).into_iter())
+            .flat_map(|(_, levels)| levels)
+            .collect()
     }
 
     /// Write the staged draft, or remove the file when there is none. Silent on
@@ -15162,6 +15229,15 @@ fn held_exits(plan: &Plan, after: &str, remedy: &'static str) -> Result<(), Trad
         return Ok(());
     }
     supervised_exits(plan, after, remedy)
+}
+
+/// Why a leg [`TradingModel::name_unwatched`] found reads suspended.
+const UNWATCHED: &str =
+    "exits.json did not hold it when Taji started; disarm the plan and arm it again";
+
+/// Whether one of `held` is `leg` at its price.
+fn watches(held: &[SupervisedLevel], leg: &PlanLeg) -> bool {
+    (held.iter()).any(|l| l.tranche_id == leg.tranche && l.leg == leg.leg && l.level == leg.price)
 }
 
 /// `HeldExits` naming every leg `plan`'s split has Taji hold, whatever its
@@ -24032,11 +24108,10 @@ mod tests {
         );
     }
 
-    /// Audit, report 4 finding 3: `exits.json` takes no write while a plan with
-    /// held legs is armed, then Taji is relaunched over the same venue and
-    /// journal: every leg drawn as Taji's to watch is one Taji watches.
+    /// A leg whose save failed is not held after a relaunch: it is named and
+    /// read suspended, until the plan is disarmed and armed again.
     #[tokio::test]
-    async fn audit_4_3_every_held_leg_drawn_after_a_relaunch_is_watched() {
+    async fn a_leg_a_relaunch_does_not_watch_is_named_and_suspended() {
         let dir = tempfile::tempdir().unwrap();
         let (_, ops) = crate::arms::Refusing::arm(crate::arms::Refuses::NoPairs);
         let config = || TradingConfig {
@@ -24047,12 +24122,10 @@ mod tests {
         };
         let (first, _) = launch_on(&ops, config()).await;
         held_plan(&first).await;
-        let mut heard = first.exits().subscribe();
         let file = dir.path().join("exits.json");
         let _ = std::fs::remove_file(&file);
         std::fs::create_dir(&file).expect("a folder no file is renamed over");
-        let armed = first.arm_plan("AMD", false, true).await;
-        let said = failures(&mut heard);
+        (first.arm_plan("AMD", false, true).await).expect("a failed save refuses no arm");
         first.root.quiesce().await;
         drop(first);
         std::fs::remove_dir(&file).expect("the folder is still empty");
@@ -24060,19 +24133,25 @@ mod tests {
         let (second, _) = launch_on(&ops, config()).await;
         second.settle().await;
         assert_eq!(second.held("AMD"), d(100, 0), "still held");
-        let said_as = |leg: Leg, price: Decimal| format!("{leg:?} {}", price.normalize());
-        let drawn: BTreeSet<String> = (second.plan_legs("AMD").into_iter())
-            .filter(|leg| leg.state == LineState::Supervised && leg.suspended.is_none())
-            .map(|leg| said_as(leg.leg, leg.price))
-            .collect();
-        let watched: BTreeSet<String> = (second.exits().held(ACCOUNT, "AMD").into_iter())
-            .flat_map(|(_, levels)| levels)
-            .map(|level| said_as(level.leg, level.level))
-            .collect();
-        assert_eq!(
-            drawn, watched,
-            "drawn as watched, and watched; the arm answered {armed:?} and said {said:?}"
-        );
+        // Each leg drawn as watched, and each Taji watches.
+        let legs = || -> [BTreeSet<String>; 2] {
+            let said_as = |leg: Leg, price: Decimal| format!("{leg:?} {}", price.normalize());
+            let drawn = (second.plan_legs("AMD").into_iter())
+                .filter(|leg| leg.state == LineState::Supervised && leg.suspended.is_none())
+                .map(|leg| said_as(leg.leg, leg.price));
+            let watched = (second.exits().held(ACCOUNT, "AMD").into_iter())
+                .flat_map(|(_, levels)| levels)
+                .map(|level| said_as(level.leg, level.level));
+            [drawn.collect(), watched.collect()]
+        };
+        assert_eq!(legs(), [BTreeSet::new(), BTreeSet::new()]);
+        let said = second.exits().node()["notices"].to_string();
+        assert!(said.contains("200") && said.contains("215"), "{said}");
+
+        second.disarm_plan("AMD").await.expect("disarmed");
+        (second.arm_plan("AMD", false, true).await).expect("armed again");
+        let both = BTreeSet::from(["Stop 200".to_string(), "Take 215".to_string()]);
+        assert_eq!(legs(), [both.clone(), both]);
     }
 
     /// The venue stops listing the 100 AMD a held plan covers (a symbol
@@ -30788,6 +30867,41 @@ mod tests {
         );
     }
 
+    /// Closing shares bought outside on a symbol Taji traded flat ends the
+    /// break they stood on with their adopt: no halt outlives it, and an adopt
+    /// of that break counts them no second time.
+    #[tokio::test]
+    async fn closing_shares_a_break_stands_on_adopts_them_once() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let (sim, ops) = crate::arms::sim_arm(None, None).expect("the sim arm");
+        let model = launch(dir.path(), &ops).await;
+        for side in [Side::Buy, Side::Sell] {
+            model
+                .place_at_market(&item("equity:AMD"), side, d(2, 0), false)
+                .await
+                .expect("the sim fills at market");
+            model.settle().await;
+        }
+        for _ in 0..3 {
+            held_by_venue(&sim, &model, "AMD", d(2, 0), d(200, 0)).await;
+            model.settle().await;
+        }
+        let breaks = || model.root.read_model().breaks(ACCOUNT);
+        let [open] = breaks().try_into().expect("one break");
+
+        model
+            .close_position("AMD", false, &Actor::Human, taji_types::ids::mint("intent"))
+            .await
+            .expect("the close sends");
+        model.settle().await;
+        assert_eq!(venue_adopted(&model).await, 1);
+        assert_eq!(model.held("AMD"), Decimal::ZERO);
+        assert!(breaks().is_empty(), "{:?}", breaks());
+        let class = Some(taji_brokerage::InstrumentClass::Equity);
+        (model.adopt_break(open.break_id, "theirs", class).await).expect_err("the break ended");
+        assert_eq!(venue_adopted(&model).await, 1);
+    }
+
     /// (e) A plan over a venue-held position anchors on its net and basis, and
     /// arming it adopts the shares its exits are sized on.
     #[tokio::test]
@@ -32504,71 +32618,104 @@ mod tests {
         }
     }
 
-    /// Audit, report 1 finding 1: 40 of an OCO's 100 fill as its cancel lands,
-    /// and the read model has not folded them when the cancel answers: the OCO
-    /// that replaces it covers the 60 left.
+    /// 40 of an OCO's 100 fill as its cancel lands, and the read model has not
+    /// folded them when the cancel answers: the OCO that replaces it covers the
+    /// 60 left, whether the venue words the end cancelled or partly filled.
     #[tokio::test(start_paused = true)]
-    async fn audit_1_1_a_replacement_exit_counts_a_fill_not_yet_folded() {
-        use stadium::event::EventKind;
+    async fn a_replacement_exit_counts_a_fill_not_yet_folded() {
+        use stadium::event::{EventKind, NewEvent, TerminalSource, TerminalState};
         use stadium::journal::Journal;
-        let dir = tempfile::tempdir().unwrap();
-        let (gate, ops) =
-            crate::arms::Refusing::gated(crate::arms::Refuses::PartialCancel(d(40, 0)));
-        let mut model = launch(dir.path(), &ops).await;
-        held_plan(&model).await;
-        (model.arm_plan("AMD", false, false).await).expect("the plan arms");
-        let (_, id) = (model.read_state().tranches("AMD").into_iter())
-            .next()
-            .expect("the seat bound its tranche");
-        model.declared = Declared::default();
-        // Whether the record holds the order's cancel asked, and its end.
-        let on_file = async |ended: bool| {
-            (model.root.journal().events_since(ACCOUNT, None).await)
-                .unwrap()
-                .iter()
-                .any(|e| match &e.kind {
-                    EventKind::CancelRequested { intent_id, .. } => !ended && *intent_id == id,
-                    EventKind::OrderTerminated { intent_id, .. } => ended && *intent_id == id,
-                    _ => false,
-                })
-        };
-        let until = async |ended: bool| {
-            for _ in 0..5_000 {
-                if on_file(ended).await {
-                    return;
+        for worded in [TerminalState::Canceled, TerminalState::PartiallyFilled] {
+            let dir = tempfile::tempdir().unwrap();
+            let (gate, ops) =
+                crate::arms::Refusing::gated(crate::arms::Refuses::PartialCancel(d(40, 0)));
+            let mut model = launch(dir.path(), &ops).await;
+            held_plan(&model).await;
+            (model.arm_plan("AMD", false, false).await).expect("the plan arms");
+            let (_, id) = (model.read_state().tranches("AMD").into_iter())
+                .next()
+                .expect("the seat bound its tranche");
+            model.declared = Declared::default();
+            let order = model.order_view(id).expect("the OCO").lifecycle;
+            let order_id = order.order_id().expect("acked").to_string();
+            // Whether the record holds the order's cancel asked, and its end.
+            let on_file = async |ended: bool| {
+                (model.root.journal().events_since(ACCOUNT, None).await)
+                    .unwrap()
+                    .iter()
+                    .any(|e| match &e.kind {
+                        EventKind::CancelRequested { intent_id, .. } => !ended && *intent_id == id,
+                        EventKind::OrderTerminated { intent_id, .. } => ended && *intent_id == id,
+                        _ => false,
+                    })
+            };
+            let until = async |ended: bool| {
+                for _ in 0..5_000 {
+                    if on_file(ended).await {
+                        return;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-            }
-            panic!("no {} on file", if ended { "end" } else { "cancel" });
-        };
+                panic!("no {} on file", if ended { "end" } else { "cancel" });
+            };
 
-        // The venue's listing, which writes the end down, is held until the
-        // cancel is out: the ask's own refold comes before that.
-        let listing = gate.passes.write().await;
-        let held = async {
-            until(false).await;
-            let refolds = model.root.read_model().hold_refolds().await;
-            drop(listing);
-            until(true).await;
-            // On the paused clock this ends once every task is parked.
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-            drop(refolds);
-        };
-        let (answer, ()) = tokio::join!(
-            model.reprice(id, Some((0, Leg::Take)), d(21800, 2), false, Actor::Human),
-            held
-        );
-        model.settle().await;
-        assert!(
-            matches!(answer, Ok(RepriceAnswer::Fallback { .. })),
-            "{answer:?}"
-        );
-        let sizes: Vec<Decimal> = (sent_ocos(&model).iter()).map(|(qty, ..)| *qty).collect();
-        assert_eq!(
-            (model.held("AMD"), sizes),
-            (d(60, 0), vec![d(100, 0), d(60, 0)]),
-            "shares held, and each exit pair's"
-        );
+            // The venue's listing, which writes the end down, is held until the
+            // cancel is out: the ask's own refold comes before that.
+            let listing = gate.passes.write().await;
+            let held = async {
+                until(false).await;
+                let refolds = model.root.read_model().hold_refolds().await;
+                if worded == TerminalState::PartiallyFilled {
+                    let rows = [
+                        EventKind::LegFilled {
+                            intent_id: id,
+                            broker: "sim".into(),
+                            order_id: order_id.clone(),
+                            instrument_id: "AMD".into(),
+                            side: Side::Sell,
+                            price: d(21500, 2),
+                            quantity: d(40, 0),
+                            fee: None,
+                            fee_in_kind: None,
+                            execution_id: format!("{order_id}-partial"),
+                            fill_source: taji_brokerage::FillSource::BrokerWire,
+                            role: None,
+                            tranche: None,
+                        },
+                        EventKind::OrderTerminated {
+                            intent_id: id,
+                            order_id: order_id.clone(),
+                            state: worded,
+                            terminal_source: TerminalSource::BrokerWire,
+                            broker: "sim".into(),
+                            why: None,
+                        },
+                    ]
+                    .map(|kind| NewEvent::new(ACCOUNT, model.root.now(), kind));
+                    (model.root.journal().append_money(&rows).await).expect("written");
+                }
+                drop(listing);
+                until(true).await;
+                // On the paused clock this ends once every task is parked.
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                drop(refolds);
+            };
+            let (answer, ()) = tokio::join!(
+                model.reprice(id, Some((0, Leg::Take)), d(21800, 2), false, Actor::Human),
+                held
+            );
+            model.settle().await;
+            assert!(
+                matches!(answer, Ok(RepriceAnswer::Fallback { .. })),
+                "{worded:?}: {answer:?}"
+            );
+            let sizes: Vec<Decimal> = (sent_ocos(&model).iter()).map(|(qty, ..)| *qty).collect();
+            assert_eq!(
+                (model.held("AMD"), sizes),
+                (d(60, 0), vec![d(100, 0), d(60, 0)]),
+                "{worded:?}: shares held, and each exit pair's"
+            );
+        }
     }
 
     /// The group's cancel lost to its entry's fill and the venue took the

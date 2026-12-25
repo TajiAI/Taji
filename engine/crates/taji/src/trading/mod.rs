@@ -1101,10 +1101,13 @@ impl TradingState {
     }
 
     /// The kernel quits: every strategy lane parked, a park a root drop
-    /// left unwaited included; what the quit waits on.
-    pub fn quit(&mut self, tokio: &Handle) -> crate::strategies::park::Parking {
+    /// left unwaited included, then the root closed; what the quit waits on.
+    pub fn quit(&mut self, tokio: &Handle) -> Quit {
         self.park(tokio);
-        std::mem::take(&mut self.parking)
+        Quit {
+            parking: std::mem::take(&mut self.parking),
+            root: self.landed_root.clone(),
+        }
     }
 
     /// Armed children started under `gate` from now on, from tasks on `tokio`.
@@ -2567,6 +2570,35 @@ async fn sweeping(wake: Arc<dyn Fn(Wake) + Send + Sync>) {
     loop {
         ticks.tick().await;
         wake(Wake::Sweep);
+    }
+}
+
+/// The longest a quit waits on its root: past the root's own wait for each
+/// account's order out at its venue, inside the 30 s a signal's quit has.
+const CLOSE_WAIT: Duration = Duration::from_secs(25);
+
+/// What a quit waits on ([`TradingState::quit`]).
+pub struct Quit {
+    parking: crate::strategies::park::Parking,
+    /// The last root landed, a flight retiring it or not.
+    root: Option<Weak<taji_trading::TradingRoot>>,
+}
+
+impl Quit {
+    /// Each lane parked, or closed at its deadline: the seats closed. Then the
+    /// root quiesced as a reboot's is ([`retire`]), so the journal holds the
+    /// venue's answer to every order out, up to [`CLOSE_WAIT`].
+    pub async fn wait(self) -> Vec<String> {
+        let closed = self.parking.wait().await;
+        if let Some(root) = self.root.and_then(|root| root.upgrade())
+            && (tokio::time::timeout(CLOSE_WAIT, root.quiesce()).await).is_err()
+        {
+            log::warn!(
+                "quit: trading did not close in {} s; an order still out reads unconfirmed at the next start",
+                CLOSE_WAIT.as_secs()
+            );
+        }
+        closed
     }
 }
 
@@ -4491,11 +4523,10 @@ mod tests {
         assert_eq!(carried, walking);
     }
 
-    /// Audit, report 4 finding 2: an order's POST is out, unanswered, as Taji
-    /// quits. What the kernel's stop waits on of trading ends only once the
-    /// broker has answered it.
+    /// An order's POST is out, unanswered, as Taji quits: what the kernel's
+    /// stop waits on of trading ends only once the broker has answered it.
     #[test]
-    fn audit_4_2_a_quit_waits_for_an_order_out_at_the_broker() {
+    fn a_quit_waits_for_an_order_out_at_the_broker() {
         let dir = tempfile::tempdir().expect("a temp state dir");
         let ground = sim_only(dir.path());
         let rt = runtime();
