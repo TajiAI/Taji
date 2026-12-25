@@ -6,6 +6,7 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 ### Fixed
 
+- Coinbase's trades reach a chart, the tape and a stop Taji holds oldest first. The socket lists a message's trades newest first, so for a moment the last price could be the oldest of them.
 - A study that asks whether price reaches a level (a prior close, a gamma wall, a fixed price), or moves more than a figure from each event's own row, works out "usual" from that event's own distance or figure. It compared each event with days when the level stood nowhere near, so ordinary results could read "more often than usual". Counts of what happened were right, and so were studies of plain up or down moves. Run those studies again; ones you kept correct themselves at their next update.
 - A study enters on a report from before the open that same morning, where the source states only its date and "before the open", as Yahoo does. It entered a day late, so a study of what follows earnings, gaps included, missed the morning the news moved. Run those studies again. Returns measured from the close before the report were right.
 

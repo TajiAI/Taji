@@ -1,6 +1,6 @@
 //! One socket's messages decoded (docs.cdp.coinbase.com/api-reference/advanced-trade-api/websocket/level2
 //! and /market-trades, fetched 2026-12-10): `l2_data` folds into the whole [`PriceBook`], whose
-//! best [`crate::LEVELS`] a side [`Feed::flush`] sends, `market_trades` updates are prints. Every message carries the connection's
+//! best [`crate::LEVELS`] a side [`Feed::flush`] sends, `market_trades` updates are prints, a message's oldest first. Every message carries the connection's
 //! `sequence_num`; a gap on the book drops it until a resubscribe's snapshot.
 
 use serde_json::{Value, json};
@@ -164,15 +164,21 @@ impl Feed {
                 }
                 Step::Nothing
             }
-            Channel::MarketTrades => Step::Send(
-                events
+            Channel::MarketTrades => {
+                let mut trades: Vec<&Value> = events
                     .filter(|e| e["type"] == "update")
                     .flat_map(|e| e["trades"].as_array().into_iter().flatten())
                     .filter(|t| t["product_id"] == self.product_id.as_str())
-                    .filter_map(|t| self.print(t, now))
-                    .map(TickEvent::Trade)
-                    .collect(),
-            ),
+                    .collect();
+                // The socket lists them newest first, and the last print sent is the last price.
+                trades.sort_by_key(|t| t["trade_id"].as_str()?.parse::<u64>().ok());
+                Step::Send(
+                    (trades.into_iter())
+                        .filter_map(|t| self.print(t, now))
+                        .map(TickEvent::Trade)
+                        .collect(),
+                )
+            }
         }
     }
 
@@ -440,7 +446,8 @@ mod tests {
 
     /// A snapshot's prints came before the stream opened; another pair's are not this stream's.
     #[test]
-    fn a_print_states_the_taker_opposite_the_makers_side_and_only_this_pairs_updates_are_prints() {
+    fn a_print_states_the_taker_opposite_the_makers_side_and_only_this_pairs_updates_are_prints_oldest_first()
+     {
         let mut feed = Feed::new(Channel::MarketTrades, "BTC/USD");
         let snapshot = trades(1, "snapshot", "BTC-USD", "BUY");
         assert!(prints(feed.take(&snapshot, 7)).is_empty(), "a snapshot's");
@@ -470,5 +477,19 @@ mod tests {
         assert_eq!(print.aggressor, Some(Aggressor::Sell));
         let bought = prints(feed.take(&trades(4, "update", "BTC-USD", "SELL"), 7));
         assert_eq!(bought[0].aggressor, Some(Aggressor::Buy));
+
+        // Newest first, as the socket lists them, over a digit more in the id.
+        let mut batched = trades(5, "update", "BTC-USD", "BUY");
+        let one = batched["events"][0]["trades"][0].clone();
+        batched["events"][0]["trades"] = [("1000", "101"), ("999", "100.5"), ("998", "100")]
+            .map(|(id, price)| {
+                let mut trade = one.clone();
+                (trade["trade_id"], trade["price"]) = (json!(id), json!(price));
+                trade
+            })
+            .into();
+        let sent = prints(feed.take(&batched, 7));
+        let prices: Vec<_> = sent.iter().map(|p| p.price.to_string()).collect();
+        assert_eq!(prices, ["100", "100.5", "101"], "a message's oldest first");
     }
 }
