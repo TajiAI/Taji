@@ -970,6 +970,39 @@ mod tests {
         assert_eq!(*venue.log.lock().unwrap(), ["place", "cancel"]);
     }
 
+    /// Three entries on one login, the first slow, then a cancel: it takes the next turn.
+    #[tokio::test]
+    async fn audit_1_4_a_cancel_goes_before_entries_still_waiting() {
+        let (venue, ops) = queued();
+        let first = placing(&venue, &ops).await;
+        let mut waiting = Vec::new();
+        for _ in 0..2 {
+            let ops = ops.clone();
+            waiting.push(tokio::spawn(async move {
+                ops.place_order("t", &intent()).await
+            }));
+            parked().await;
+        }
+        let cancel = tokio::spawn({
+            let ops = ops.clone();
+            async move { ops.cancel_order("t", "O").await }
+        });
+        parked().await;
+
+        venue.release.notify_one();
+        first.await.unwrap().unwrap_err();
+        for place in waiting {
+            venue.arrived.notified().await;
+            venue.release.notify_one();
+            place.await.unwrap().unwrap_err();
+        }
+        cancel.await.unwrap().unwrap();
+        assert_eq!(
+            *venue.log.lock().unwrap(),
+            ["place", "cancel", "place", "place"]
+        );
+    }
+
     #[tokio::test]
     async fn an_error_and_an_orders_refusal_name_an_account_by_its_last_four() {
         let (_, ops) = queued();

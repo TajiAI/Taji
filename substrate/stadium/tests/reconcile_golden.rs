@@ -7036,3 +7036,90 @@ async fn a_busted_filled_order_reads_what_is_left() {
         (OrderState::Canceled, OrderState::TerminalPartial)
     );
 }
+
+const AUDIT_PFE: &str = "00000000-0000-4000-8000-000000000011";
+const AUDIT_F: &str = "00000000-0000-4000-8000-000000000012";
+
+/// Human orders to buy 4 PFE and 2 F, both acked at Alpaca.
+async fn audit_two_orders() -> (Arc<MemJournal>, Arc<LaggingVenue>) {
+    let journal = Arc::new(MemJournal::new());
+    seed_recorded(
+        &journal,
+        r#"{"intent_id":"00000000-0000-4000-8000-000000000013","account":"alpaca_paper_test","source":"Human","ref_price":"100.00","ref_price_asof":"2026-11-25T14:36:00Z","kind":{"Order":{"instrument":{"Equity":{"symbol":"PFE"}},"side":"Buy","qty":"4","entry":{"Limit":"100.00"},"tif":"Day"}}}"#,
+        AUDIT_PFE,
+    )
+    .await;
+    seed_recorded(
+        &journal,
+        r#"{"intent_id":"00000000-0000-4000-8000-000000000014","account":"alpaca_paper_test","source":"Human","ref_price":"50.00","ref_price_asof":"2026-11-25T14:36:00Z","kind":{"Order":{"instrument":{"Equity":{"symbol":"F"}},"side":"Buy","qty":"2","entry":{"Limit":"50.00"},"tif":"Day"}}}"#,
+        AUDIT_F,
+    )
+    .await;
+    let venue = Arc::new(LaggingVenue {
+        orders: Mutex::default(),
+        positions: Mutex::default(),
+    });
+    (journal, venue)
+}
+
+fn audit_listed(symbol: &str, order: &str, state: &str, filled: i64) -> OrderSnapshot {
+    let leg = alpaca_leg(symbol, Side::Buy, order, filled, Decimal::new(5000, 2));
+    alpaca_order(order, state, vec![leg])
+}
+
+/// An order list older than a fill already booked, the positions read after it still holding
+/// the shares: the fill stands, and the next list owes nothing.
+#[tokio::test]
+async fn audit_11_1_an_older_order_list_never_erases_a_booked_fill() {
+    let (journal, venue) = audit_two_orders().await;
+    let pfe = |state: &str, filled: i64| {
+        vec![
+            audit_listed("PFE", AUDIT_PFE, state, filled),
+            audit_listed("F", AUDIT_F, "new", 0),
+        ]
+    };
+    let four = || vec![leg_pos("PFE", 4)];
+    let booked = passes(&journal, &venue, vec![(pfe("filled", 4), four())]).await;
+    assert_eq!(net(&booked, "PFE"), Decimal::new(4, 0));
+
+    let old = vec![(pfe("new", 0), four())];
+    let events = passes_from(&journal, &venue, "2026-11-25T14:37:01Z", old).await;
+    assert_eq!(
+        (net(&events, "PFE"), corrections(&events)),
+        (Decimal::new(4, 0), vec![])
+    );
+    let current = vec![(pfe("filled", 4), four())];
+    let events = passes_from(&journal, &venue, "2026-11-25T14:37:02Z", current).await;
+    assert_eq!(
+        fills(&events),
+        [(AUDIT_PFE.to_string(), Decimal::new(4, 0))]
+    );
+}
+
+/// An order for 4 raised to 5 in the broker's own app under its one id, then filled: another
+/// symbol's fill in a later pass is still booked.
+#[tokio::test]
+async fn audit_2_5_an_order_filled_past_its_size_leaves_other_fills_booked() {
+    let (journal, venue) = audit_two_orders().await;
+    let listed = |f_state: &str, f: i64| {
+        vec![
+            audit_listed("PFE", AUDIT_PFE, "filled", 5),
+            audit_listed("F", AUDIT_F, f_state, f),
+        ]
+    };
+    let both = || vec![leg_pos("PFE", 5), leg_pos("F", 2)];
+    let events = passes(
+        &journal,
+        &venue,
+        vec![
+            (listed("new", 0), vec![leg_pos("PFE", 5)]),
+            (listed("filled", 2), both()),
+            (listed("filled", 2), both()),
+        ],
+    )
+    .await;
+    assert_eq!(
+        (net(&events, "PFE"), net(&events, "F")),
+        (Decimal::new(5, 0), Decimal::TWO)
+    );
+}

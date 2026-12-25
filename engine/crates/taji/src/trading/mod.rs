@@ -4491,6 +4491,77 @@ mod tests {
         assert_eq!(carried, walking);
     }
 
+    /// Audit, report 4 finding 2: an order's POST is out, unanswered, as Taji
+    /// quits. What the kernel's stop waits on of trading ends only once the
+    /// broker has answered it.
+    #[test]
+    fn audit_4_2_a_quit_waits_for_an_order_out_at_the_broker() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let ground = sim_only(dir.path());
+        let rt = runtime();
+        let (mut app, rx) = waking();
+        let sim = ground().rows[0].id.clone();
+        let shut = || Arc::new(tokio::sync::Semaphore::new(0));
+        let (places, cancels) = (shut(), shut());
+        let hub = taji_trading::hub::Hub::quiet(rt.handle().clone());
+        let carry = taji_trading::config::Carry::hub(hub)
+            .sim_armed(&sim, None)
+            .held(&sim, &places, &cancels);
+        app.reboot(ground(), rt.handle(), |_| {}, Some(carry), Trigger::Boot);
+        settle(&mut app, &rx, &rt, &ground);
+        let model = app.models()[0].clone();
+        model.mark("AMD", Decimal::new(20_000, 2), taji_types::clock::now());
+        let draft = taji_trading::Draft::human(
+            "equity:AMD".parse().unwrap(),
+            Decimal::new(10_000, 2),
+            Decimal::new(20_000, 2),
+            Side::Buy,
+        );
+        model.stage(draft).expect("the draft seats");
+        let placing = rt.spawn(async move { model.place(false).await });
+        let read = app
+            .bridge
+            .as_ref()
+            .expect("seated")
+            .root
+            .read_model()
+            .clone();
+        // Each order of the account: whether the broker has given it its id.
+        let answered = |view: Option<taji_trading::AccountView>| -> Vec<bool> {
+            (view.expect("the account").orders.values())
+                .map(|order| order.lifecycle.order_id().is_some())
+                .collect()
+        };
+        until("the order is out", || {
+            !answered(read.account(&sim)).is_empty()
+        });
+        assert_eq!(answered(read.account(&sim)), [false], "unanswered yet");
+
+        let (parking, children) = (app.quit(rt.handle()), app.stop_children());
+        let seen = rt.block_on(async {
+            tokio::select! {
+                biased;
+                seen = async {
+                    parking.wait().await;
+                    children.await;
+                    answered(read.refolded(&sim).await)
+                } => seen,
+                () = async {
+                    tokio::task::yield_now().await;
+                    places.add_permits(1);
+                    std::future::pending::<()>().await
+                } => unreachable!("never ends"),
+            }
+        });
+        places.add_permits(1);
+        let _ = rt.block_on(placing);
+        assert_eq!(
+            seen,
+            [true],
+            "answered by the time the quit is done waiting"
+        );
+    }
+
     /// Across a sign over two rows
     /// `trading/<id>/…` answered nothing until the root seated again. Every
     /// row reads through the flight, its book as rendered.

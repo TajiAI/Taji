@@ -3673,6 +3673,17 @@ pub(crate) mod tests {
         assert_eq!(quote["levels"], json!([]));
     }
 
+    /// The hub opens a live stream only of what `READS` lists: a 1m bar, so no order book, no
+    /// print and no future reaches a trader live.
+    #[test]
+    fn audit_5_3_only_an_equitys_bars_are_routed_live() {
+        let live: Vec<_> = (FACTS.reads.iter())
+            .filter(|(_, _, span)| *span == Span::Live)
+            .map(|(class, product, _)| (*class, *product))
+            .collect();
+        assert_eq!(live, [(InstrumentClass::Equity, DataProduct::Bars)]);
+    }
+
     #[tokio::test]
     async fn a_future_depth_replay_is_refused_before_any_event() {
         let (_store, hub) = databento_hub();

@@ -3866,6 +3866,51 @@ mod halt_checks {
         }
     }
 
+    /// A trader's cancel on a full disk still reaches the venue, as the guide says.
+    #[tokio::test(start_paused = true)]
+    async fn audit_4_4_a_cancel_on_a_full_disk_still_reaches_the_venue() {
+        use taji_brokerage::traits::ExecutionOps;
+
+        let journal = Arc::new(FullDisk {
+            inner: MemJournal::new(),
+            full: AtomicBool::new(false),
+        });
+        let sim = Arc::new(SimBroker::with_clock(Clock::Wall));
+        let handle = AccountActor::spawn(
+            ACCOUNT,
+            journal.clone(),
+            RiskGate::new(gate_cfg()),
+            sim.clone(),
+            "tok",
+            Clock::Wall,
+            Arc::new(HaltController::new(
+                journal.clone(),
+                temp_dir(),
+                Clock::Wall,
+            )),
+            crate::actor::AccountSignals::new(),
+        );
+        let mut order = equity_intent("alpha", "AMD", Side::Buy, 1);
+        order.source = OrderSource::Human;
+        if let OrderKind::Order { entry, .. } = &mut order.kind {
+            *entry = Some(Exec::Limit(Decimal::ONE));
+        }
+        let id = order.intent_id;
+        let placed = handle.submit_working(order).await.unwrap();
+        assert!(
+            matches!(placed, SubmitOutcome::Accepted { .. }),
+            "{placed:?}"
+        );
+
+        journal.full.store(true, Ordering::SeqCst);
+        let answered = handle.cancel_and_resolve(id, "cancel").await;
+        let listed = (sim.orders_since("tok", ACCOUNT, jiff::Timestamp::UNIX_EPOCH))
+            .await
+            .unwrap();
+        let states: Vec<&str> = listed.iter().map(|o| o.state.as_str()).collect();
+        assert_eq!(states, ["canceled"], "the cancel answered {answered:?}");
+    }
+
     /// A logger over stderr, counting the lines it could not write.
     struct Stderr(Arc<AtomicUsize>);
 
@@ -5915,6 +5960,40 @@ mod batch_command {
         assert_eq!(kinds(&journal).await, ["IntentReceived", "IntentRejected"]);
     }
 
+    /// A cancel whose turn never comes left nothing at the venue: it says so at once, as one
+    /// held by a budget does, and the order works as before.
+    #[tokio::test(start_paused = true)]
+    async fn audit_1_4_a_cancel_whose_turn_never_comes_is_refused_as_not_sent() {
+        let slot = Arc::new(WriteSlot::new());
+        let (_journal, _broker, handle) = queued_on(slot.clone());
+        let mut resting = equity_intent("QQQ");
+        if let OrderKind::Order { entry, .. } = &mut resting.kind {
+            *entry = Some(Exec::Limit(Decimal::ONE));
+        }
+        let id = resting.intent_id;
+        let placed = handle.submit_working(resting).await.unwrap();
+        assert!(
+            matches!(placed, SubmitOutcome::Accepted { .. }),
+            "{placed:?}"
+        );
+
+        let _other = slot.take().await;
+        let asked = tokio::time::Instant::now();
+        let out = handle.cancel_and_resolve(id, "cancel").await.unwrap();
+        let unsent = BrokerageError::NotSent(
+            "sim has not answered an earlier order on this login in 10 s".into(),
+        );
+        assert_eq!(
+            (out, asked.elapsed().as_secs()),
+            (
+                CancelOutcome::Refused {
+                    reason: unsent.to_string()
+                },
+                VENUE_CALL_WAIT.as_secs()
+            )
+        );
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_stalled_cancel_is_unresolved() {
         let (_journal, broker, handle, working) = working_order().await;
@@ -6080,6 +6159,53 @@ mod batch_command {
             "{out:?}"
         );
         assert_eq!(placed, 1, "a timely Loo reaches the broker");
+    }
+
+    /// An auction order sent in time and never answered, its strategy sending the same id
+    /// after the cutoff: the venue may hold it, so nothing closes the id.
+    #[tokio::test]
+    async fn audit_1_2_an_unanswered_auction_order_sent_again_past_the_cutoff_stays_open() {
+        let et = |hh: i8, mm: i8| {
+            (jiff::civil::date(2024, 1, 2).at(hh, mm, 0, 0))
+                .in_tz("America/New_York")
+                .unwrap()
+                .timestamp()
+        };
+        let journal = Arc::new(MemJournal::new());
+        let broker = ParkingBroker::new();
+        let mut intent = equity_intent("ALAB");
+        intent.ref_price_asof = et(15, 49);
+        if let OrderKind::Order { entry, .. } = &mut intent.kind {
+            *entry = Some(Exec::Moc);
+        }
+        let sent = EventKind::IntentReceived {
+            intent: intent.clone(),
+        };
+        journal
+            .append_money(&[NewEvent::new(ACCOUNT, et(15, 49), sent)])
+            .await
+            .unwrap();
+        let clock = Clock::Virtual(Arc::new(crate::clock::VirtualClock::new(et(15, 51))));
+        let dir = tempfile::tempdir().unwrap().keep();
+        let halt = Arc::new(HaltController::new(journal.clone(), dir, clock.clone()));
+        let handle = AccountActor::spawn(
+            ACCOUNT,
+            journal.clone(),
+            RiskGate::new(gate_cfg(100)),
+            broker.clone(),
+            "tok",
+            clock,
+            halt,
+            crate::actor::AccountSignals::new(),
+        );
+
+        let out = handle.submit_working(intent).await;
+        assert_eq!(broker.placed(), 0, "never sent twice");
+        assert_eq!(kinds(&journal).await, ["IntentReceived"], "{out:?}");
+        assert!(
+            matches!(out, Err(StadiumError::AmbiguousSubmit { .. })),
+            "{out:?}"
+        );
     }
 
     /// An adapter's shape refusal is minted before the wire, so it closes the id like a 429,

@@ -3928,6 +3928,107 @@ pub(crate) mod tests {
         );
     }
 
+    /// What a consumer hears of a frame: a print's price, a break, prints counted lost.
+    fn said(heard: Result<TickEvent, broadcast::error::RecvError>) -> String {
+        match heard {
+            Ok(TickEvent::Trade(print)) => format!("print {}", print.price),
+            Ok(TickEvent::Shut(_)) => "shut".into(),
+            Err(broadcast::error::RecvError::Lagged(n)) => format!("lost {n}"),
+            other => format!("{other:?}"),
+        }
+    }
+
+    /// Every frame `rows` holds, its senders gone.
+    async fn all_said(mut rows: taji_plugin::vendor::TickRx) -> Vec<String> {
+        let mut heard = Vec::new();
+        loop {
+            match rows.recv().await {
+                Err(broadcast::error::RecvError::Closed) => return heard,
+                got => heard.push(said(got)),
+            }
+        }
+    }
+
+    /// One Alpaca session on `listener`: signed in, subscribed, one AAPL print at `price`.
+    async fn vendor_printing(
+        listener: &tokio::net::TcpListener,
+        price: u32,
+    ) -> tokio_tungstenite::WebSocketStream<tokio::net::TcpStream> {
+        use futures_util::SinkExt as _;
+        let text = |v: Value| tokio_tungstenite::tungstenite::Message::text(v.to_string());
+        // Past this a wait is a hang, not a slow machine.
+        let dialled = tokio::time::timeout(std::time::Duration::from_secs(60), listener.accept());
+        let (tcp, _) = dialled.await.expect("the feed dials").unwrap();
+        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let success = |msg: &str| text(json!([{"T": "success", "msg": msg}]));
+        ws.send(success("connected")).await.unwrap();
+        ws.next().await.unwrap().unwrap();
+        ws.send(success("authenticated")).await.unwrap();
+        ws.next().await.unwrap().unwrap();
+        ws.send(text(
+            json!([{"T": "t", "i": price, "S": "AAPL", "x": "D", "p": price, "s": 100,
+            "t": "2026-12-16T17:00:00Z", "c": ["@"], "z": "C"}]),
+        ))
+        .await
+        .unwrap();
+        ws
+    }
+
+    /// A feed that dropped and was redialled says so between the two sessions' prints: what
+    /// printed meanwhile is unknown.
+    #[tokio::test]
+    async fn audit_12_1_a_redialled_feed_says_it_broke() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = AlpacaClient::new(
+            crate::test_login(),
+            crate::PAPER_TRADING_URL,
+            Arc::default(),
+        )
+        .with_stream_url(&format!("ws://{}", listener.local_addr().unwrap()));
+        let ticks = client
+            .subscribe_ticks(Channel::Trades, &"equity:AAPL".parse().unwrap())
+            .await
+            .unwrap();
+        let (tx, mut rows) = taji_plugin::vendor::tick_channel(8);
+        let relayed = tokio::spawn(async move {
+            relay(frames(ticks), "AAPL", InstrumentClass::Equity, &tx).await
+        });
+        let hang = std::time::Duration::from_secs(60);
+        let mut heard = Vec::new();
+        for price in [101, 102] {
+            let _session = vendor_printing(&listener, price).await;
+            let last = format!("print {price}");
+            while heard.last() != Some(&last) {
+                let next = tokio::time::timeout(hang, rows.recv()).await;
+                heard.push(said(next.expect("a frame")));
+            }
+        }
+        relayed.abort();
+        assert_eq!(heard, ["print 101", "shut", "print 102"]);
+    }
+
+    /// Prints that overran the relay are counted to the consumer, never skipped unsaid.
+    #[tokio::test]
+    async fn audit_12_3_a_bursts_lost_prints_are_counted() {
+        let (prints, burst) = broadcast::channel(2);
+        for price in 101..=105 {
+            prints
+                .send(TickFrame::Envelope(
+                    json!({"T": "t", "i": price, "S": "AAPL", "x": "D", "p": price, "s": 100,
+                    "t": "2026-12-16T17:00:00Z", "c": ["@"], "z": "C"}),
+                ))
+                .unwrap();
+        }
+        drop(prints);
+        let burst: Frames = Box::pin(futures_util::stream::unfold(burst, |mut rx| async move {
+            Some((rx.recv().await, rx))
+        }));
+        let (tx, rows) = taji_plugin::vendor::tick_channel(8);
+        relay(burst, "AAPL", InstrumentClass::Equity, &tx).await;
+        drop(tx);
+        assert_eq!(all_said(rows).await, ["lost 3", "print 104", "print 105"]);
+    }
+
     /// A quotes upstream holds the prints beside the book, so its rows carry
     /// `last` as `get/quotes`' snapshot does.
     #[test]

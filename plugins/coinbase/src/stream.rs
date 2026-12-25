@@ -248,4 +248,50 @@ mod tests {
         let (before, after) = heard_after(vec![l2(1, "update"), beat(2)]).await;
         assert_eq!((before, after), (None, None));
     }
+
+    /// One Coinbase session on `listener`: subscribed, one BTC/USD print at `price`.
+    async fn vendor_printing(
+        listener: &TcpListener,
+        price: u32,
+    ) -> tokio_tungstenite::WebSocketStream<tokio::net::TcpStream> {
+        // Past this a wait is a hang, not a slow machine.
+        let dialled = tokio::time::timeout(Duration::from_secs(60), listener.accept());
+        let (tcp, _) = dialled.await.expect("the feed dials").unwrap();
+        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        ws.next().await.unwrap().unwrap();
+        ws.next().await.unwrap().unwrap();
+        let print = json!({"channel": "market_trades",
+            "timestamp": "2026-12-10T12:00:01.000000001Z", "sequence_num": 1,
+            "events": [{"type": "update", "trades": [
+                {"trade_id": price.to_string(), "product_id": "BTC-USD",
+                 "price": price.to_string(), "size": "0.004", "side": "BUY",
+                 "time": "2026-12-10T12:00:00.25Z"}]}]});
+        ws.send(Message::text(print.to_string())).await.unwrap();
+        ws
+    }
+
+    /// A feed that dropped and was redialled says so between the two sessions' prints: what
+    /// printed meanwhile is unknown.
+    #[tokio::test]
+    async fn audit_12_1_a_redialled_feed_says_it_broke() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let (tx, mut rows) = tick_channel(8);
+        let feed = tokio::spawn(run(url, Feed::new(Channel::MarketTrades, "BTC/USD"), tx));
+        let mut heard = Vec::new();
+        for price in [101, 102] {
+            let _session = vendor_printing(&listener, price).await;
+            let last = format!("print {price}");
+            while heard.last() != Some(&last) {
+                let next = tokio::time::timeout(Duration::from_secs(60), rows.recv()).await;
+                heard.push(match next.expect("a frame") {
+                    Ok(TickEvent::Trade(print)) => format!("print {}", print.price),
+                    Ok(TickEvent::Shut(_)) => "shut".into(),
+                    other => format!("{other:?}"),
+                });
+            }
+        }
+        feed.abort();
+        assert_eq!(heard, ["print 101", "shut", "print 102"]);
+    }
 }

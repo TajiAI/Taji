@@ -549,6 +549,35 @@ mod tests {
         assert_eq!(price_of(Judge::Quote(QuoteSide::Mid), &q), None);
     }
 
+    /// Audit, report 3 finding 1: a halted quote, a crossed one and an equity's
+    /// print at zero are no price a stop is judged on.
+    #[test]
+    fn audit_3_1_a_halted_crossed_or_zero_price_judges_no_stop() {
+        let quoted = |bid, ask, halted| {
+            let Update::Quote(q) = quote(Some(bid), Some(ask)) else {
+                unreachable!()
+            };
+            Update::Quote(crate::QuoteTick { halted, ..q })
+        };
+        let Update::Trade(print) = trade(0, None, 1_000_000_000, Some(false)) else {
+            unreachable!()
+        };
+        let zero = Update::Trade(crate::TradeTick {
+            symbol: "AMD".into(),
+            class: InstrumentClass::Equity,
+            ..print
+        });
+        let (ask, mid) = (Judge::Quote(QuoteSide::Ask), Judge::Quote(QuoteSide::Mid));
+        let judged = [
+            ("halted", ask, quoted(93, 94, Some(true))),
+            ("crossed, its ask", ask, quoted(100, 94, Some(false))),
+            ("crossed, its mid", mid, quoted(100, 88, Some(false))),
+            ("a print at zero", Judge::Tick, zero),
+        ]
+        .map(|(case, judge, update)| (case, price_of(judge, &update).map(|(price, _)| price)));
+        assert_eq!(judged, judged.map(|(case, _)| (case, None)));
+    }
+
     #[test]
     fn a_tick_reads_trades_or_the_quotes_its_prints_ride_per_class() {
         let product_of = |item: &str, judge| product(&crate::parse_item(item).expect(item), judge);

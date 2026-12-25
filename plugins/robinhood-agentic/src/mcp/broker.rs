@@ -3308,4 +3308,94 @@ mod tests {
             ]
         );
     }
+
+    /// Audit 9, finding 1: Robinhood answers an option place in words that prove nothing. The
+    /// order may be working, so it is not journaled as refused: Taji sends a held level's close
+    /// again after a refusal, with nobody there to read a warning.
+    #[tokio::test]
+    async fn audit_9_1_an_option_order_answered_in_unknown_words_is_not_called_refused() {
+        let (spread, contracts) = put_spread();
+        let server = venue(&[contracts]).await;
+        let unknown = serde_json::json!({
+            "isError": true, "content": [{"type": "text", "text": "something went wrong"}],
+        });
+        let place = serde_json::json!({"name": "place_option_order"});
+        answer(&server, place, unknown, 1).await;
+        let sent = broker_at(&server)
+            .place_impl(&spread, thursday("10:00"))
+            .await;
+        let word = match &sent {
+            Ok(_) => "adopted",
+            Err(BrokerageError::OrderRejected(_)) => "refused",
+            Err(BrokerageError::AckedUnconfirmed(_)) => "unconfirmed",
+            Err(_) => "another error",
+        };
+        assert_ne!(word, "refused", "{sent:?}");
+    }
+
+    /// Audit 9, finding 2: one market-data quote is answered `RATE_LIMITED`. A cancel asked the
+    /// next moment is sent: the venue answers it, not Taji's own hold.
+    #[tokio::test]
+    async fn audit_9_2_a_throttled_quote_does_not_hold_a_cancel() {
+        let accepted = serde_json::json!({"accepted": true});
+        let server = venue(&[("cancel_equity_order", accepted)]).await;
+        let throttled = serde_json::json!({
+            "isError": true,
+            "content": [{"type": "text", "text": "RATE_LIMITED: too many requests"}],
+        });
+        let quotes = serde_json::json!({"name": "get_equity_quotes"});
+        answer(&server, quotes, throttled, 1).await;
+        let broker = broker_at(&server);
+        broker.remember("ord-1", Book::Equity);
+        let quote = crate::mcp::calls::QuoteRequest::new(&["AAPL".to_string()]).unwrap();
+        let quoted = broker.session.quotes(quote).await;
+        assert!(matches!(quoted, Err(McpError::RateLimited(_))));
+
+        let cancelled = broker.cancel_order("", "ord-1").await;
+        let sent = (calls(&server).await.iter())
+            .filter(|(tool, _)| tool == "cancel_equity_order")
+            .count();
+        assert_eq!((cancelled.map_err(|e| e.to_string()), sent), (Ok(()), 1));
+    }
+
+    /// Audit 9, finding 3: an account whose equity orders run to 51 pages is listed whole. The
+    /// cursor moves on every page, so this is no server stuck on one.
+    #[tokio::test]
+    async fn audit_9_3_an_account_of_fifty_one_pages_of_orders_is_listed() {
+        use wiremock::matchers::{body_partial_json, method, path};
+        let pairs = serde_json::json!({"advanced_orders": []});
+        let none = serde_json::json!({"orders": []});
+        let server = venue(&[("get_advanced_orders", pairs), ("get_option_orders", none)]).await;
+        let list = serde_json::json!({
+            "method": "tools/call", "params": {"name": "get_equity_orders"},
+        });
+        wiremock::Mock::given(method("POST"))
+            .and(path("/mcp/trading"))
+            .and(body_partial_json(list))
+            .respond_with(|request: &wiremock::Request| {
+                let body: Value = serde_json::from_slice(&request.body).unwrap();
+                let page: u32 = (body["params"]["arguments"]["cursor"].as_str())
+                    .map_or(1, |cursor| cursor.parse().unwrap());
+                let row = advanced::tests::leg(&format!("ord-{page}"), "filled", false, "10");
+                let next = (page < 51).then(|| (page + 1).to_string());
+                wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "jsonrpc": "2.0", "id": 2, "result": {"structuredContent": {
+                        "data": {"orders": [row], "next": next},
+                    }},
+                }))
+            })
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        let broker = broker_at(&server);
+        // The pages alone are judged here, not the wait each second of them takes.
+        (broker.session.account).set_quota(1_000, std::time::Duration::from_secs(1));
+        let listed = broker
+            .orders_since("", "robinhood_live_999000008", jiff::Timestamp::UNIX_EPOCH)
+            .await;
+        assert_eq!(
+            listed.map(|rows| rows.len()).map_err(|e| e.to_string()),
+            Ok(51)
+        );
+    }
 }

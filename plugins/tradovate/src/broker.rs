@@ -5145,4 +5145,111 @@ mod tests {
         let sent = server.received_requests().await.unwrap();
         assert!(sent.is_empty(), "{sent:?}");
     }
+
+    /// Audit 8, finding 2: a fresh process cancels a bracket whose filled entry is off the order
+    /// list. The listing still names its exits by the entry's client id, `:tp` and `:sl`, so both
+    /// are cancelled, as they are while the entry is listed.
+    #[tokio::test]
+    async fn audit_8_2_a_relaunched_bracket_whose_entry_left_the_list_cancels_both_exits() {
+        let client = "0192f1c0-0000-7000-8000-000000000001";
+        for (case, entry_listed) in [("the entry listed", true), ("the entry gone", false)] {
+            let server = MockServer::start().await;
+            let mut orders = vec![listed(212345, "Working"), listed(312345, "Working")];
+            if entry_listed {
+                orders.insert(0, listed(112345, "Filled"));
+            }
+            lists_on(
+                &server,
+                json!(orders),
+                json!([
+                    version(1, 112345, "Market", None, None),
+                    version(2, 212345, "Limit", Some(21100.0), None),
+                    version(3, 312345, "Stop", None, Some(20900.0)),
+                ]),
+                json!([fill(100, 112345, "2026-09-30T14:00:01Z", 21000.0)]),
+                json!([
+                    command(1, 112345, "New", client),
+                    command(2, 212345, "New", &format!("{client}:tp")),
+                    command(3, 312345, "New", &format!("{client}:sl")),
+                ]),
+            )
+            .await;
+            cancelled().mount(&server).await;
+            let broker = broker_on(&server).await;
+            broker
+                .orders_since("", "tradovate_paper_0000", jiff::Timestamp::UNIX_EPOCH)
+                .await
+                .unwrap();
+            broker.cancel_order("", "112345").await.unwrap();
+            assert_eq!(
+                writes(&server).await,
+                [cancel_of(212345), cancel_of(312345)],
+                "{case}"
+            );
+        }
+    }
+
+    /// Audit 8, finding 3: the hour's reads are spent and the token has run out. A cancel signs in
+    /// as part of the write it is for, so it goes.
+    #[tokio::test]
+    async fn audit_8_3_a_cancel_signs_in_on_a_spent_read_budget() {
+        use crate::session::tests::token_json;
+        for (case, lives) in [("the token lives", 90), ("the token ran out", -1)] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/v1/auth/accesstokenrequest"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(token_json("t0", jiff::SignedDuration::from_mins(lives))),
+                )
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+            cancelled().mount(&server).await;
+            let broker = broker_on(&server).await;
+            token(&broker.session).await.unwrap();
+            spend_reads(&broker.session);
+            let answer = broker.cancel_order("", "112345").await;
+            assert_eq!(
+                (answer.map_err(|e| e.to_string()), writes(&server).await),
+                (Ok(()), vec![cancel_of(112345)]),
+                "{case}"
+            );
+        }
+    }
+
+    /// Audit 8, finding 5: Tradovate answers 503 to everything for six reconcile passes, then
+    /// comes back. The next cancel goes, whatever the passes tried meanwhile.
+    #[tokio::test]
+    async fn audit_8_5_a_cancel_goes_as_soon_as_tradovate_is_back() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let server = MockServer::start().await;
+        let down = Arc::new(AtomicBool::new(false));
+        let is_down = down.clone();
+        Mock::given(move |_: &wiremock::Request| is_down.load(Ordering::SeqCst))
+            .respond_with(ResponseTemplate::new(503))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        cancelled().mount(&server).await;
+        let broker = broker_on(&server).await;
+        token(&broker.session).await.unwrap();
+        down.store(true, Ordering::SeqCst);
+        for _ in 0..6 {
+            broker
+                .orders_since("", "tradovate_paper_0000", jiff::Timestamp::UNIX_EPOCH)
+                .await
+                .expect_err("Tradovate is down");
+        }
+        down.store(false, Ordering::SeqCst);
+        let answer = broker.cancel_order("", "112345").await;
+        let logins = (server.received_requests().await.unwrap().iter())
+            .filter(|r| r.url.path() == "/v1/auth/accesstokenrequest")
+            .count();
+        assert_eq!(
+            (answer.map_err(|e| e.to_string()), writes(&server).await),
+            (Ok(()), vec![cancel_of(112345)]),
+            "after {logins} logins"
+        );
+    }
 }

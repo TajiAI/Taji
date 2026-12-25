@@ -5617,7 +5617,7 @@ pub(crate) mod tests {
     }
 
     /// `source` bought `qty` `symbol` at `price` at `at`, one filled order.
-    fn holds(
+    pub(crate) fn holds(
         source: &OrderSource,
         symbol: &str,
         qty: Decimal,
@@ -5686,6 +5686,112 @@ pub(crate) mod tests {
             },
         ]
         .map(|k| NewEvent::new(ACCOUNT, at, k))
+    }
+
+    /// `rows` as [`holds`] wrote them, sold under a second order.
+    fn audit_sold(mut rows: [stadium::event::NewEvent; 4]) -> [stadium::event::NewEvent; 4] {
+        use stadium::event::EventKind;
+        for row in &mut rows {
+            match &mut row.kind {
+                EventKind::IntentReceived { intent } => {
+                    if let OrderKind::Order { side, .. } = &mut intent.kind {
+                        *side = taji_brokerage::intent::Side::Sell;
+                    }
+                }
+                EventKind::OrderAcked { order_id, .. }
+                | EventKind::OrderTerminated { order_id, .. } => *order_id = "o2".into(),
+                EventKind::LegFilled {
+                    order_id,
+                    side,
+                    execution_id,
+                    ..
+                } => {
+                    *side = taji_brokerage::intent::Side::Sell;
+                    (*order_id, *execution_id) = ("o2".into(), "e2".into());
+                }
+                _ => {}
+            }
+        }
+        rows
+    }
+
+    /// [`ACCOUNT`]'s book, as `(symbol, net, basis)`, once the broker has listed AMD at each of
+    /// `nets` in turn, a pass a second, over a journal of `rows`; and the breaks then open.
+    async fn audit_book_after(
+        rows: &[stadium::event::NewEvent],
+        clock: Arc<stadium::clock::VirtualClock>,
+        nets: &[i64],
+    ) -> (Vec<(String, Decimal, Option<Decimal>)>, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Arc::new(NotifyingJournal::in_memory());
+        journal.append_money(rows).await.unwrap();
+        let (sim, ops) = crate::arms::sim_arm(None, None).unwrap();
+        let list = |net: i64| {
+            let amd = (net != 0).then(|| InstrumentPosition {
+                instrument_id: "AMD".into(),
+                side_quantity: Decimal::new(net, 0),
+                avg_entry_price: Some(Decimal::new(50, 0)),
+                current_price: None,
+            });
+            sim.set_positions(ACCOUNT, amd.into_iter().collect());
+        };
+        list(nets[0]);
+        let root = TradingRoot::boot_clocked(
+            &TradingConfig {
+                carry: Some(Carry::hub(Hub::quiet(tokio::runtime::Handle::current()))),
+                ..sim_config(dir.path(), ACCOUNT)
+            },
+            BTreeMap::from([(ACCOUNT.to_string(), ops)]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            journal,
+            Clock::Virtual(clock.clone()),
+        )
+        .await
+        .unwrap();
+        first_pass(&root).await;
+        for net in nets {
+            list(*net);
+            clock.advance(1);
+            root.sighted(ACCOUNT).await.expect("a pass");
+        }
+        root.read_model().refolded(ACCOUNT).await;
+        let book = (root.read_model().book(ACCOUNT).iter())
+            .map(|row| (row.symbol(), row.net, row.basis))
+            .collect();
+        (book, format!("{:?}", root.read_model().breaks(ACCOUNT)))
+    }
+
+    /// AMD bought and sold in Taji, then 100 bought in the broker's own app the same day: the
+    /// broker lists them on every pass, so the book shows them.
+    #[tokio::test]
+    async fn audit_2_1_shares_bought_outside_after_a_flat_trade_are_on_the_book() {
+        let clock = crate::hub::tests::open_clock();
+        let traded = || {
+            let (qty, price) = (Decimal::ONE_HUNDRED, Decimal::new(50, 0));
+            holds(&OrderSource::Human, "AMD", qty, price, clock.now())
+        };
+        let rows = [traded(), audit_sold(traded())].concat();
+        let (book, open) = audit_book_after(&rows, clock.clone(), &[100, 100, 100]).await;
+        let amd = (
+            "AMD".to_string(),
+            Decimal::ONE_HUNDRED,
+            Some(Decimal::new(50, 0)),
+        );
+        assert_eq!(book, [amd], "the breaks open: {open}");
+    }
+
+    /// 100 AMD the broker leaves off two lists in a row, then lists again: the book holds them
+    /// once more, at what they cost.
+    #[tokio::test]
+    async fn audit_2_2_shares_listed_again_after_two_empty_lists_are_on_the_book() {
+        let clock = crate::hub::tests::open_clock();
+        let (qty, price) = (Decimal::ONE_HUNDRED, Decimal::new(50, 0));
+        let rows = holds(&OrderSource::Human, "AMD", qty, price, clock.now());
+        let nets = [100, 0, 0, 100, 100, 100];
+        let (book, open) = audit_book_after(&rows, clock, &nets).await;
+        let amd = ("AMD".to_string(), qty, Some(price));
+        assert_eq!(book, [amd], "the breaks open: {open}");
     }
 
     /// Poll `root`'s halt on `scope` until it reads `want`.

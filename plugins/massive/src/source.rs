@@ -4732,6 +4732,52 @@ pub(crate) mod tests {
         );
     }
 
+    /// What a consumer hears of a frame: a print's price, a break, prints counted lost.
+    fn said(heard: Result<TickEvent, broadcast::error::RecvError>) -> String {
+        match heard {
+            Ok(TickEvent::Trade(print)) => format!("print {}", print.price),
+            Ok(TickEvent::Shut(_)) => "shut".into(),
+            Err(broadcast::error::RecvError::Lagged(n)) => format!("lost {n}"),
+            other => format!("{other:?}"),
+        }
+    }
+
+    /// Every frame `rows` holds, its senders gone.
+    async fn all_said(mut rows: taji_plugin::vendor::TickRx) -> Vec<String> {
+        let mut heard = Vec::new();
+        loop {
+            match rows.recv().await {
+                Err(broadcast::error::RecvError::Closed) => return heard,
+                got => heard.push(said(got)),
+            }
+        }
+    }
+
+    /// Prints that overran the relay are counted to the consumer, never skipped unsaid.
+    #[tokio::test]
+    async fn audit_12_3_a_bursts_lost_prints_are_counted() {
+        let (prints, burst) = broadcast::channel(2);
+        for price in 101..=105 {
+            prints
+                .send(json!({"ev": "T", "sym": "AAPL", "p": price, "s": 1,
+                    "t": 1_700_000_000_000_i64}))
+                .unwrap();
+        }
+        drop(prints);
+        let (tx, rows) = taji_plugin::vendor::tick_channel(8);
+        relay_ticks(
+            burst,
+            &tx,
+            "AAPL",
+            InstrumentClass::Equity,
+            Channel::Trade,
+            false,
+        )
+        .await;
+        drop(tx);
+        assert_eq!(all_said(rows).await, ["lost 3", "print 104", "print 105"]);
+    }
+
     const SEC: i64 = 1_000_000_000;
     const CALL: &str = "O:SPY261218C00600000";
     const PUT: &str = "O:SPY261218P00600000";

@@ -32367,3 +32367,36 @@ fn a_staged_replacing_draft_is_a_replace_whatever_its_send_label_reads() {
     let staged = super::staged_kind("trading/a1", &json!({"rev": "r1"}), &answer).expect("staged");
     assert!(staged.replaces);
 }
+
+/// `qty` RKLB traded at the market by the trader, filled.
+async fn trades_rklb(model: &TradingModel, side: taji_brokerage::intent::Side, qty: i64) {
+    let item = crate::it("equity:RKLB");
+    (model
+        .place_at_market(&item, side, Decimal::new(qty, 0), false)
+        .await)
+        .expect("the sim fills at market");
+    model.sighted().await;
+}
+
+/// Audit, report 6 finding 1: an agent's sell of 100 waits while the 100 it
+/// closed is sold: its card, read again, no longer says it reduces them.
+#[tokio::test(flavor = "multi_thread")]
+async fn audit_6_1_a_waiting_card_says_what_its_order_does_now() {
+    use taji_brokerage::intent::Side::{Buy, Sell};
+    let (_dir, _packages, model, addr, _events) =
+        pane_wire(true, false, crate::plugin::tests::written_at_two()).await;
+    trades_rklb(&model, Buy, 100).await;
+    let kind = json!({ "Order": { "instrument": { "Equity": { "symbol": "RKLB" } },
+        "side": "Sell", "qty": "100", "entry": { "Limit": "20.00" }, "tif": "Day" } });
+    let body = json!({ "kind": kind, "account": ACCOUNT, "ref_price": "12.60" });
+    let id = parks_as(addr, TOKEN, DOOR, &body.to_string());
+    let sentence = || approval(addr, &id)["stakes"]["sentence"].to_string();
+    let parked = sentence();
+    assert!(parked.contains("reduces your position"), "{parked}");
+    trades_rklb(&model, Sell, 100).await;
+    let now = sentence();
+    assert!(
+        !now.contains("reduces your position"),
+        "nothing is held, and the card reads {now}"
+    );
+}

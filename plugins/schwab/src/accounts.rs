@@ -3435,4 +3435,116 @@ mod tests {
             assert!(matches!(err, BrokerageError::NotSent(_)), "{case}: {err:?}");
         }
     }
+
+    /// Audit 9, finding 2: Schwab answers an order's preview 429. A cancel asked the next moment
+    /// is sent: the venue answers it, not Taji's own hold.
+    #[tokio::test]
+    async fn audit_9_2_a_throttled_preview_does_not_hold_a_cancel() {
+        let server = MockServer::start().await;
+        listing(&server, "HASH-A", 1).await;
+        let at = "/trader/v1/accounts/HASH-A";
+        Mock::given(method("POST"))
+            .and(path(format!("{at}/previewOrder")))
+            .respond_with(ResponseTemplate::new(429))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("{at}/orders/1003")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(working(1003, 120.0)))
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path(format!("{at}/orders/1003")))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        let broker = SchwabBroker::new(account(&server).await);
+        let buy = limit_buy("AAPL", 1, Decimal::new(120, 0));
+        broker.preview_order("", &buy).await.expect_err("a 429");
+
+        let answer = broker.cancel_order("", "1003").await;
+        let sent = (server.received_requests().await.unwrap().iter())
+            .filter(|r| r.method.as_str() == "DELETE")
+            .count();
+        assert_eq!((answer.map_err(|e| e.to_string()), sent), (Ok(()), 1));
+    }
+
+    /// Audit 9, finding 3: one old order whose row contradicts itself (canceled, yet filled whole)
+    /// does not hide the order working now.
+    #[tokio::test]
+    async fn audit_9_3_one_odd_old_row_does_not_hide_the_working_order() {
+        let server = MockServer::start().await;
+        listing(&server, "HASH-A", 1).await;
+        let mut odd = working(900, 50.0);
+        odd["status"] = json!("CANCELED");
+        odd["cancelable"] = json!(false);
+        odd["filledQuantity"] = json!(1.0);
+        Mock::given(method("GET"))
+            .and(path("/trader/v1/accounts/HASH-A/orders"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!([working(1001, 120.0), odd])),
+            )
+            .mount(&server)
+            .await;
+        let listed = SchwabBroker::new(account(&server).await)
+            .orders_since("", "", jiff::Timestamp::UNIX_EPOCH)
+            .await;
+        assert_eq!(
+            listed
+                .map(|rows| rows.iter().any(|row| row.order_id == "1001"))
+                .map_err(|e| e.to_string()),
+            Ok(true)
+        );
+    }
+
+    /// Audit 9, finding 4: Schwab fills a place at once and names no order (it omits `Location`
+    /// then), so the order is read back. Schwab's clock is two seconds ahead of this computer's
+    /// and its listing keeps to the window asked: the order is found all the same.
+    #[tokio::test]
+    async fn audit_9_4_a_read_back_finds_the_order_on_a_clock_two_seconds_behind() {
+        for ahead in [0, 2] {
+            let server = MockServer::start().await;
+            listing(&server, "HASH-A", 1).await;
+            let entered = Arc::new(Mutex::new(None::<jiff::Timestamp>));
+            let orders = "/trader/v1/accounts/HASH-A/orders";
+            let stamped = entered.clone();
+            Mock::given(method("POST"))
+                .and(path(orders))
+                .respond_with(move |_: &wiremock::Request| {
+                    let now = taji_plugin::clock::now();
+                    *stamped.lock().unwrap() = Some(now + jiff::SignedDuration::from_secs(ahead));
+                    ResponseTemplate::new(201)
+                })
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path(orders))
+                .respond_with(move |request: &wiremock::Request| {
+                    let word = |name: &str| -> jiff::Timestamp {
+                        let mut pairs = request.url.query_pairs();
+                        let (_, at) = pairs.find(|(key, _)| key == name).expect("a bound");
+                        at.parse().unwrap()
+                    };
+                    let window = word("fromEnteredTime")..=word("toEnteredTime");
+                    let mut filled = working(1005, 120.0);
+                    filled["status"] = json!("FILLED");
+                    let rows = match *entered.lock().unwrap() {
+                        Some(at) if window.contains(&at) => json!([filled]),
+                        _ => json!([]),
+                    };
+                    ResponseTemplate::new(200).set_body_json(rows)
+                })
+                .mount(&server)
+                .await;
+            let buy = limit_buy("AAPL", 1, Decimal::new(120, 0));
+            let placed = SchwabBroker::new(account(&server).await)
+                .place_order("", &buy)
+                .await;
+            assert_eq!(
+                placed.map(|row| row.order_id).map_err(|e| e.to_string()),
+                Ok("1005".to_string()),
+                "Schwab's clock {ahead} s ahead"
+            );
+        }
+    }
 }

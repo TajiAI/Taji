@@ -4198,6 +4198,196 @@ mod tests {
         assert_eq!(ack.replaced_order_id, "100000053");
     }
 
+    /// Limits whose order read the venue answered 429: it is held, a DELETE's own budget is not.
+    fn held_reads() -> Arc<RateLimits> {
+        let limits = Arc::new(RateLimits::new());
+        let mut refused = reqwest::header::HeaderMap::new();
+        for (k, v) in [
+            ("x-ratelimit-resource", "sim-get-orders"),
+            ("x-ratelimit-limit", "320"),
+            ("x-ratelimit-remaining", "0"),
+            ("x-ratelimit-period", "300"),
+            ("x-ratelimit-reset", "300"),
+        ] {
+            refused.insert(k, reqwest::header::HeaderValue::from_static(v));
+        }
+        let held = limits.reply(Env::Sim, "orders-by-id", 429, &refused);
+        assert!(held.is_some(), "a 429 holds the read");
+        limits
+    }
+
+    /// A broker on `limits` whose order `100000053` reads `row`, its DELETE and PUT taken.
+    async fn reading(
+        limits: Arc<RateLimits>,
+        row: ResponseTemplate,
+    ) -> (MockServer, TsEquityBroker) {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(row)
+            .mount(&server)
+            .await;
+        mount_deletes(&server).await;
+        Mock::given(method("PUT"))
+            .respond_with(answer(
+                200,
+                json!({"Message": "Cancel/Replace order sent.", "OrderID": "100000053"}),
+            ))
+            .mount(&server)
+            .await;
+        let broker = TsEquityBroker::new(
+            "taji-test",
+            Env::Sim,
+            seeded_tokens(),
+            limits,
+            VENUE_ACCOUNT,
+            LABEL,
+        )
+        .expect("the client builds")
+        .with_test_base(server.uri());
+        (server, broker)
+    }
+
+    /// The order's row as each case's read answers it.
+    fn reads() -> [(&'static str, Arc<RateLimits>, ResponseTemplate); 3] {
+        let working = || {
+            answer(
+                200,
+                json!({"Errors": [], "Orders": [row("100000053", "Limit", &[])]}),
+            )
+        };
+        [
+            ("read", Arc::new(RateLimits::new()), working()),
+            ("held by a 429", held_reads(), working()),
+            (
+                "answered 503",
+                Arc::new(RateLimits::new()),
+                answer(503, json!({"Message": "Service Unavailable"})),
+            ),
+        ]
+    }
+
+    /// The person's cancel reaches the venue whatever the read before it answers.
+    #[tokio::test]
+    async fn audit_7_1_a_cancel_is_sent_though_the_read_before_it_fails() {
+        let mut got = Vec::new();
+        let mut said = Vec::new();
+        for (case, limits, row) in reads() {
+            let (server, broker) = reading(limits, row).await;
+            said.push(broker.cancel_order("token", "100000053").await);
+            got.push((case, deleted(&server).await));
+        }
+        assert_eq!(
+            got,
+            ["read", "held by a 429", "answered 503"]
+                .map(|case| (case, vec!["100000053".to_string()])),
+            "the DELETEs sent; the cancels answered {said:?}"
+        );
+    }
+
+    /// The venue took the new price: the answer says so whatever the read after it does.
+    #[tokio::test]
+    async fn audit_7_4_a_taken_change_is_acked_though_the_read_after_it_fails() {
+        let mut got = Vec::new();
+        for (case, limits, row) in reads() {
+            let (server, broker) = reading(limits, row).await;
+            let reprice = ReplaceRequest::new(None, Some(px("4.5")), None).unwrap();
+            let ack = broker
+                .replace_order("token", "100000053", &reprice)
+                .await
+                .map(|ack| ack.new_order_id)
+                .map_err(|e| format!("{e:?}"));
+            assert_eq!(
+                sent(&server, wiremock::http::Method::PUT).await,
+                [(
+                    "/v3/orderexecution/orders/100000053".to_string(),
+                    json!({"LimitPrice": "4.5"})
+                )],
+                "{case}: the change the venue took"
+            );
+            got.push((case, ack));
+        }
+        assert_eq!(
+            got,
+            ["read", "held by a 429", "answered 503"]
+                .map(|case| (case, Ok("100000053".to_string())))
+        );
+    }
+
+    /// An order that landed though its answer was lost is found on the account and adopted,
+    /// whichever way the answer was lost and whatever the order's shape.
+    #[tokio::test]
+    async fn audit_7_3_a_listed_order_is_adopted_whatever_lost_its_answer() {
+        let limit = || equity_intent(Side::Buy, Exec::Limit(px("5")));
+        let call = Instrument::Option {
+            root: "SPY".into(),
+            expiry: jiff::civil::date(2026, 12, 18),
+            strike: px("700"),
+            right: OptionRight::Call,
+        };
+        let one_call = intent(one_lot(
+            call,
+            Side::Buy,
+            Some(Exec::Limit(px("5"))),
+            vec![],
+            Tif::Day,
+            Some(PositionIntentEffect::Open),
+        ));
+        let mut call_row = opened_now("102", "5");
+        call_row["Legs"] = json!([{"AssetType": "STOCKOPTION", "BuyOrSell": "Buy",
+            "ExecQuantity": "0", "OpenOrClose": "Open", "QuantityOrdered": "1",
+            "QuantityRemaining": "1", "Symbol": "SPY 261218C700", "Underlying": "SPY",
+            "OptionType": "CALL", "StrikePrice": "700", "ExpirationDate": "2026-12-18T00:00:00Z"}]);
+        let mut entry = opened_now("102", "5");
+        entry["ConditionalOrders"] = json!([
+            {"Relationship": "OSO", "OrderID": "103"}, {"Relationship": "OSO", "OrderID": "104"}
+        ]);
+        let mut got = Vec::new();
+        for (case, answered, order, listed) in [
+            ("a limit, no answer", None, limit(), opened_now("102", "5")),
+            ("a limit, 503", Some(503), limit(), opened_now("102", "5")),
+            (
+                "a bracket, no answer",
+                None,
+                bracket(Exec::Limit(px("5")), vec![pair()]),
+                entry,
+            ),
+            ("a call, no answer", None, one_call, call_row),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .respond_with(answer(200, json!({"Errors": [], "Orders": [listed]})))
+                .mount(&server)
+                .await;
+            let base = match answered {
+                Some(status) => {
+                    Mock::given(method("POST"))
+                        .respond_with(answer(status, json!({"Message": "Service Unavailable"})))
+                        .mount(&server)
+                        .await;
+                    server.uri()
+                }
+                None => dropping_posts(&server).await,
+            };
+            let placed = broker()
+                .with_test_base(base)
+                .place_order("token", &order)
+                .await
+                .map(|placed| placed.order_id)
+                .map_err(|e| format!("{e:?}"));
+            got.push((case, placed));
+        }
+        assert_eq!(
+            got,
+            [
+                "a limit, no answer",
+                "a limit, 503",
+                "a bracket, no answer",
+                "a call, no answer"
+            ]
+            .map(|case| (case, Ok("102".to_string())))
+        );
+    }
+
     /// The three rows of a working bracket: entry `parent`, take, stop.
     fn bracket_rows(parent: &str, take: &str, stop: &str) -> [Value; 3] {
         [

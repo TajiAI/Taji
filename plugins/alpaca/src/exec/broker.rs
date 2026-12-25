@@ -3993,6 +3993,35 @@ mod tests {
         }
     }
 
+    /// A trading budget in debt still admits a cancel: its GET and its DELETE
+    /// are both writes, which only a hold refuses.
+    /// The trading budget held by a read's 429: the person's cancel still goes to the venue.
+    #[tokio::test]
+    async fn audit_7_2_a_cancel_is_sent_while_a_read_is_held_off() {
+        let server =
+            MockServer::start(vec![json(200, SIMPLE_NO_LEGS_FIXTURE), json(204, "")]).await;
+        let limits = Arc::new(RateLimits::new());
+        let mut refused = reqwest::header::HeaderMap::new();
+        refused.insert(
+            "retry-after",
+            reqwest::header::HeaderValue::from_static("45"),
+        );
+        let held = limits.reply(Scope::Trading, 429, &refused);
+        assert!(held.is_some(), "a 429 holds the scope");
+        let said = server
+            .broker_on(limits)
+            .cancel_order("tok", "parent-1")
+            .await;
+        let deletes: Vec<String> = (server.request_lines().into_iter())
+            .filter(|line| line.starts_with("DELETE"))
+            .collect();
+        assert_eq!(
+            deletes,
+            ["DELETE /v2/orders/parent-1 HTTP/1.1"],
+            "the cancel answered {said:?}"
+        );
+    }
+
     /// A write leaves unless its budget is held. A trading budget in debt refuses a read and
     /// still admits a cancel, whose GET and DELETE are both writes; under a hold a place never
     /// leaves: `NotAdmitted` at the client, `RateLimited` to the caller.

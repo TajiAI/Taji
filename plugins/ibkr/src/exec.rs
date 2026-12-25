@@ -10358,4 +10358,280 @@ mod tests {
         assert_eq!((row.state.as_str(), row.why), ("submitted", None), "{code}");
         assert_eq!(row.asked.unwrap().limit, Some(px(was)), "{code}");
     }
+
+    /// The place waits its answer for IB's perm id, the order's native id.
+    #[tokio::test(start_paused = true)]
+    async fn a_placed_orders_snapshot_carries_ibs_perm_id() {
+        let (fake, mut broker) = broker().await;
+        broker.answer_wait = ANSWER_WAIT;
+        let speaker = Arc::clone(&fake);
+        tokio::spawn(async move {
+            while speaker.placed.lock().unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+            let id = speaker.placed.lock().unwrap()[0].0;
+            speaker.push(status(id, OrderStatusKind::PreSubmitted, 0.0));
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            speaker.push(status_perm(id, OrderStatusKind::Submitted, 4242));
+        });
+        let placed = broker
+            .place_order("", &intent(Exec::Limit(px(100)), Tif::Day))
+            .await
+            .unwrap();
+        assert_eq!(placed.native_id.as_deref(), Some("4242"), "{placed:?}");
+    }
+
+    /// Named after the place answered: the next read carries it. Our own
+    /// client's status names no perm id once the book knows it: it is still
+    /// ours, and applied.
+    #[tokio::test]
+    async fn a_perm_id_named_late_reaches_the_next_read_and_a_status_without_it_applies() {
+        let (fake, broker) = broker().await;
+        let placed = broker
+            .place_order("", &intent(Exec::Limit(px(100)), Tif::Day))
+            .await
+            .unwrap();
+        assert_eq!(placed.native_id, None);
+        let id = fake.placed.lock().unwrap()[0].0;
+        fake.push(status_perm(id, OrderStatusKind::Submitted, 4243));
+        settle().await;
+        let row = broker.order_status("", &placed.order_id).await.unwrap();
+        assert_eq!(row.native_id.as_deref(), Some("4243"));
+
+        fake.push(status_perm(id, OrderStatusKind::Cancelled, 0));
+        settle().await;
+        let row = broker.order_status("", &placed.order_id).await.unwrap();
+        assert_eq!(row.state, "canceled", "{row:?}");
+    }
+
+    /// A fresh adapter's `orders_since` lists a client-0 completed row whose
+    /// `order_ref` is an intent id under that key, as `status` does.
+    #[tokio::test]
+    async fn a_fresh_adapters_orders_since_lists_our_completed_row_under_its_key() {
+        let (fake, broker) = broker().await;
+        let intent = intent(Exec::Limit(px(100)), Tif::Day);
+        let placed = broker.place_order("", &intent).await.unwrap();
+        let (_, contract, mut order) = fake.placed.lock().unwrap()[0].clone();
+        order.filled_quantity = 1.0;
+        order.client_id = 0;
+        order.perm_id = 888;
+        let mut data = OrderData {
+            contract,
+            order,
+            ..OrderData::default()
+        };
+        data.order_state.status = OrderStatusKind::Filled;
+        fake.completed.lock().unwrap().push(data);
+        let relaunched = IbkrBroker::start(fake.clone(), ACCOUNT.into())
+            .await
+            .unwrap()
+            .at_once();
+        let listed = relaunched
+            .orders_since("", "", taji_plugin::clock::now())
+            .await
+            .unwrap();
+        let row = listed
+            .iter()
+            .find(|o| o.order_id == placed.order_id)
+            .unwrap_or_else(|| panic!("{listed:?}"));
+        assert_eq!(row.ref_id.as_deref(), Some(placed.order_id.as_str()));
+        assert_eq!(row.native_id.as_deref(), Some("888"));
+        assert!(
+            !listed.iter().any(|o| o.order_id == "perm:888"),
+            "{listed:?}"
+        );
+    }
+
+    /// A terminal order short of its executions reaches back from its ack, not
+    /// as far as IB keeps them.
+    #[tokio::test]
+    async fn a_terminal_order_short_of_executions_reaches_back_from_its_ack() {
+        let (fake, broker) = broker().await;
+        let intent = intent(Exec::Limit(px(100)), Tif::Day);
+        let placed = broker.place_order("", &intent).await.unwrap();
+        let (id, contract, mut order) = fake.placed.lock().unwrap()[0].clone();
+        fake.push(status(id, OrderStatusKind::Filled, 1.0));
+        settle().await;
+        order.filled_quantity = 1.0;
+        let mut data = OrderData {
+            contract,
+            order,
+            ..OrderData::default()
+        };
+        data.order_state.status = OrderStatusKind::Filled;
+        fake.completed.lock().unwrap().push(data);
+        let before = taji_plugin::clock::now() - jiff::SignedDuration::from_mins(5);
+        broker.order_status("", &placed.order_id).await.unwrap();
+        let reached = fake.reached.lock().unwrap().clone();
+        assert_eq!(reached.len(), 1, "{reached:?}");
+        let from = jiff::civil::DateTime::strptime("%Y%m%d-%H:%M:%S", &reached[0])
+            .unwrap()
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .unwrap()
+            .timestamp();
+        assert!(from >= before, "reached back to {from}, before the ack");
+    }
+
+    /// A future's GTD goes at its contract's session close off its details:
+    /// CME's 16:00 CT, 17:00 ET.
+    #[tokio::test]
+    async fn a_future_gtd_goes_at_its_contracts_session_close() {
+        let (fake, broker) = broker().await;
+        let mut contract =
+            crate::contract::contract_of(&it("future:MNQZ26"), EquitySession::Regular).unwrap();
+        contract.contract_id = 100_050;
+        contract.local_symbol = "MNQZ6".into();
+        contract.exchange = "CME".into();
+        contract.currency = "USD".into();
+        contract.multiplier = Some(2.0);
+        contract.last_trade_date_or_contract_month = Some("20261218".parse().unwrap());
+        fake.details(vec![ContractDetails {
+            contract,
+            time_zone_id: "US/Central".into(),
+            trading_hours: vec![
+                "20261130:1700-20261201:1600".into(),
+                "20261201:1700-20261202:1600".into(),
+            ],
+            ..ContractDetails::default()
+        }]);
+        let gtd = Tif::Gtd(GoodTill::Date(jiff::civil::date(2026, 12, 1)));
+        let order = sent(&broker, &fake, &future(Exec::Stop(px(15_000)), gtd, None)).await;
+        assert_eq!(order.good_till_date, "20261201-22:00:00");
+    }
+
+    /// Audit 8, finding 1: a future trades nearly round the clock, so a stop resting on one is
+    /// sent able to trigger outside regular hours. A session is an equity or option order's word,
+    /// so no trader can ask for it.
+    #[tokio::test]
+    async fn audit_8_1_a_futures_stop_is_sent_able_to_trigger_overnight() {
+        let (fake, broker) = future_broker().await;
+        let stop = future(Exec::Stop(px(20_000)), Tif::Gtc, None);
+        broker.place_order("", &stop).await.unwrap();
+        let (_, _, order) = fake.placed.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(
+            (
+                type_code(&order.order_type),
+                order.tif.as_str(),
+                order.outside_rth
+            ),
+            ("STP", "GTC", true)
+        );
+    }
+
+    /// Audit 8, finding 4: an order placed under one client id and filled is booked after a link
+    /// that got another id (326 on the first). The order is adopted by its ref, so its fill is too.
+    #[tokio::test]
+    async fn audit_8_4_a_fill_under_the_last_client_id_is_booked() {
+        for (case, client) in [
+            ("the same client id", crate::fake::CLIENT),
+            ("the client id of the link before", crate::fake::CLIENT + 2),
+        ] {
+            let (fake, broker) = broker().await;
+            let intent = intent(Exec::Limit(px(100)), Tif::Gtc);
+            let placed = broker.place_order("", &intent).await.unwrap();
+            let (id, contract, mut order) = fake.placed.lock().unwrap()[0].clone();
+            drop(broker);
+            order.filled_quantity = 1.0;
+            order.client_id = client;
+            let done = listed_as(contract, order, OrderStatusKind::Filled);
+            fake.completed.lock().unwrap().push(done);
+            let mut rows = fill_rows(id, &intent);
+            if let Executions::ExecutionData(row) = &mut rows[0] {
+                row.execution.client_id = client;
+            }
+            fake.executions.lock().unwrap().extend(rows);
+
+            let relaunched = relaunch(&fake).await;
+            let row = relaunched.order_status("", &placed.order_id).await.unwrap();
+            assert_eq!(
+                (row.state.as_str(), row.legs[0].executions.len()),
+                ("filled", 1),
+                "{case}"
+            );
+        }
+    }
+
+    /// Audit 8, finding 6: IB's status and execution both say the share filled. Its commission
+    /// report never comes: ten minutes on, the fill is booked with no fee stated.
+    #[tokio::test(start_paused = true)]
+    async fn audit_8_6_a_fill_whose_commission_never_comes_is_booked() {
+        let (fake, broker) = broker().await;
+        let intent = intent(Exec::Limit(px(100)), Tif::Day);
+        let placed = broker.place_order("", &intent).await.unwrap();
+        let id = fake.placed.lock().unwrap()[0].0;
+        fake.push(status(id, OrderStatusKind::Filled, 1.0));
+        fake.push(execution_row(id, &intent, "0001.01"));
+        let [row, _] = fill_rows(id, &intent);
+        fake.executions.lock().unwrap().push(row);
+        settle().await;
+        tokio::time::advance(std::time::Duration::from_secs(600)).await;
+        let row = broker.order_status("", &placed.order_id).await.unwrap();
+        assert_eq!(
+            (row.state.as_str(), row.legs[0].executions.len()),
+            ("filled", 1)
+        );
+    }
+
+    /// Audit 8, finding 6: IB spells "no value" as `f64::MAX`. A commission so spelled is a fee
+    /// not stated, never a fee of $0.
+    #[tokio::test]
+    async fn audit_8_6_a_commission_of_no_value_is_not_a_fee_of_zero() {
+        let (fake, broker) = broker().await;
+        let intent = intent(Exec::Limit(px(100)), Tif::Day);
+        let placed = broker.place_order("", &intent).await.unwrap();
+        let id = fake.placed.lock().unwrap()[0].0;
+        fake.push(status(id, OrderStatusKind::Filled, 1.0));
+        fake.push(execution_row(id, &intent, "0001.01"));
+        fake.push(OrderEvent::Update(Box::new(
+            OrderUpdate::CommissionAndFeesReport(CommissionAndFeesReport {
+                execution_id: "0001.01".into(),
+                commission_and_fees: f64::MAX,
+                ..CommissionAndFeesReport::default()
+            }),
+        )));
+        settle().await;
+        let row = broker.order_status("", &placed.order_id).await.unwrap();
+        let fees: Vec<_> = row.legs[0].executions.iter().map(|e| e.fee).collect();
+        assert_eq!(fees, [None]);
+    }
+
+    /// Audit 1, finding 6, its second half: IB echoes a reprice's new price 50 ms after it is
+    /// sent, and the reprice ends there, not at the end of the whole wait for a refusal.
+    #[tokio::test(start_paused = true)]
+    async fn audit_1_6_a_reprice_ends_when_ib_echoes_the_new_price() {
+        use std::time::Duration;
+        let (fake, mut broker) = broker().await;
+        let resting = intent(Exec::Limit(px(100)), Tif::Gtc);
+        let placed = broker.place_order("", &resting).await.unwrap();
+        broker.answer_wait = ANSWER_WAIT;
+        let echo = {
+            let fake = fake.clone();
+            tokio::spawn(async move {
+                loop {
+                    let sent = fake.placed.lock().unwrap().get(1).cloned();
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    if let Some((_, contract, order)) = sent {
+                        fake.push(open_order(listed_as(
+                            contract,
+                            order,
+                            OrderStatusKind::Submitted,
+                        )));
+                        return;
+                    }
+                }
+            })
+        };
+        let reprice = ReplaceRequest::new(None, Some(px(101)), None).unwrap();
+        let began = tokio::time::Instant::now();
+        broker
+            .replace_order("", &placed.order_id, &reprice)
+            .await
+            .unwrap();
+        let took = began.elapsed();
+        echo.await.unwrap();
+        assert!(
+            took < Duration::from_millis(500),
+            "IB echoed the new price within 100 ms; the reprice answered after {took:?}"
+        );
+    }
 }
