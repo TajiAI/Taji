@@ -851,7 +851,7 @@ fn lowered(
             continue;
         }
         // The venue does not say which execution it busted, so a lowered
-        // fill keeps its price and fee.
+        // fill keeps its price, and its fee unless none of it is left.
         rows.push(NewEvent::new(
             stream_id,
             ts,
@@ -863,7 +863,7 @@ fn lowered(
                 replaces: (*replaces).to_string(),
                 price: *price,
                 quantity: *q - cut,
-                fee: *fee,
+                fee: fee.filter(|_| cut < *q),
             },
         ));
         n += 1;

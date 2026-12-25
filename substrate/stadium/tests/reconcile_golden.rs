@@ -6770,7 +6770,8 @@ fn corrected_by_v054(quantity: i64) -> [NewEvent; 3] {
 /// A per-execution venue's correction (IB: the same id, a higher suffix) is
 /// booked once on the pass that first lists it and on each after, whichever
 /// execution of its chain it names: the first, or, relaunched since, the one
-/// listed then. Each listing is read twice; the book reads what the venue holds.
+/// listed then. Each listing is read twice; the book reads what the venue holds, and,
+/// with nothing in flight, each fill's fee once.
 #[tokio::test]
 async fn a_corrected_execution_is_booked_once_on_every_pass() {
     const TO_2: Relisted = (&[("X.2", Some("X.1"), 10)], 10, 10);
@@ -6778,7 +6779,8 @@ async fn a_corrected_execution_is_booked_once_on_every_pass() {
     const ONLY_2: Relisted = (&[("X.2", None, 10)], 10, 10);
     const TO_3_FROM_2: Relisted = (&[("X.3", Some("X.2"), 10)], 10, 10);
     const TO_4_FROM_2: Relisted = (&[("X.4", Some("X.2"), 10)], 10, 10);
-    let cases: [(&str, Option<i64>, &[Relisted]); 13] = [
+    const BESIDE_ONE_IN_FLIGHT: Relisted = (&[("X.2", Some("X.1"), 10)], 20, 20);
+    let cases: [(&str, Option<i64>, &[Relisted]); 17] = [
         ("one", None, &[TO_2]),
         ("two", None, &[TO_2, TO_3]),
         ("relaunched before it", None, &[ONLY_2]),
@@ -6811,6 +6813,40 @@ async fn a_corrected_execution_is_booked_once_on_every_pass() {
             ],
         ),
         (
+            "the same, then to more",
+            None,
+            &[TO_2, (&[("X.3", Some("X.1"), 12)], 12, 12)],
+        ),
+        (
+            "to nothing, then a second fill",
+            None,
+            &[
+                (&[("X.2", Some("X.1"), 0)], 0, 0),
+                (&[("X.2", Some("X.1"), 0), ("Y.1", None, 10)], 10, 10),
+            ],
+        ),
+        (
+            "beside one in flight, then to more",
+            None,
+            &[
+                BESIDE_ONE_IN_FLIGHT,
+                (&[("X.2", Some("X.1"), 10), ("Y.1", None, 10)], 20, 20),
+                (&[("X.3", Some("X.1"), 12), ("Y.1", None, 10)], 22, 22),
+            ],
+        ),
+        (
+            "beside one in flight, corrected before it lands",
+            None,
+            &[
+                BESIDE_ONE_IN_FLIGHT,
+                (
+                    &[("X.2", Some("X.1"), 10), ("Y.2", Some("Y.1"), 12)],
+                    22,
+                    22,
+                ),
+            ],
+        ),
+        (
             "no execution listed before it",
             None,
             &[(&[], 10, 10), TO_2],
@@ -6836,7 +6872,7 @@ async fn a_corrected_execution_is_booked_once_on_every_pass() {
         let journal = Arc::new(MemJournal::new());
         seed_recorded(
             &journal,
-            r#"{"intent_id":"00000000-0000-4000-8000-000000000013","account":"alpaca_paper_test","source":"Human","ref_price":"100.00","ref_price_asof":"2026-11-25T14:36:00Z","kind":{"Order":{"instrument":{"Equity":{"symbol":"PFE"}},"side":"Buy","qty":"10","entry":{"Limit":"100.00"},"tif":"Day"}}}"#,
+            r#"{"intent_id":"00000000-0000-4000-8000-000000000013","account":"alpaca_paper_test","source":"Human","ref_price":"100.00","ref_price_asof":"2026-11-25T14:36:00Z","kind":{"Order":{"instrument":{"Equity":{"symbol":"PFE"}},"side":"Buy","qty":"40","entry":{"Limit":"100.00"},"tif":"Day"}}}"#,
             EXEC_ORDER,
         )
         .await;
@@ -6859,7 +6895,7 @@ async fn a_corrected_execution_is_booked_once_on_every_pass() {
                     quantity: Decimal::from(*quantity),
                     timestamp: "2026-11-25T14:37:00Z".into(),
                     execution_id: Some((*id).into()),
-                    fee: None,
+                    fee: Some(Decimal::ONE),
                     fee_in_kind: None,
                 })
                 .collect();
@@ -6878,6 +6914,19 @@ async fn a_corrected_execution_is_booked_once_on_every_pass() {
                 assert_eq!(net(&events, "PFE"), Decimal::from(held), "{at}");
                 assert_eq!(adjusted(&events), Vec::<&EventKind>::new(), "{at}");
                 assert!(open_breaks(&events).unwrap().is_empty(), "{at}");
+                let listed = executions
+                    .iter()
+                    .map(|(.., quantity)| quantity)
+                    .sum::<i64>();
+                if from_v054.is_none() && listed == filled {
+                    let fees = (stadium::event::corrected(&events).iter())
+                        .filter_map(|e| match &e.kind {
+                            EventKind::LegFilled { fee, .. } => *fee,
+                            _ => None,
+                        })
+                        .sum::<Decimal>();
+                    assert_eq!(fees, Decimal::from(executions.len()), "{at}: fees");
+                }
             }
         }
     }

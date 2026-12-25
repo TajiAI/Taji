@@ -128,7 +128,10 @@ struct Tracked {
     perm_id: i64,
     asked: Asked,
     status: OrderStatusKind,
+    /// Its fills as IB corrected them, those in flight included.
     filled: f64,
+    /// The shares IB corrected away, which a total it states may still count.
+    away: f64,
     executions: Vec<Execution>,
     /// The order as last sent, or as a list read it back: what a replace
     /// re-sends, on the contract (and so the route) it went to.
@@ -347,6 +350,7 @@ impl IbkrBroker {
                         asked: asked_of(&asked_symbol(intent, contract), contract, order),
                         status: OrderStatusKind::PendingSubmit,
                         filled: 0.0,
+                        away: 0.0,
                         executions: Vec::new(),
                         sent: order.clone(),
                         contract: contract.clone(),
@@ -1356,10 +1360,12 @@ impl Book {
                 .as_deref()
                 .is_some_and(|id| stem(id) == stem(&e.execution_id))
         });
+        let mut less = 0.0;
         match held {
             Some(x) => {
                 let id = x.execution_id.clone().unwrap_or_default();
                 if suffix(&e.execution_id) > suffix(&id) {
+                    less = (x.quantity.to_f64().unwrap_or_default() - e.shares).max(0.0);
                     x.corrects = Some(x.corrects.take().unwrap_or(id));
                     x.price = decimal(e.price);
                     x.quantity = decimal(e.shares);
@@ -1377,15 +1383,16 @@ impl Book {
                     execution_id: Some(e.execution_id),
                     corrects: None,
                 });
-                if !combo {
-                    let known: f64 = t
-                        .executions
-                        .iter()
-                        .map(|x| x.quantity.to_f64().unwrap_or_default())
-                        .sum();
-                    t.filled = t.filled.max(known);
-                }
             }
+        }
+        if !combo {
+            let known: f64 = t
+                .executions
+                .iter()
+                .map(|x| x.quantity.to_f64().unwrap_or_default())
+                .sum();
+            t.away += less;
+            t.filled = (t.filled - less).max(known);
         }
         let id = t.ib_id;
         if id > 0 {
@@ -1512,12 +1519,13 @@ fn unacked(t: &Tracked) -> bool {
 }
 
 /// Moves `t` to `status` unless IB was already done with it, or only Taji
-/// read it refused and IB says it works. The filled quantity only grows, and
-/// a later read's counts even on a terminal order: a dropped status may have
-/// carried a fill the terminal one did not.
+/// read it refused and IB says it works. A later read's higher total counts even on
+/// a terminal order: a dropped status may have carried a fill the terminal one did
+/// not. It counts less what IB corrected away: short where IB took that out itself,
+/// until the fill's execution comes, and never over.
 fn advance(t: &mut Tracked, status: &OrderStatusKind, filled: f64, wait: std::time::Duration) {
     let status = &held(&t.sent, status, t.why.is_some());
-    t.filled = t.filled.max(filled);
+    t.filled = t.filled.max(filled - t.away);
     let heals = t.inferred
         && matches!(
             status,
@@ -3506,6 +3514,7 @@ fn tracked_of(data: &OrderData, spelled: &HashMap<i32, String>) -> Tracked {
             data.order_state.status.clone()
         },
         filled: data.order.filled_quantity,
+        away: 0.0,
         executions: Vec::new(),
         sent: data.order.clone(),
         contract: data.contract.clone(),
@@ -3676,8 +3685,8 @@ fn native(t: &Tracked) -> Option<String> {
     (t.perm_id != 0).then(|| t.perm_id.to_string())
 }
 
-/// IB's cumulative filled quantity on a lone contract's order: `orderStatus`'s
-/// `filled`, "number of filled positions" (interactivebrokers.github.io/tws-api/interfaceIBApi_1_1EWrapper.html#a27ec36f07dff982f50968c8a8887d676,
+/// IB's cumulative filled quantity on a lone contract's order, less what it corrected
+/// away since: `orderStatus`'s `filled`, "number of filled positions" (interactivebrokers.github.io/tws-api/interfaceIBApi_1_1EWrapper.html#a27ec36f07dff982f50968c8a8887d676,
 /// fetched 2026-12-01). A combo's counts the BAG, not a leg.
 fn cumulative(t: &Tracked) -> Option<Decimal> {
     (t.contract.security_type != Some(SecurityType::Spread)).then(|| decimal(t.filled))
@@ -7522,6 +7531,119 @@ mod tests {
             .map(|e| (e.execution_id.as_deref(), e.corrects.as_deref(), e.price))
             .collect();
         assert_eq!(execs, [(Some(fixed), Some(first), Decimal::new(995, 1))]);
+    }
+
+    /// An order's `filled` is its fills as IB corrected them, whichever of a total
+    /// and an execution comes first: a fill corrected to less takes the difference
+    /// out, and the total IB stated before, said again, does not put it back.
+    #[tokio::test]
+    async fn a_corrected_size_moves_the_orders_filled() {
+        enum Said {
+            Total(f64),
+            /// An execution's id and shares, its commission with it.
+            Fill(&'static str, f64),
+            /// One whose commission has not come.
+            Bare(&'static str, f64),
+        }
+        use Said::{Bare, Fill, Total};
+        let cases: [(&str, &[Said], i64); 12] = [
+            ("the same size", &[Total(10.0), Fill("X.02", 10.0)], 10),
+            ("to less", &[Total(10.0), Fill("X.02", 6.0)], 6),
+            (
+                "to less, IB's old total after",
+                &[Fill("X.02", 6.0), Total(10.0)],
+                6,
+            ),
+            (
+                "to less, the old total again",
+                &[Total(10.0), Fill("X.02", 6.0), Total(10.0)],
+                6,
+            ),
+            (
+                "to less, delivered twice",
+                &[Fill("X.02", 6.0), Fill("X.01", 10.0), Fill("X.02", 6.0)],
+                6,
+            ),
+            (
+                "to less, then another fill IB adds to its old total",
+                &[
+                    Total(10.0),
+                    Fill("X.02", 6.0),
+                    Total(14.0),
+                    Fill("Y.01", 4.0),
+                ],
+                10,
+            ),
+            (
+                "to less, then another fill IB adds to its new total",
+                &[
+                    Total(10.0),
+                    Fill("X.02", 6.0),
+                    Total(6.0),
+                    Total(10.0),
+                    Fill("Y.01", 4.0),
+                ],
+                10,
+            ),
+            (
+                "to nothing",
+                &[Total(10.0), Fill("X.02", 0.0), Total(10.0)],
+                0,
+            ),
+            (
+                "to nothing, then another fill",
+                &[Fill("X.02", 0.0), Total(10.0), Fill("Y.01", 10.0)],
+                10,
+            ),
+            (
+                "to more",
+                &[Total(10.0), Fill("X.02", 12.0), Total(12.0)],
+                12,
+            ),
+            (
+                "to more, IB's new total before",
+                &[Total(12.0), Fill("X.02", 12.0)],
+                12,
+            ),
+            (
+                "beside one in flight, itself corrected",
+                &[
+                    Total(20.0),
+                    Bare("Y.01", 10.0),
+                    Bare("Y.02", 12.0),
+                    Fill("X.02", 11.0),
+                ],
+                23,
+            ),
+        ];
+        for (case, said, filled) in cases {
+            let (fake, broker) = broker().await;
+            let intent = intent(Exec::Limit(px(100)), Tif::Day);
+            let placed = broker.place_order("", &intent).await.unwrap();
+            let id = fake.placed.lock().unwrap()[0].0;
+            for said in [Fill("X.01", 10.0)].iter().chain(said) {
+                match *said {
+                    Total(total) => fake.push(status(id, OrderStatusKind::Submitted, total)),
+                    Fill(exec_id, shares) | Bare(exec_id, shares) => {
+                        let mut execution = execution(id, &intent, exec_id);
+                        execution.shares = shares;
+                        fake.push(OrderEvent::Update(Box::new(OrderUpdate::ExecutionData(
+                            ExecutionData {
+                                request_id: -1,
+                                contract: Contract::stock("AAPL").build(),
+                                execution,
+                            },
+                        ))));
+                        if matches!(said, Fill(..)) {
+                            fake.push(commission(exec_id));
+                        }
+                    }
+                }
+            }
+            settle().await;
+            let order = broker.order_status("", &placed.order_id).await.unwrap();
+            assert_eq!(order.legs[0].filled, Some(px(filled)), "{case}");
+        }
     }
 
     /// Only IB-to-Gateway connectivity moves the trading row; a data farm's
