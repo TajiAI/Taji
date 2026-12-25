@@ -1664,8 +1664,6 @@ pub(crate) enum Refuses {
     /// Every order Taji sends for a held level answered `AckedUnconfirmed`,
     /// never taken.
     LostExit,
-    /// Every order Taji sends for a held level turned away unsent by a rate hold.
-    LimitedExit,
     /// The sim's matrix at an equity `bracket_depth` of `depth`, and a group
     /// POST naming `refuse_at` refused; nothing else.
     Pairs {
@@ -2064,13 +2062,6 @@ impl ExecutionOps for Refusing {
             });
         }
         let exit = matches!(intent.source, taji_brokerage::intent::OrderSource::Exit(_));
-        if self.1 == Refuses::LimitedExit && exit {
-            return Box::pin(async {
-                Err(taji_brokerage::error::BrokerageError::RateLimited {
-                    retry_after_ms: 4_000,
-                })
-            });
-        }
         if self.1 == Refuses::LostExit && exit {
             return Box::pin(async {
                 Err(taji_brokerage::error::BrokerageError::AckedUnconfirmed(
