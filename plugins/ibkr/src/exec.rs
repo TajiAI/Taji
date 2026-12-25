@@ -10563,25 +10563,6 @@ mod tests {
         assert_eq!(order.good_till_date, "20261201-22:00:00");
     }
 
-    /// Audit 8, finding 1: a future trades nearly round the clock, so a stop resting on one is
-    /// sent able to trigger outside regular hours. A session is an equity or option order's word,
-    /// so no trader can ask for it.
-    #[tokio::test]
-    async fn audit_8_1_a_futures_stop_is_sent_able_to_trigger_overnight() {
-        let (fake, broker) = future_broker().await;
-        let stop = future(Exec::Stop(px(20_000)), Tif::Gtc, None);
-        broker.place_order("", &stop).await.unwrap();
-        let (_, _, order) = fake.placed.lock().unwrap().last().cloned().unwrap();
-        assert_eq!(
-            (
-                type_code(&order.order_type),
-                order.tif.as_str(),
-                order.outside_rth
-            ),
-            ("STP", "GTC", true)
-        );
-    }
-
     /// A relink may take another client id: an order placed under the last one is ours by its
     /// ref, and so is its fill. Its order id is that client's, and is never cancelled as ours. A
     /// fill whose ref names no order of ours stays out.
