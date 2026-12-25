@@ -4745,11 +4745,10 @@ pub(crate) mod tests {
         );
     }
 
-    /// What a consumer hears of a frame: a print's price, a break, prints counted lost.
+    /// What a consumer hears of a frame: a print's price, prints counted lost.
     fn said(heard: Result<TickEvent, broadcast::error::RecvError>) -> String {
         match heard {
             Ok(TickEvent::Trade(print)) => format!("print {}", print.price),
-            Ok(TickEvent::Shut(_)) => "shut".into(),
             Err(broadcast::error::RecvError::Lagged(n)) => format!("lost {n}"),
             other => format!("{other:?}"),
         }

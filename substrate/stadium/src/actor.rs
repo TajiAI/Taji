@@ -6264,7 +6264,7 @@ mod batch_command {
     /// An auction order sent in time and never answered, its strategy sending the same id
     /// after the cutoff: the venue may hold it, so nothing closes the id.
     #[tokio::test]
-    async fn audit_1_2_an_unanswered_auction_order_sent_again_past_the_cutoff_stays_open() {
+    async fn an_unanswered_auction_order_sent_again_past_the_cutoff_stays_open() {
         let et = |hh: i8, mm: i8| {
             (jiff::civil::date(2024, 1, 2).at(hh, mm, 0, 0))
                 .in_tz("America/New_York")
