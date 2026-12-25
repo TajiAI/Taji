@@ -1297,6 +1297,53 @@ fn the_fills_and_orders_lists() {
         ),
         "{ours}"
     );
+
+    // A spread of futures at work costs its account's other orders nothing.
+    let leg = |year, month, side| taji_brokerage::intent::Leg {
+        instrument: Instrument::Future {
+            root: "ES".into(),
+            year,
+            month,
+        },
+        side,
+        ratio: 1,
+        effect: None,
+    };
+    let kind = OrderKind::Spread {
+        legs: vec![leg(2026, 12, Side::Sell), leg(2027, 3, Side::Buy)],
+        qty: d("1"),
+        net: taji_brokerage::intent::NetPrice::Debit(d("55")),
+        tif: Tif::Day,
+        session: EquitySession::Regular,
+        constraints: None,
+        chase: None,
+        exits: Vec::new(),
+    };
+    let id = "00000000-0000-4000-8000-000000000002";
+    let Order::Placed(mut order) = stop_of_ours(id, SCHWAB, "98.5", "1", et(9, 50)) else {
+        unreachable!("an order of ours")
+    };
+    order.item = kind.item();
+    let Intent::Whole(intent) = &mut order.intent else {
+        unreachable!("an order's own intent")
+    };
+    intent.kind = kind;
+    let mut nodes = nodes();
+    let node = (nodes.get_mut(&format!("trading/{SCHWAB}/orders?working=1"))).expect("orders");
+    let rows = node["rows"].as_array_mut().expect("rows");
+    rows.push(serde_json::to_value(Order::Placed(order)).expect("an order"));
+    node["rows_total"] = json!(2);
+    let all = read("trading/book/orders", &link(), Stage::Live, &|p| {
+        nodes.get(p).cloned()
+    });
+    let all = all.expect("a list");
+    let ids =
+        (all["rows"].as_array().expect("rows").iter()).filter_map(|r| r["intent_id"].as_str());
+    assert_eq!(
+        ids.collect::<Vec<_>>(),
+        ["00000000-0000-4000-8000-000000000001", id],
+        "{all}"
+    );
 }
 
 #[test]

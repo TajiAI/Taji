@@ -2,9 +2,9 @@
 
 Every release of Taji, newest first, in the [Common Changelog](https://common-changelog.org) format with a Security group, and a Known limits group where a release ships with any. From 0.5.1, each release is a signed tag, and its GitHub release carries the same text; the versions before it predate this repository and have no public tag. While the version is 0.x any release may break a client: each entry names the wire and plugin-contract versions it ships, and `docs/reference/compatibility.md` says what a change in those breaks.
 
-## Unreleased
+## [0.5.6] - 2026-12-25
 
-Order fixes since 0.5.5. The wire stays at 0.12.0 and the plugin contract at 0.4.0.
+Order and money fixes since 0.5.5. The wire stays at 0.12.0 and the plugin contract at 0.4.0.
 
 ### Fixed
 
@@ -25,6 +25,8 @@ Order fixes since 0.5.5. The wire stays at 0.12.0 and the plugin contract at 0.4
 - Schwab: a rate limit on an order preview no longer holds back a cancel, and one odd order in your history no longer stops Taji booking your fills.
 - Robinhood: an account with a long order history is read to its end.
 - A trade is marked on the bar it was made in.
+- The card that asks you to approve a stop and target over shares you hold names the side they close on. It said Buy for ones that sell; what Taji sent was right.
+- An account with a spread of futures at work shows its other orders too. The window, the count on a close card and your agent showed none of them.
 
 ### Known limits
 
@@ -698,6 +700,7 @@ _Initial release: a signed macOS installer, a signed Windows installer, and Linu
 - On Ubuntu 24.04 CI runs the workspace tests, but no installed build has been walked there, and the Windows installer has not been run on a Windows machine.
 - A source build needs six toolchains and about 10 GB, with no preflight check.
 
+[0.5.6]: https://github.com/TajiAI/Taji/releases/tag/v0.5.6
 [0.5.5]: https://github.com/TajiAI/Taji/releases/tag/v0.5.5
 [0.5.4]: https://github.com/TajiAI/Taji/releases/tag/v0.5.4
 [0.5.3]: https://github.com/TajiAI/Taji/releases/tag/v0.5.3

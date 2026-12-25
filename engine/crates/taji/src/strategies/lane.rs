@@ -300,8 +300,8 @@ impl Lanes {
                     timeframe,
                     from,
                 } = parse(body)?;
-                let symbol =
-                    (symbol.parse()).map_err(|why: String| bad(format!("symbol: {why}")))?;
+                let symbol = (taji_brokerage::Subject::asked(&symbol))
+                    .map_err(|why| bad(format!("symbol: {why}")))?;
                 let ask = BarsAsk {
                     symbol,
                     timeframe,

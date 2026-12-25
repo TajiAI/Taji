@@ -678,7 +678,7 @@ fn heard(manifest: &Manifest, kind: &str, msg: &Value) -> Result<Heard, Dropped>
             }
             let chains = (chains.iter())
                 .map(|c| {
-                    c.parse::<Subject>()
+                    Subject::asked(c)
                         .map_err(|_| Dropped("an item off its shape", Some(format!("`{c}`"))))
                 })
                 .collect::<Result<_, _>>()?;

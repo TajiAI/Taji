@@ -1489,7 +1489,7 @@ pub fn plan(checked: &Checked, world: &World) -> Vec<Item> {
     }
     for (i, alert) in recipe.alerts.iter().enumerate() {
         let path = format!("alerts[{i}]");
-        let symbol = alert.symbol.value().and_then(|s| s.parse::<Subject>().ok());
+        let symbol = alert.symbol.value().and_then(|s| Subject::asked(s).ok());
         let id = alert.symbol.value().cloned().unwrap_or_default();
         let title = alert.name.value().cloned().unwrap_or_else(|| {
             alert

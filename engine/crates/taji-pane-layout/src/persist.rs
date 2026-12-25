@@ -1312,7 +1312,7 @@ fn restore_annotations(
 ) -> HashMap<Subject, taji_chart_objects::AnnotationSet> {
     let mut out: HashMap<Subject, taji_chart_objects::AnnotationSet> = HashMap::new();
     for (symbol, anns) in records {
-        let Ok(key) = symbol.parse::<Subject>() else {
+        let Ok(key) = Subject::asked(symbol) else {
             log::warn!("restore: skipping the annotations of {symbol}: no item");
             continue;
         };

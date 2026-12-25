@@ -28,7 +28,7 @@ use crate::capabilities::{DataProduct, EquitySession};
 use crate::chain::{ChainRow, Expiry};
 use crate::data_request::{
     FIAT, InstrumentClass, ProviderId, adjustment_of_word, adjustment_word, dated_future_parts_at,
-    is_continuous, is_dated_future, is_future_option, parse_legs,
+    is_continuous, is_dated_future, is_future_option, parse_legs, parse_order_legs,
 };
 use crate::intent::{Instrument, Leg, Side, option_parts};
 
@@ -947,7 +947,8 @@ pub enum Subject {
     Continuous { spelling: String },
     /// A parent symbol, `<root>.FUT` (`ES.FUT`).
     Parent { root: String },
-    /// 1 to 4 option legs: one prices a payoff; bars and quotes take 2 to 4.
+    /// 1 to 4 legs. Asked for, options alone: one prices a payoff; bars and
+    /// quotes take 2 to 4. An order's may be dated futures.
     Spread(Vec<Leg>),
     /// A product with no instrument class (`GDP`), or a registered table
     /// (`vix@2`), case kept.
@@ -962,9 +963,7 @@ impl Serialize for Subject {
 
 impl<'de> Deserialize<'de> for Subject {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        String::deserialize(d)?
-            .parse()
-            .map_err(serde::de::Error::custom)
+        Self::asked(&String::deserialize(d)?).map_err(serde::de::Error::custom)
     }
 }
 
@@ -999,10 +998,27 @@ fn pair_of(text: &str) -> Option<(&str, &str)> {
     })
 }
 
+/// Reads all [`Display`](std::fmt::Display) writes, an order's spread of dated
+/// futures with it. Text someone names to read is [`Subject::asked`]'s.
 impl std::str::FromStr for Subject {
     type Err = String;
 
     fn from_str(item: &str) -> Result<Self, String> {
+        Self::parsed(item, parse_order_legs)
+    }
+}
+
+impl Subject {
+    /// `item` as a person, an agent or a plugin names it to read, chart, study
+    /// or watch: a spread's legs are options alone. A deserialized item is one.
+    ///
+    /// # Errors
+    /// Text off the grammar, in words.
+    pub fn asked(item: &str) -> Result<Self, String> {
+        Self::parsed(item, parse_legs)
+    }
+
+    fn parsed(item: &str, legs_of: fn(&str) -> Result<Vec<Leg>, String>) -> Result<Self, String> {
         let item = item.trim();
         if item.is_empty() {
             return Err("an empty item".into());
@@ -1104,7 +1120,7 @@ impl std::str::FromStr for Subject {
                 };
             }
             "spread" => {
-                let legs = parse_legs(&upper).map_err(|why| bad(&why))?;
+                let legs = legs_of(&upper).map_err(|why| bad(&why))?;
                 return if (1..=4).contains(&legs.len()) {
                     Ok(Self::Spread(legs))
                 } else {
@@ -1145,6 +1161,26 @@ pub mod item {
             ))),
             Err(why) => Err(serde::de::Error::custom(why)),
         }
+    }
+}
+
+/// What an order trades, as Taji wrote it: [`Subject`]'s parse, whose spread
+/// may hold dated futures, which no item asked for does.
+pub mod order_item {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use super::Subject;
+
+    /// # Errors
+    /// The serializer's.
+    pub fn serialize<S: Serializer>(item: &Subject, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(item)
+    }
+
+    /// # Errors
+    /// Text that is no item, in the parse's words.
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Subject, D::Error> {
+        (String::deserialize(d)?.parse()).map_err(serde::de::Error::custom)
     }
 }
 
@@ -1342,7 +1378,7 @@ pub fn parse_symbols(raw: &str) -> Result<Vec<Subject>, String> {
     }
     let mut subjects: Vec<Subject> = Vec::new();
     for item in items {
-        let item: Subject = item.parse()?;
+        let item = Subject::asked(&item)?;
         if !subjects.contains(&item) {
             subjects.push(item);
         }
@@ -3829,6 +3865,12 @@ mod tests {
                 Some("option"),
                 &format!("sell:1:{OCC}"),
             ),
+            t(
+                "spread:sell:1:esz26,buy:2:ESH27",
+                "spread:sell:1:ESZ26,buy:2:ESH27",
+                Some("option"),
+                "sell:1:ESZ26,buy:2:ESH27",
+            ),
         ]
     }
 
@@ -3851,7 +3893,19 @@ mod tests {
                 subject,
                 "{item}"
             );
-            assert_eq!(parse_symbols(&subject.to_string()).unwrap(), vec![subject]);
+            let shown = subject.to_string();
+            let futures = matches!(&subject, Subject::Spread(legs)
+                if legs.iter().any(|leg| leg.instrument.class() == InstrumentClass::Future));
+            // An order's alone: refused to whoever asks for it, in any body too.
+            let asked = match futures {
+                true => Err(format!("{shown}: ESZ26 is not an option contract")),
+                false => Ok(subject),
+            };
+            assert_eq!(parse_symbols(&shown), asked.clone().map(|one| vec![one]));
+            assert_eq!(
+                serde_json::from_value::<Subject>(json!(shown)).map_err(|e| e.to_string()),
+                asked
+            );
         }
     }
 
@@ -4000,6 +4054,18 @@ mod tests {
         ];
         for raw in refused {
             assert!(parse_symbols(raw).is_err(), "{raw} parsed");
+        }
+        for leg in [
+            "AAPL",
+            "$SPX",
+            "BTC/USD",
+            "EUR/USD",
+            "NQZ26 C30750",
+            "ESZ6",
+            "@ES",
+        ] {
+            let raw = format!("spread:sell:1:{leg},buy:1:ESH27");
+            assert!(raw.parse::<Subject>().is_err(), "{raw}: no order's leg");
         }
         assert_eq!(parse_symbols(&spread(1)).unwrap().len(), 1);
         assert_eq!(parse_symbols(&spread(4)).unwrap().len(), 1);

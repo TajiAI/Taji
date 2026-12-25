@@ -13646,6 +13646,7 @@ pub struct PlacedOrder {
     #[schemars(with = "String")]
     pub intent_id: Uuid,
     /// What it trades: its instrument, or a spread's `spread:` legs, as an item.
+    #[serde(with = "taji_brokerage::read::order_item")]
     #[schemars(with = "String")]
     pub item: Subject,
     /// When Taji received the order, UTC seconds.

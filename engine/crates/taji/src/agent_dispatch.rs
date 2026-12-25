@@ -3035,6 +3035,13 @@ mod tests {
                 "/pane_id",
             ),
             (
+                "a spread with a leg that is no option",
+                tid,
+                set_symbol(PANE, "spread:buy:1:ESH27,sell:1:ESZ26"),
+                ViolationCode::TypeMismatch,
+                "/symbol",
+            ),
+            (
                 "a range before the reveal",
                 tid,
                 set_visible_range(PANE, 100, 200),

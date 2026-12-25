@@ -12,7 +12,7 @@ use taji_brokerage::InstrumentClass;
 use taji_brokerage::intent::{Exec, NetPrice, OrderKind, Side};
 use taji_trading::{buying_power_of, funds_pct};
 
-use super::ticket::{face, px, shares, usd, words};
+use super::ticket::{px, shares, side, usd, words};
 
 /// The side of the account an act acts on, as a strategy's row names it.
 pub type StakeSide = crate::strategies::registry::Side;
@@ -215,7 +215,7 @@ pub fn of_order(inputs: &OrderInputs<'_>) -> Stakes {
     let spread = !kind.legs().is_empty();
     let entry = kind.entry();
     let qty = kind.qty();
-    let side = face(kind).map_or(Side::Buy, |face| face.side);
+    let side = side(kind);
     let priced = match kind {
         OrderKind::Spread { net, .. } => Some(match *net {
             NetPrice::Debit(p) | NetPrice::Credit(p) => p,
@@ -796,6 +796,22 @@ mod tests {
                     ),
                     ("Stop", "None", true),
                 ],
+            ),
+            (
+                "an exit pair over shares held",
+                aapl(
+                    Value::Null,
+                    "Sell",
+                    "10",
+                    json!([{ "qty": "10", "take": "195", "stop": { "price": "182" } }]),
+                ),
+                Some(d("10")),
+                Value::Null,
+                Value::Null,
+                "Sell 10 AAPL on its exits · reduces your position",
+                [None, None, None, None],
+                vec!["182"],
+                vec![("Stop", "182.00", false)],
             ),
         ] {
             let stakes = of_order(&OrderInputs {

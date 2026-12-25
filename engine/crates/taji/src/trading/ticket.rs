@@ -1485,19 +1485,30 @@ pub(crate) struct Face {
     tif: Tif,
 }
 
-pub(crate) fn face(kind: &OrderKind) -> Option<Face> {
-    let (side, (word, price)) = match kind {
-        OrderKind::Order { side, .. } => (*side, exec_face(kind.entry()?)),
-        // A spread's legs carry their sides; its net's word says which way it pays.
+/// An order's side: an exit pair's the one that closes, and a spread's which way
+/// its net pays, its legs carrying their own.
+pub(crate) const fn side(kind: &OrderKind) -> Side {
+    match kind {
+        OrderKind::Order { side, .. } => *side,
         OrderKind::Spread { net, .. } => match net {
-            NetPrice::Debit(px) => (Side::Buy, ("DEBIT", Some(*px))),
-            NetPrice::Credit(px) => (Side::Sell, ("CREDIT", Some(*px))),
-            NetPrice::Even => (Side::Buy, ("EVEN", Some(Decimal::ZERO))),
+            NetPrice::Credit(_) => Side::Sell,
+            NetPrice::Debit(_) | NetPrice::Even => Side::Buy,
+        },
+    }
+}
+
+pub(crate) fn face(kind: &OrderKind) -> Option<Face> {
+    let (word, price) = match kind {
+        OrderKind::Order { .. } => exec_face(kind.entry()?),
+        OrderKind::Spread { net, .. } => match net {
+            NetPrice::Debit(px) => ("DEBIT", Some(*px)),
+            NetPrice::Credit(px) => ("CREDIT", Some(*px)),
+            NetPrice::Even => ("EVEN", Some(Decimal::ZERO)),
         },
     };
     Some(Face {
         instrument: super::underlying(kind),
-        side,
+        side: side(kind),
         qty: kind.qty(),
         exec_word: word,
         price,

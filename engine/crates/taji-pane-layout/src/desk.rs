@@ -238,7 +238,7 @@ impl TryFrom<ListedRow> for Listed {
     fn try_from(row: ListedRow) -> Result<Self, String> {
         match row.symbol.strip_prefix(SECTION) {
             Some(name) => Ok(Self::Section(name.to_string())),
-            None => row.symbol.parse().map(Self::Item),
+            None => taji_brokerage::Subject::asked(&row.symbol).map(Self::Item),
         }
     }
 }

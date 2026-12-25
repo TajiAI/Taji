@@ -10377,6 +10377,10 @@ mod tests {
                 "AAPL: name its kind, as equity:AAPL",
             ),
             (
+                json!({ "symbols": ["spread:buy:1:ESH27,sell:1:ESZ26"] }),
+                "spread:buy:1:ESH27,sell:1:ESZ26: ESH27 is not an option contract",
+            ),
+            (
                 json!({ "symbols": ["equity:AAPL"] }),
                 "session: required, one of regular extended 24h pre post",
             ),

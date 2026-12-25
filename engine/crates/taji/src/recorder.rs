@@ -140,7 +140,7 @@ impl Tape {
     pub fn of(list: Option<&Value>, days: Option<&Value>, gb: Option<&Value>) -> Self {
         let mut tape = Self::default();
         for entry in list.and_then(Value::as_array).into_iter().flatten() {
-            match entry.as_str().map(str::parse::<Subject>) {
+            match entry.as_str().map(Subject::asked) {
                 Some(Ok(item)) => {
                     tape.items.insert(item);
                 }
@@ -170,7 +170,7 @@ impl Tape {
             return list;
         };
         (entries.into_iter())
-            .map(|entry| match entry.as_str().map(str::parse::<Subject>) {
+            .map(|entry| match entry.as_str().map(Subject::asked) {
                 Some(Ok(item)) => Value::String(item.to_string()),
                 _ => entry,
             })

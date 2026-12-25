@@ -6180,6 +6180,14 @@ pub(super) mod tests {
                 spread("buy:1:SPY,buy:1:SPY261016P00495000"),
                 "SPY is not an option contract",
             ),
+            (
+                spread("buy:1:ESH27,sell:1:ESZ26"),
+                "spread:buy:1:ESH27,sell:1:ESZ26: ESH27 is not an option contract",
+            ),
+            (
+                format!("bars?symbols=spread:buy:1:ESH27,sell:1:ESZ26&{span}"),
+                "spread:buy:1:ESH27,sell:1:ESZ26: ESH27 is not an option contract",
+            ),
             (spread("buy"), "is not <buy|sell>:<ratio>:<contract>"),
             (
                 spread("sell:1:SPY261016P00500000,buy:1:SPY261016P00495000,equity:SPY"),

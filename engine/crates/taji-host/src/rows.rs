@@ -120,7 +120,7 @@ pub(crate) fn items(query: &str) -> Vec<Subject> {
         .find(|(key, _)| *key == "symbols")
         .and_then(|(_, raw)| {
             (percent_decode_str(raw).decode_utf8_lossy().split(','))
-                .map(str::parse)
+                .map(Subject::asked)
                 .collect::<Result<_, _>>()
                 .ok()
         })
