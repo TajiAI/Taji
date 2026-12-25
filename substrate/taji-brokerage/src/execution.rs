@@ -314,8 +314,8 @@ pub mod fan_out {
     }
 
     /// What a cancel of several orders answers, every one tried: `Ok` where each
-    /// is, else the first failure. A budget's refusal after another was cancelled
-    /// is unconfirmed: `RateLimited` says the venue was asked nothing.
+    /// is, else the first failure. One that never left (`RateLimited`, `NotSent`)
+    /// is unconfirmed beside one the venue was asked: alone it says nothing was.
     ///
     /// # Errors
     /// The first of `answers`' own.
@@ -323,13 +323,14 @@ pub mod fan_out {
         answers: Vec<Result<(), crate::BrokerageError>>,
     ) -> Result<(), crate::BrokerageError> {
         use crate::BrokerageError as E;
-        let landed = answers.iter().any(Result::is_ok);
+        let unsent = |e: &E| matches!(e, E::RateLimited { .. } | E::NotSent(_));
+        let asked = (answers.iter()).any(|a| a.as_ref().map_or_else(|e| !unsent(e), |()| true));
         let first = answers.into_iter().find_map(Result::err);
         Err(match first {
             None => return Ok(()),
-            Some(e @ E::RateLimited { .. }) if landed => {
-                E::AckedUnconfirmed(format!("some of its orders are cancelled, not all: {e}"))
-            }
+            Some(e) if asked && unsent(&e) => E::AckedUnconfirmed(format!(
+                "some of its orders were asked cancelled, not all: {e}"
+            )),
             Some(e) => e,
         })
     }
@@ -713,7 +714,7 @@ mod tests {
     }
 
     #[test]
-    fn a_groups_cancel_is_rate_limited_only_where_nothing_was_cancelled() {
+    fn a_groups_cancel_is_unsent_only_where_no_order_of_it_was_asked() {
         use crate::BrokerageError as E;
         let limited = || E::RateLimited { retry_after_ms: 1 };
         assert!(fan_out::cancelled(vec![Ok(()), Ok(())]).is_ok());
@@ -721,6 +722,11 @@ mod tests {
         assert!(matches!(none, Err(E::RateLimited { .. })), "{none:?}");
         let part = fan_out::cancelled(vec![Ok(()), Err(limited())]);
         assert!(matches!(part, Err(E::AckedUnconfirmed(_))), "{part:?}");
+        let lost = || E::Network("timed out".into());
+        for beside in [Ok(()), Err(lost())] {
+            let half = fan_out::cancelled(vec![Err(E::NotSent("refused".into())), beside]);
+            assert!(matches!(half, Err(E::AckedUnconfirmed(_))), "{half:?}");
+        }
         let refused = fan_out::cancelled(vec![Err(E::NotFound("a".into())), Ok(())]);
         assert!(matches!(refused, Err(E::NotFound(_))), "{refused:?}");
     }

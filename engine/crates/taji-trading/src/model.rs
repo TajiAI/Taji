@@ -6543,7 +6543,7 @@ impl TradingModel {
                 )))
             };
         }
-        self.cancel_order(id).await
+        self.cancel_order(id, false).await
     }
 
     /// Close `id`'s lane, or the one of the order working in its stead: each
@@ -6613,8 +6613,8 @@ impl TradingModel {
         }
     }
 
-    async fn cancel_order(&self, id: Uuid) -> Result<(), TradingError> {
-        match self.cancel_outcome(id, false).await? {
+    async fn cancel_order(&self, id: Uuid, if_saved: bool) -> Result<(), TradingError> {
+        match self.cancel_outcome(id, if_saved).await? {
             CancelOutcome::AlreadyTerminal(state) => Err(TradingError::Refused(nothing_to_cancel(
                 self.successor(id).unwrap_or(id),
                 state,
@@ -10734,7 +10734,7 @@ impl TradingModel {
                 .map(|(id, _)| id)
                 .filter(|id| self.lone_seat(*id));
             if let Some(id) = oto {
-                if self.cancel_order(id).await.is_err() {
+                if self.cancel_order(id, true).await.is_err() {
                     return false;
                 }
                 withdrawn = true;
@@ -10747,7 +10747,7 @@ impl TradingModel {
                     .get_mut(symbol)
                     .and_then(|m| m.orders.remove(&id));
                 if !matches!(
-                    self.cancel_outcome(id, false).await,
+                    self.cancel_outcome(id, true).await,
                     Ok(CancelOutcome::Canceled)
                 ) {
                     if let Some(bound) = bound
@@ -12342,7 +12342,19 @@ impl TradingModel {
                 .filter(|t| works(&t.id))
                 .map(|t| t.qty)
                 .sum();
-            let bare = self.own_net(&symbol).abs() > covered;
+            // An exit of Taji's sent on it may be the close of a leg no longer held.
+            let sent = self
+                .root
+                .read_model()
+                .account(&self.account)
+                .is_some_and(|view| {
+                    (view.orders.values()).any(|o| {
+                        matches!(o.intent.source, OrderSource::Exit(_))
+                            && o.intent.kind.item().key() == symbol
+                            && (o.lifecycle.terminal_claim.is_none() || !filled_qty(o).is_zero())
+                    })
+                });
+            let bare = !sent && self.own_net(&symbol).abs() > covered;
             let missing: Vec<PlanLeg> = (plan.legs().into_iter())
                 .filter(|leg| leg.state == LineState::Supervised)
                 .filter(|leg| !watches(&held, leg) && (bare || works(&leg.tranche)))
@@ -31046,8 +31058,14 @@ mod tests {
     #[tokio::test]
     async fn closing_shares_a_break_stands_on_adopts_them_once() {
         let dir = tempfile::tempdir().expect("a temp state dir");
-        let (sim, ops) = crate::arms::sim_arm(None, None).expect("the sim arm");
-        let model = launch(dir.path(), &ops).await;
+        let clock = crate::hub::tests::open_clock();
+        let (model, sim, _ops) = model_with(
+            dir.path(),
+            crate::arms::Refuses::Nothing,
+            Clock::Virtual(clock.clone()),
+        )
+        .await;
+        model.mark("AMD", SPOT, clock.now());
         for side in [Side::Buy, Side::Sell] {
             model
                 .place_at_market(&item("equity:AMD"), side, d(2, 0), false)
@@ -31055,7 +31073,8 @@ mod tests {
                 .expect("the sim fills at market");
             model.settle().await;
         }
-        for _ in 0..3 {
+        for _ in 0..4 {
+            clock.advance(120);
             held_by_venue(&sim, &model, "AMD", d(2, 0), d(200, 0)).await;
             model.settle().await;
         }
@@ -41658,6 +41677,228 @@ mod tests {
                     assert_eq!(sent_ocos(&model).len(), 1, "seated once that is over");
                 }
             }
+        }
+    }
+
+    /// A position list one, two or three passes behind a close: a second Close sells
+    /// nothing more.
+    #[tokio::test]
+    async fn a_second_close_over_an_older_position_list_sells_nothing_twice() {
+        use taji_brokerage::traits::ExecutionOps as _;
+        let mut sold = Vec::new();
+        for stale in 1..=3 {
+            let dir = tempfile::tempdir().expect("a temp state dir");
+            let (sim, ops) = crate::arms::sim_arm(None, None).expect("the sim arm");
+            let model = launch(dir.path(), &ops).await;
+            model
+                .place_at_market(&item("equity:AMD"), Side::Buy, d(100, 0), false)
+                .await
+                .expect("the sim fills at market");
+            model.settle().await;
+            model.root.sighted(ACCOUNT).await.expect("a pass");
+            let close = async || {
+                model
+                    .close_position("AMD", false, &Actor::Human, taji_types::ids::mint("intent"))
+                    .await
+                    .map_err(|e| e.to_string())
+            };
+            close().await.expect("the close sends");
+            model.settle().await;
+            assert_eq!(model.held("AMD"), Decimal::ZERO, "sold");
+            // The list as it stood before the close, on the passes after it.
+            for _ in 0..stale {
+                held_by_venue(&sim, &model, "AMD", d(100, 0), d(200, 0)).await;
+                model.settle().await;
+            }
+            let again = close().await;
+            model.settle().await;
+            let shares: Decimal = sim
+                .orders_since("tok", ACCOUNT, jiff::Timestamp::UNIX_EPOCH)
+                .await
+                .expect("the sim lists")
+                .iter()
+                .flat_map(|o| &o.legs)
+                .filter(|leg| leg.side == Side::Sell)
+                .flat_map(|leg| &leg.executions)
+                .map(|ex| ex.quantity)
+                .sum();
+            sold.push((stale, shares, again));
+        }
+        assert!(
+            sold.iter().all(|(_, shares, _)| *shares == d(100, 0)),
+            "of 100 bought, (stale lists, sold, the second close): {sold:?}"
+        );
+    }
+
+    /// On a full disk, dropping one pair of a two-pair plan leaves every share its exit.
+    #[tokio::test]
+    async fn a_pair_dropped_on_a_full_disk_leaves_no_share_bare() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sim, ops) = crate::arms::Refusing::arm(crate::arms::Refuses::Pairs {
+            depth: 2,
+            refuse_at: None,
+        });
+        let cadence = std::time::Duration::from_secs(3600);
+        let (model, journal) = launch_every(dir.path(), &ops, cadence).await;
+        held_plan(&model).await;
+        model
+            .arm_plan("AMD", false, false)
+            .await
+            .expect("one pair, one venue OCO");
+        let job = model
+            .create_leg(
+                &item("equity:AMD"),
+                Some(second_target()),
+                Some(second_stop()),
+                None,
+            )
+            .expect("a pair added")
+            .expect("the venue is owed a re-seat");
+        assert!(model.reseat(job).await, "the re-seat commits");
+        let working = async || {
+            use taji_brokerage::traits::ExecutionOps as _;
+            let mut listed: Vec<String> = sim
+                .orders_since("tok", ACCOUNT, jiff::Timestamp::UNIX_EPOCH)
+                .await
+                .expect("the sim lists")
+                .into_iter()
+                .filter(|o| o.cancelable)
+                .map(|o| o.order_id)
+                .collect();
+            listed.sort();
+            listed
+        };
+        let before = working().await;
+        assert_eq!(before.len(), 2, "{before:?}");
+
+        let file = config(dir.path()).journal_path(ACCOUNT);
+        journal.swap_file(ACCOUNT, std::fs::File::open(file).expect("the journal"));
+        let answer = model.cancel(PlanLeg::id_of("AMD", "tp2", Leg::Take)).await;
+        let plan = model.plan("AMD").map(|p| (p.armed, p.plan.tranches.len()));
+        assert_eq!(
+            working().await,
+            before,
+            "an exit left the venue; the drop answered {answer:?}, the plan reads {plan:?}"
+        );
+    }
+
+    /// 100 AMD bought outside Taji stay on the book, and close, though an AMD call order
+    /// is filled past its size.
+    #[tokio::test]
+    async fn outside_shares_still_close_beside_a_contradicted_order_on_their_symbol() {
+        use stadium::event::{EventKind, TerminalSource, TerminalState};
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let (sim, ops) = crate::arms::sim_arm(None, None).expect("the sim arm");
+        let (model, journal) =
+            launch_every(dir.path(), &ops, std::time::Duration::from_secs(3600)).await;
+        held_by_venue(&sim, &model, "AMD", d(100, 0), d(200, 0)).await;
+        model.settle().await;
+        assert_eq!(model.venue_net("AMD"), d(100, 0));
+
+        let id = taji_types::ids::mint("intent");
+        let call = Instrument::of_symbol("AMD   270115C00200000").expect("an AMD call");
+        let mut rows = journaled_limit(id, OrderSource::Human);
+        for row in &mut rows {
+            if let EventKind::IntentReceived { intent } = row
+                && let OrderKind::Order {
+                    instrument, qty, ..
+                } = &mut intent.kind
+            {
+                (*instrument, *qty) = (call.clone(), d(1, 0));
+            }
+        }
+        let order_id = (rows.iter())
+            .find_map(|row| match row {
+                EventKind::OrderAcked { order_id, .. } => Some(order_id.clone()),
+                _ => None,
+            })
+            .expect("acked");
+        for exec in ["e1", "e2"] {
+            rows.push(EventKind::LegFilled {
+                intent_id: id,
+                broker: "sim".into(),
+                order_id: order_id.clone(),
+                instrument_id: call.id(),
+                side: Side::Buy,
+                price: d(5, 0),
+                quantity: d(1, 0),
+                fee: None,
+                fee_in_kind: None,
+                execution_id: exec.into(),
+                fill_source: taji_brokerage::FillSource::BrokerWire,
+                role: None,
+                tranche: None,
+            });
+        }
+        rows.push(EventKind::OrderTerminated {
+            intent_id: id,
+            order_id,
+            state: TerminalState::Filled,
+            terminal_source: TerminalSource::BrokerWire,
+            broker: "sim".into(),
+            why: None,
+        });
+        journal_all(&model, &journal, rows).await;
+        model.root.sighted(ACCOUNT).await.expect("a pass");
+        model.settle().await;
+        let failed = model.root.read_model().venue_held().refresh_failed(ACCOUNT);
+        assert!(
+            failed
+                .as_ref()
+                .is_some_and(|(_, why)| why.contains("contradicted")),
+            "{failed:?}"
+        );
+        let shown = model.venue_net("AMD");
+        let closed = model
+            .close_position("AMD", false, &Actor::Human, taji_types::ids::mint("intent"))
+            .await;
+        assert_eq!(
+            (shown, closed.map_err(|e| e.to_string())),
+            (d(100, 0), Ok(())),
+            "(the outside shares on the book, their close)"
+        );
+    }
+
+    /// A start says no stop is unwatched whose own sell went out: one still working, or one that
+    /// filled before more shares were bought.
+    #[tokio::test]
+    async fn a_start_names_no_stop_whose_sell_went_out() {
+        for works in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let (sim, ops) = crate::arms::sim_arm(None, None).expect("the sim arm");
+            let (first, _) = held_pairs_on(dir.path(), &ops).await;
+            // The exits hold it weakly.
+            let hook: Arc<Minted> = Arc::new(move |_: MintedFor<'_>, id: Uuid| {
+                if works {
+                    let never = stadium::sim::Script::FillAfterPolls(100_000);
+                    sim.script(&id.to_string(), never);
+                }
+            });
+            first.root.exits().on_minted(ACCOUNT, &hook);
+            print(first.root.exits(), 20500, 0).await;
+            print(first.root.exits(), 19850, 1).await;
+            first.settle().await;
+            assert_eq!(market_sells(&first).len(), 1, "SL2's sell went out");
+            if !works {
+                crate::hub::tests::settle("SL2 sold", || first.held("AMD") == d(2, 0)).await;
+                (first.place_at_market(&item("equity:AMD"), Side::Buy, Decimal::ONE, false))
+                    .await
+                    .expect("the sim fills at market");
+                first.settle().await;
+            }
+            assert_eq!(first.held("AMD"), d(3, 0), "works: {works}");
+            first.root.quiesce().await;
+            drop(first);
+
+            let hub = crate::hub::tests::hub_over(crate::hub::tests::FakeStream::new());
+            let config = TradingConfig {
+                carry: Some(crate::config::Carry::hub(hub)),
+                ..config(dir.path())
+            };
+            let (second, _) = launch_on(&ops, config).await;
+            second.settle().await;
+            let said = second.exits().node()["notices"].to_string();
+            assert!(!said.contains("arm it again"), "works: {works}: {said}");
         }
     }
 }

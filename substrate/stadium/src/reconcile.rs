@@ -238,6 +238,8 @@ pub struct ReconcileResult {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SetAside {
     pub reason: String,
+    /// The symbols left out, an option's its underlying.
+    pub symbols: BTreeSet<String>,
     /// As [`PassFindings::Reserved`]'s.
     pub per_leg: BTreeMap<String, (Decimal, Decimal)>,
 }
@@ -3439,7 +3441,11 @@ pub async fn reconcile_pass<J: Journal>(
         let (theirs, rest) = open.into_iter().partition(|(key, _)| aside.names(key));
         open_aside.extend::<BTreeMap<_, _>>(theirs);
         open = rest;
-        set_aside.push(SetAside { reason, per_leg });
+        set_aside.push(SetAside {
+            reason,
+            symbols: aside.symbols,
+            per_leg,
+        });
     };
     *lowered = res.lowered;
     if !res.synthetic_events.is_empty() {

@@ -22,11 +22,13 @@ use stadium::boot::{
     AccountBindings, AccountSources, fold_and_reconcile, halt_confirmed, lift_cleared, spawn_actors,
 };
 use stadium::clock::Clock;
-use stadium::discrepancy::{DiscrepancyKind, OpenBreak, Resolution, SplitRatio, open_breaks};
+use stadium::discrepancy::{
+    DiscrepancyKind, OpenBreak, PENDING_AGE_BOUND_SECS, Resolution, SplitRatio, open_breaks,
+};
 use stadium::gate::RiskGate;
 use stadium::halt::{HaltController, HaltRecord, HaltScope, HaltTaxonomy};
 use stadium::journal::Journal;
-use stadium::projection::{canonical_id, source_key};
+use stadium::projection::{canonical_id, instrument_underlying_key, source_key};
 use stadium::reconcile::{
     Lowered, OutOfScopePosition, PassFindings, SplitSource, listed_row, reconcile_pass,
 };
@@ -2664,8 +2666,19 @@ fn spawn_reconcile_driver(
                         .collect();
                     let mut moved = match &report.findings {
                         PassFindings::Compared { out_of_scope, .. } => {
-                            let unbooked = unbooked(&report.open, &report.positions);
-                            let held = held_outside(out_of_scope.iter().chain(&unbooked));
+                            let unbooked = unbooked(&report.open, &report.positions, now);
+                            let mut held = held_outside(out_of_scope.iter().chain(&unbooked));
+                            // Not compared this pass, so it keeps its last set.
+                            held.extend(
+                                read_model
+                                    .venue_held()
+                                    .positions(&account)
+                                    .into_iter()
+                                    .filter(|p| {
+                                        let on = instrument_underlying_key(&p.key);
+                                        (report.set_aside.iter()).any(|a| a.symbols.contains(&on))
+                                    }),
+                            );
                             read_model.venue_held().set_positions(&account, held)
                         }
                         // The pass journals nothing on the account while this
@@ -3475,13 +3488,19 @@ fn venue_holds(order: &OrderSnapshot) -> bool {
 
 /// What the venue holds of a leg Taji traded and its own book holds none of,
 /// once its break is confirmed: no policy adopts one, so it is held outside
-/// Taji as an out-of-scope leg is, its break standing beside it.
+/// Taji as an out-of-scope leg is, its break standing beside it. Not before it
+/// has stood [`PENDING_AGE_BOUND_SECS`]: a listing that trails a close shows
+/// what was just sold, and closing that would sell it twice.
 fn unbooked(
     open: &BTreeMap<String, OpenBreak>,
     listed: &[InstrumentPosition],
+    now: jiff::Timestamp,
 ) -> Vec<OutOfScopePosition> {
     (open.values())
-        .filter(|b| b.confirmed.is_some())
+        .filter(|b| {
+            b.confirmed.is_some()
+                && now.as_second() - b.opened_at.as_second() >= PENDING_AGE_BOUND_SECS
+        })
         .map(|b| &b.current)
         .filter(|d| d.kind == DiscrepancyKind::QuantityExcess && d.expected.is_zero())
         .map(|d| {
@@ -5789,7 +5808,7 @@ pub(crate) mod tests {
     }
 
     /// [`ACCOUNT`]'s book, as `(symbol, net, basis)`, once the broker has listed AMD at each of
-    /// `nets` in turn, a pass a second, over a journal of `rows`; and the breaks then open.
+    /// `nets` in turn, a pass every two minutes, over a journal of `rows`; and the breaks then open.
     async fn book_after(
         rows: &[stadium::event::NewEvent],
         clock: Arc<stadium::clock::VirtualClock>,
@@ -5825,7 +5844,7 @@ pub(crate) mod tests {
         first_pass(&root).await;
         for net in nets {
             list(*net);
-            clock.advance(1);
+            clock.advance(120);
             root.sighted(ACCOUNT).await.expect("a pass");
         }
         root.read_model().refolded(ACCOUNT).await;
@@ -5835,7 +5854,7 @@ pub(crate) mod tests {
         (book, format!("{:?}", root.read_model().breaks(ACCOUNT)))
     }
 
-    /// Shares the broker lists on two passes in a row, of a symbol Taji traded and its own book
+    /// Shares the broker goes on listing for five minutes, of a symbol Taji traded and its own book
     /// holds none of, are on the book at what they cost.
     #[tokio::test]
     async fn listed_shares_the_own_book_holds_none_of_are_on_the_book() {
@@ -5843,12 +5862,12 @@ pub(crate) mod tests {
             (
                 "bought outside after a flat trade",
                 true,
-                &[100, 100, 100][..],
+                &[100, 100, 100, 100][..],
             ),
             (
                 "listed again after two empty lists",
                 false,
-                &[100, 0, 0, 100, 100, 100],
+                &[100, 0, 0, 100, 100, 100, 100],
             ),
         ] {
             let clock = crate::hub::tests::open_clock();
