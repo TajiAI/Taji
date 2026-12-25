@@ -181,9 +181,8 @@ pub struct Execution {
     /// position moves by `quantity - fee_in_kind`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fee_in_kind: Option<Decimal>,
-    /// An execution of the chain this one corrects (IB: the same id stem at a
-    /// lower suffix, the first listed since launch); it stands in that
-    /// execution's place.
+    /// The first execution of the chain this one corrects (IB: the same id
+    /// stem at a lower suffix); it stands in that execution's place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corrects: Option<String>,
 }
