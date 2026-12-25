@@ -30,6 +30,7 @@ pub enum Arm {
     Venue { venue: Venue, env: Env },
 }
 
+pub use crate::exits::Watch;
 pub use taji_plugin::vendor::{Env, Fee};
 
 /// The ONE place that decides which vault record holds `venue`'s key pair
@@ -197,6 +198,9 @@ pub struct Carry {
     pub(crate) brokers: BTreeMap<String, Arc<dyn ExecutionOps>>,
     pub(crate) venue_reads: BTreeMap<String, Arc<dyn VenueReads>>,
     pub(crate) wakes: BTreeMap<String, broadcast::Receiver<()>>,
+    /// Where each root's exits leave what they watch to the next one's: a hub
+    /// booted anew in a running Taji is handed the last one's.
+    pub watch: Watch,
     /// The sims behind [`Carry::sim_armed`]'s arms, for a seed to stand the
     /// venue's side of what it journals.
     #[cfg(feature = "test-support")]
@@ -212,6 +216,7 @@ impl Carry {
             brokers: BTreeMap::new(),
             venue_reads: BTreeMap::new(),
             wakes: BTreeMap::new(),
+            watch: Watch::default(),
             #[cfg(feature = "test-support")]
             sims: BTreeMap::new(),
         }
@@ -552,6 +557,7 @@ impl Clone for Carry {
                 .iter()
                 .map(|(account, wake)| (account.clone(), wake.resubscribe()))
                 .collect(),
+            watch: self.watch.clone(),
             #[cfg(feature = "test-support")]
             sims: self.sims.clone(),
         }

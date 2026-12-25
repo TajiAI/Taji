@@ -478,6 +478,8 @@ pub struct TradingState {
     /// The last root a flight landed, seated or not: the next flight boots
     /// only once nothing holds it, so no two roots write one journal.
     landed_root: Option<Weak<taji_trading::TradingRoot>>,
+    /// Where every root of this run leaves what its exits watch to the next.
+    watch: taji_trading::config::Watch,
     /// How long a flight waits for that root to go before it fails closed,
     /// and how long a flight that failed so waits to boot again.
     exit_wait: Duration,
@@ -800,6 +802,7 @@ impl TradingState {
             preserved_exits: None,
             preserving: Duration::ZERO,
             landed_root: None,
+            watch: taji_trading::config::Watch::default(),
             exit_wait: crate::wire::EXIT_WAIT,
             #[cfg(test)]
             held: Vec::new(),
@@ -1861,7 +1864,7 @@ impl TradingState {
         // The build reads the strategies as they are now, and latches their holds with no event.
         self.strategies.take_changed();
         self.strategies.told_now();
-        let prepared = bridge::prepare(
+        let mut prepared = bridge::prepare(
             &rows,
             tokio,
             state_dir,
@@ -1870,6 +1873,9 @@ impl TradingState {
             (self.gates(), self.strategies.signed_holds()),
             &self.vendors,
         );
+        if let Some(carry) = &mut prepared.config.carry {
+            carry.watch = self.watch.clone();
+        }
         let held = Held {
             ground: read,
             preserve: std::mem::take(&mut self.preserving),
@@ -4312,6 +4318,23 @@ mod tests {
         assert!(line.ends_with(" carry=true trigger=rebind)"), "{line}");
         for part in ["ground=0 ", "preserve=", "runners=", "unseat=", "prepare="] {
             assert!(line.contains(part), "{line}");
+        }
+    }
+
+    /// A reboot whose hub carries nothing leaves the next root what the last
+    /// one's exits watched, as one over its arms does: Taji never closed.
+    #[test]
+    fn a_reboot_over_a_hub_of_its_own_watches_on() {
+        let dir = tempfile::tempdir().expect("a temp state dir");
+        let ground = sim_only(dir.path());
+        let rt = runtime();
+        let (mut app, rx) = waking();
+        for trigger in [Trigger::Boot, Trigger::Unlock] {
+            drop(app.leave(rt.handle()));
+            app.reboot(ground(), rt.handle(), |_| {}, None, trigger);
+            settle(&mut app, &rx, &rt, &ground);
+            let bridge = app.bridge.as_ref().expect("the sim root");
+            assert!(bridge.root.carry().watch.is(&app.watch), "{trigger:?}");
         }
     }
 
