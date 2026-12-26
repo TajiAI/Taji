@@ -6,6 +6,8 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 ### Fixed
 
+- When your broker never answers for an order (a timeout, a dropped connection), Taji says so and names the order, where it said the order was rejected. A bracket's ticket, or a ticket with a plan armed over it, no longer sends a second entry while the first may be working: check it with your broker, and change the ticket to send another.
+- A ticket keeps the size you typed when Taji restarts. It came back at the default size, so 3 shares could read 100.
 - Coinbase's trades reach a chart, the tape and a stop Taji holds oldest first. The socket lists a message's trades newest first, so for a moment the last price could be the oldest of them.
 - A study that asks whether price reaches a level (a prior close, a gamma wall, a fixed price), or moves more than a figure from each event's own row, works out "usual" from that event's own distance or figure. It compared each event with days when the level stood nowhere near, so ordinary results could read "more often than usual". Counts of what happened were right, and so were studies of plain up or down moves. Run those studies again; ones you kept correct themselves at their next update.
 - A study enters on a report from before the open that same morning, where the source states only its date and "before the open", as Yahoo does. It entered a day late, so a study of what follows earnings, gaps included, missed the morning the news moved. Run those studies again. Returns measured from the close before the report were right.

@@ -3112,9 +3112,9 @@ impl Plan {
 }
 
 /// A staged draft as a FILE: its inputs and nothing else — [`SavedPlan`]'s
-/// rule, for the other decision that outlives the process. The size and the
-/// plan seed both derive in [`TradingModel::stage`], so writing them would keep
-/// a second copy of what the seat recomputes.
+/// rule, for the other decision that outlives the process. The plan seed derives
+/// in [`TradingModel::stage`], so writing it would keep a second copy of what
+/// the seat recomputes.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct SavedDraft {
     symbol: Subject,
@@ -3122,6 +3122,9 @@ struct SavedDraft {
     #[serde(default)]
     limit: Option<Decimal>,
     spot: Decimal,
+    /// Zero, a file from before 0.5.7, takes the default size.
+    #[serde(default)]
+    qty: Decimal,
     side: Side,
     exec: Exec,
     pairs: Vec<ExitPair>,
@@ -3156,6 +3159,7 @@ impl SavedDraft {
             price: draft.price,
             limit: draft.limit,
             spot: draft.spot,
+            qty: draft.qty,
             side: draft.inferred.side,
             exec: draft.inferred.exec,
             pairs: draft.pairs.clone(),
@@ -3175,15 +3179,14 @@ impl SavedDraft {
         }
     }
 
-    /// The draft back, unsized: [`TradingModel::stage`] is the only door that
-    /// ever writes `qty`, and it re-derives it from what is held now.
+    /// The draft back; [`TradingModel::stage`] re-derives a size that has a budget.
     fn draft(self) -> Draft {
         Draft {
             symbol: self.symbol,
             price: self.price,
             limit: self.limit,
             spot: self.spot,
-            qty: Decimal::ZERO,
+            qty: self.qty,
             inferred: Inferred {
                 side: self.side,
                 exec: self.exec,
@@ -5052,12 +5055,29 @@ impl TradingModel {
             .await;
         self.write().placing.take_if(|placing| *placing == rev);
         // A refusal already framed on its order is said once.
-        if let Err(err) = &placed
-            && !framed
-        {
-            self.place_refused("draft", &err.to_string());
+        match &placed {
+            Err(TradingError::AmbiguousSubmit { intent_id, detail }) if !framed => {
+                self.say_unanswered("draft", *intent_id, detail);
+            }
+            Err(err) if !framed => self.place_refused("draft", &err.to_string()),
+            _ => {}
         }
         placed
+    }
+
+    /// A ticket goes out once: refused while an order it already sent may be
+    /// working or has filled, as one whose answer was lost.
+    fn sent_once(&self, rev: Uuid) -> Result<(), TradingError> {
+        let sent: Vec<Uuid> = (self.sent.lock().unwrap_or_else(|e| e.into_inner()).iter())
+            .filter(|(_, sent)| sent.draft_rev == Some(rev))
+            .filter_map(|(id, _)| id.parse().ok())
+            .collect();
+        match (sent.into_iter()).find(|id| self.order_view(*id).is_some() && !self.dead(*id)) {
+            Some(id) => Err(TradingError::Refused(format!(
+                "nothing sent: this ticket already went out as order {id}, which may be working or filled; check it with your broker, then change or discard the ticket to send another"
+            ))),
+            None => Ok(()),
+        }
     }
 
     async fn place_inner(
@@ -5068,6 +5088,7 @@ impl TradingModel {
         minted: Uuid,
     ) -> Result<Uuid, TradingError> {
         self.live_intent(live)?;
+        self.sent_once(draft.rev)?;
         self.record_sent(minted, &placer, Some(draft.rev));
         let actor = match &draft.actor {
             Actor::Human => placer,
@@ -9682,6 +9703,7 @@ impl TradingModel {
         // a plan reading `armed` would render legs WORKING over an entry that
         // does not exist.
         let mut armed = true;
+        let mut unanswered = None;
         match plan.plan.anchor {
             PlanAnchor::Position { .. } => {
                 self.arming_feed(symbol).inspect_err(|err| {
@@ -9738,6 +9760,11 @@ impl TradingModel {
                     .map_err(|refused| TradingError::Unsupported(refused.to_string()))?
                     .expect("an Order-anchored plan has an entry");
                 let id = entry_id.unwrap_or_else(|| taji_types::ids::mint("intent"));
+                if let (None, Some(staged)) = (entry_id, &staged) {
+                    self.sent_once(staged.rev)
+                        .inspect_err(|err| self.failed(&path, &err.to_string()))?;
+                    self.record_sent(id, actor, Some(staged.rev));
+                }
                 if let Err(err) = self.sim_priced(&order.kind).await {
                     return self.unsent(id, order.kind, err).await.map(drop);
                 }
@@ -9776,6 +9803,9 @@ impl TradingModel {
                     }
                 }
                 armed = placed.is_ok();
+                if let Err((Some(intent_id), detail)) = placed {
+                    unanswered = Some(TradingError::AmbiguousSubmit { intent_id, detail });
+                }
             }
         }
         {
@@ -9799,7 +9829,7 @@ impl TradingModel {
         for id in placed {
             self.changed(&format!("orders/{id}"));
         }
-        Ok(())
+        unanswered.map_or(Ok(()), Err)
     }
 
     /// Refuses an arm of `plan` over shares an exit Taji works for a person or
@@ -9945,9 +9975,19 @@ impl TradingModel {
                 self.failed(&format!("orders/{id}"), &format!("{what} · {why}"));
                 Err((None, why))
             }
-            Err(e) => {
+            Err(e) if unplaced(&e) => {
                 self.failed(&format!("orders/{id}"), &format!("{what} · {e}"));
-                Err(((!unplaced(&e)).then_some(id), e.to_string()))
+                Err((None, e.to_string()))
+            }
+            Err(e) => {
+                let detail = match e {
+                    TradingError::AmbiguousSubmit { detail, .. } => detail,
+                    e => e.to_string(),
+                };
+                self.refold().await;
+                (self.write().answers).insert(id, format!("UNCONFIRMED · {detail}"));
+                self.say_unanswered(&format!("orders/{id}"), id, &detail);
+                Err((Some(id), detail))
             }
         }
     }
@@ -13294,6 +13334,16 @@ impl TradingModel {
         self.framed(&format!("orders/{intent_id}"), err);
         let mut outcomes = self.outcomes.lock().unwrap_or_else(|e| e.into_inner());
         outcomes.refused.insert(intent_id.to_string());
+    }
+
+    /// The venue never answered for order `id`, framed on `tail`: said as
+    /// that, as a refusal would have the person send it again.
+    fn say_unanswered(&self, tail: &str, id: Uuid, detail: &str) {
+        let words = format!(
+            "no answer ({detail}): the order and any exits it carries may be working; check them with your broker before sending another"
+        );
+        self.framed(tail, &words);
+        self.say_refused(&format!("orders/{id}"), &words, "refused", "not answered");
     }
 
     fn refusal(&self, tail: &str, err: &str, kind: &str) {
@@ -24776,20 +24826,24 @@ mod tests {
         }
     }
 
-    /// Every slice refused: nothing was spent, so the draft and the bracket it
-    /// promises are still the trader's, no plan is seated, and the refusal is
-    /// said once, on the slice the venue refused.
+    /// The venue's refusal is said once, on the order it refused. A bracket's
+    /// spent nothing: the draft and the exits it promises are still the
+    /// trader's, and no plan is seated.
     #[tokio::test]
-    async fn a_bracket_the_venue_refuses_leaves_the_draft_staged_and_is_said_once() {
-        for group in [false, true] {
-            let case = if group {
-                "a venue holding no group"
-            } else {
-                "a venue taking no order"
-            };
+    async fn a_place_the_venue_refuses_is_said_once_and_a_bracket_stays_staged() {
+        for case in [
+            "a plain order",
+            "a venue taking no order",
+            "a venue holding no group",
+        ] {
+            let bracket = case != "a plain order";
             let dir = tempfile::tempdir().unwrap();
-            let pairs = vec![stop_only(d(20000, 2))];
-            let model = if group {
+            let pairs = if bracket {
+                vec![stop_only(d(20000, 2))]
+            } else {
+                Vec::new()
+            };
+            let model = if case == "a venue holding no group" {
                 stopped_draft(dir.path(), 1, pairs).await
             } else {
                 let model = refusing_place_model(dir.path()).await;
@@ -24803,10 +24857,11 @@ mod tests {
 
             model.place(false).await.expect_err(case);
 
-            assert!(model.draft().is_some(), "{case}: the draft is still staged");
+            assert_eq!(model.draft().is_some(), bracket, "{case}: still staged");
             assert!(model.plan("AMD").is_none(), "{case}: no plan seated");
-            assert!(
+            assert_eq!(
                 model.read_state().seeds.contains_key("AMD"),
+                bracket,
                 "{case}: the seed came back"
             );
             let frames = failures(&mut heard);
@@ -24817,6 +24872,84 @@ mod tests {
                     .starts_with(&format!("trading/{ACCOUNT}/orders/")),
                 "{case}: {frames:?}"
             );
+            if bracket {
+                let again = model.place(false).await.expect_err(case).to_string();
+                assert!(!again.contains("already went out"), "{case}: {again}");
+            }
+        }
+    }
+
+    /// An entry the venue took and never answered is said to be unanswered, not
+    /// refused, and its ticket sends no second one once the venue lists the
+    /// first. A changed ticket is a new one.
+    #[tokio::test]
+    async fn a_ticket_whose_entry_got_no_answer_goes_out_once() {
+        for case in ["a bracket", "a plan armed over a ticket"] {
+            let bracket = case == "a bracket";
+            let dir = tempfile::tempdir().unwrap();
+            let (sim, gate, ops) = crate::arms::Refusing::gated_over(crate::arms::Refuses::Nothing);
+            let mut model = launch(dir.path(), &ops).await;
+            model.declared = Declared::of(crate::arms::declaration_only_alpaca().as_ref());
+            let pairs = vec![pair(d(21500, 2), d(20000, 2))];
+            let mut ticket = draft();
+            ticket.qty = d(3, 0);
+            ticket.tif = Tif::Gtc;
+            ticket.session = Some(EquitySession::Regular);
+            if bracket {
+                ticket.pairs = pairs.clone();
+            }
+            model.stage(ticket).expect("a staged ticket");
+            let draw = || {
+                if !bracket {
+                    (model.open_plan(&item("equity:AMD"), &pairs, false)).expect("a plan over it");
+                }
+            };
+            draw();
+            let send = async || {
+                if bracket {
+                    model.place(false).await.map(drop)
+                } else {
+                    model.arm_plan("AMD", false, true).await
+                }
+            };
+            let listed = async || {
+                use taji_brokerage::traits::ExecutionOps as _;
+                (sim.orders_since("tok", ACCOUNT, jiff::Timestamp::UNIX_EPOCH)
+                    .await)
+                    .expect("the sim lists")
+                    .len()
+            };
+            let timed_out = taji_brokerage::error::BrokerageError::Network("timed out".into());
+            *gate.next_place.lock().unwrap() = Some((true, timed_out));
+
+            let lost = send().await.expect_err(case);
+
+            let TradingError::AmbiguousSubmit { intent_id, .. } = lost else {
+                panic!("{case}: {lost:?}")
+            };
+            let rows = outcomes_of(&model);
+            let said: Vec<_> = (rows.iter())
+                .filter(|row| row["kind"] == "refused")
+                .map(|row| picked(row, &["title", "order"]))
+                .collect();
+            let want = json!({"title": "Limit order not answered on AMD",
+                "order": intent_id.to_string()});
+            assert_eq!(said, [want], "{case}: {rows:?}");
+            model.pass().await;
+            assert_eq!(listed().await, 1, "{case}: the venue took it");
+
+            let again = send().await.expect_err(case).to_string();
+
+            assert!(again.contains(&intent_id.to_string()), "{case}: {again}");
+            assert_eq!(listed().await, 1, "{case}: {again}");
+            let qty = DraftPatch {
+                qty: Field::Set(d(4, 0)),
+                ..DraftPatch::default()
+            };
+            edit_staged(&model, &qty).expect("the edit seats");
+            draw();
+            send().await.expect(case);
+            assert_eq!(listed().await, 2, "{case}: a changed ticket goes");
         }
     }
 
@@ -26230,26 +26363,6 @@ mod tests {
         )
         .expect("the market seats");
         assert_eq!(model.draft().and_then(|d| d.track), None, "a market");
-    }
-
-    /// A venue's refusal of a draft's order is said once, on the order.
-    #[tokio::test]
-    async fn a_refused_place_is_said_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let model = refusing_place_model(dir.path()).await;
-        model.stage(draft()).expect("a staged draft");
-        let mut heard = model.subscribe();
-
-        model.place(false).await.expect_err("the venue refuses");
-
-        let frames = failures(&mut heard);
-        assert_eq!(frames.len(), 1, "{frames:?}");
-        assert!(
-            frames[0]
-                .0
-                .starts_with(&format!("trading/{ACCOUNT}/orders/")),
-            "{frames:?}"
-        );
     }
 
     /// A place sends the draft it was handed, a limit or a bracket: one staged while the replaced
@@ -30586,8 +30699,11 @@ mod tests {
     async fn a_draft_comes_back_on_a_relaunch_unless_it_was_spent() {
         let mut overnight = draft();
         overnight.session = Some(EquitySession::H24);
+        let mut sized = draft();
+        sized.qty = d(3, 0);
         for (case, staged, spent) in [
             ("a tracked one", tracking(Track::Ask), false),
+            ("one of a typed size", sized, false),
             ("an overnight one", overnight, false),
             ("a spent one", draft(), true),
         ] {
@@ -30597,6 +30713,7 @@ mod tests {
 
             let first = launch(dir.path(), &ops).await;
             first.stage(staged).expect("the draft seats");
+            let qty = first.draft().map(|draft| draft.qty);
             if spent {
                 first.spend_draft("AMD");
             }
@@ -30613,6 +30730,7 @@ mod tests {
             }
             let back = second.draft().expect("the draft came back");
             assert_eq!(back.track, track, "{case}");
+            assert_eq!(Some(back.qty), qty, "{case}");
             if session.is_some() {
                 assert_eq!(back.session, session, "{case}");
             }
