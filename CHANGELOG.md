@@ -16,7 +16,7 @@ Two order fixes, two study fixes and one for Coinbase since 0.5.6. The wire stay
 
 ### Known limits
 
-- [0.5.6's known limits](https://github.com/TajiAI/Taji/releases/tag/v0.5.6) still hold, but for what it says of an order whose answer is lost. Taji now says that order isn't confirmed.
+- [0.5.6's known limits](https://github.com/TajiAI/Taji/releases/tag/v0.5.6) still hold, but for the two about studies, fixed above, and what it says of an order whose answer is lost: Taji now says that order isn't confirmed.
 - An entry with no answer has no stop or target you can count on: Taji draws them if it finds the entry filled, and arms none. Where Taji does not find the order within about a minute, it stops looking and the ticket can be sent again: check the order and its exits with your broker before you do. At Schwab, Robinhood and TradeStation Taji cannot find one by reference.
 
 ## [0.5.6] - 2026-12-25
