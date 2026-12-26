@@ -12,7 +12,7 @@ taji-plugin = { path = "../../engine/crates/taji-plugin", features = ["vendor"] 
 # seam is written against this version's shapes.
 ibapi = "=6.2.0"
 time = { version = "0.3", features = ["macros", "parsing"] }
-time-tz = "2"
+time-tz = "4"
 futures-util.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "rt", "macros", "net"] }
 jiff.workspace = true
