@@ -90,8 +90,10 @@ const LEGS = [
 test("a spread's button says what its net makes it: a credit sells, a debit buys, whatever its draft's side", () => {
   try {
     chooseBook(SCHWAB, "live");
-    const place = (net: object) => rendered(drafted(SCHWAB, { side: "Buy", legs: LEGS, net, exits: [] })).match(/class="tk-place (\w+)".*?<span class="w">(\w+)</)?.slice(1);
+    const place = (net: object, legs = LEGS, side = "Buy") => rendered(drafted(SCHWAB, { side, legs, net, exits: [] })).match(/class="tk-place (\w+)".*?<span class="w">(\w+)</)?.slice(1);
     expect([place({ Credit: "0.50" }), place({ Debit: "0.50" })]).toEqual([["sell", "Sell"], ["buy", "Buy"]]);
+    // Off a spread the kernel keeps a net it is sent and orders by the draft's side.
+    expect([place({ Credit: "0.50" }, []), place({ Debit: "0.50" }, [], "Sell")]).toEqual([["buy", "Buy"], ["sell", "Sell"]]);
   } finally {
     chooseBook(null, "live");
   }

@@ -164,6 +164,6 @@ export type DraftNode = {
   track?: "bid" | "mid" | "ask" | null;
 };
 
-/** The side a draft is sent as: a spread's by its net, sold for a credit, whatever its own `side` says. */
-export const draftSide = ({ side, net }: Pick<DraftNode, "side" | "net">): "buy" | "sell" =>
-  net ? (net !== "Even" && "Credit" in net ? "sell" : "buy") : side.toLowerCase() === "sell" ? "sell" : "buy";
+/** The side a draft is sent as: a spread's (it has legs) by its net, sold for a credit, whatever its own `side` says. */
+export const draftSide = ({ side, legs, net }: Pick<DraftNode, "side" | "legs" | "net">): "buy" | "sell" =>
+  (legs?.length ? net && net !== "Even" && "Credit" in net : side.toLowerCase() === "sell") ? "sell" : "buy";

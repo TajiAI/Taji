@@ -10,12 +10,13 @@ Four small fixes since 0.5.7. What Taji sends to a broker is unchanged. The wire
 
 - Resting the pointer on a button whose tooltip goes away within half a second no longer stops the whole window. Sell Mkt on the ladder did it when the first live price arrived just then.
 - A credit spread's button says Sell, on its underlying's chart and in the order ticket. It said Buy; what Taji sent was right.
-- A chart holding more than about 120,000 bars no longer stops with an error.
-- Moving a stock order placed in Robinhood's own app is refused for the true reason: Taji can't move one it didn't place there. It said a market order has no price to move.
+- A chart holding more than about 120,000 bars draws them. It stopped with an error.
+- Moving a stock order placed in Robinhood's own app is refused for the true reason: Taji can't move one it has no record of placing. It said a market order has no price to move.
 
 ### Known limits
 
 - [0.5.7's known limits](https://github.com/TajiAI/Taji/releases/tag/v0.5.7) still hold.
+- On a chart that long, selecting an anchored VWAP or a bars pattern that spans most of it may still stop the chart.
 
 ## [0.5.7] - 2026-12-25
 

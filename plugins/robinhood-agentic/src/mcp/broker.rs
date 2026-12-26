@@ -1369,7 +1369,7 @@ fn terminal_word(
 /// `Asked.fixed` of a listed stock order: its row's price, stop and time in force are not read here, so Taji could not
 /// say what a move would replace.
 const FOREIGN_FIXED: &str =
-    "Taji can't move a stock order it didn't place at Robinhood: change it in Robinhood's app";
+    "Taji can't move a stock order it has no record of placing: change it in Robinhood's app";
 
 /// One equity order row -> the neutral snapshot. `state` is the venue's own word,
 /// passed through but for [`book_word`]'s `failed` and [`terminal_word`]'s partial: `stadium::reconcile` is the
