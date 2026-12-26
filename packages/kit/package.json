@@ -9,27 +9,27 @@
     "test": "bun test --parallel --timeout 90000"
   },
   "dependencies": {
-    "@base-ui/react": "1.9.0",
+    "@base-ui/react": "1.10.0",
     "@fontsource-variable/geist": "5.3.1",
     "@fontsource-variable/geist-mono": "5.3.1",
     "@taji/wire": "workspace:*",
-    "@tanstack/react-table": "9.3.1",
+    "@tanstack/react-table": "9.3.3",
     "apache-arrow": "21.2.0",
-    "lucide-react": "1.91.0",
-    "motion": "15.0.2",
+    "lucide-react": "1.94.0",
+    "motion": "15.0.3",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "three": "0.187.0"
+    "three": "0.188.0"
   },
   "devDependencies": {
     "@happy-dom/global-registrator": "21.0.4",
-    "@types/bun": "1.4.5",
-    "@types/react": "19.3.3",
+    "@types/bun": "1.5.0",
+    "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
     "@types/three": "0.187.0",
     "ajv": "8.20.0",
     "ajv-formats": "3.0.1",
-    "typescript": "7.0.2",
-    "vite": "8.4.3"
+    "typescript": "7.1.2",
+    "vite": "8.4.5"
   }
 }
