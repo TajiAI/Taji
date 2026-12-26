@@ -163,3 +163,7 @@ export type DraftNode = {
   /** The side of its quote the limit (a spread's net) follows, null where it holds its price. */
   track?: "bid" | "mid" | "ask" | null;
 };
+
+/** The side a draft is sent as: a spread's by its net, sold for a credit, whatever its own `side` says. */
+export const draftSide = ({ side, net }: Pick<DraftNode, "side" | "net">): "buy" | "sell" =>
+  net ? (net !== "Even" && "Credit" in net ? "sell" : "buy") : side.toLowerCase() === "sell" ? "sell" : "buy";

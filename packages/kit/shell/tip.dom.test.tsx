@@ -57,6 +57,27 @@ test("a tip whose words are its trigger's name describes nothing; one with other
   await act(async () => root.unmount());
 });
 
+test("a trigger whose words went while the tip waited shows none, and Escape is left to the page", async () => {
+  jest.useFakeTimers();
+  document.body.innerHTML = '<button data-tip="No live last price">Sell Mkt</button>';
+  const button = document.querySelector("button")!;
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () => root.render(createElement(Tip)));
+  await act(async () => {
+    button.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+    button.removeAttribute("data-tip");
+    delay();
+  });
+  expect(document.querySelector('[role="tooltip"]')).toBeNull();
+  const heard: string[] = [];
+  const hear = (event: KeyboardEvent) => heard.push(event.key);
+  document.addEventListener("keydown", hear);
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  document.removeEventListener("keydown", hear);
+  expect(heard).toEqual(["Escape"]);
+  await act(async () => root.unmount());
+});
+
 test("no tip shows while a button is held: a dragged row's words stay off beside its ghost", async () => {
   jest.useFakeTimers();
   document.body.innerHTML = '<button data-tip="Desk one">a</button>';

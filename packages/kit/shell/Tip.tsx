@@ -141,9 +141,12 @@ export default function Tip() {
   useEffect(() => {
     const tip = tipper((el, cold) => {
       if (!el) return setShown((was) => (was && !matchMedia("(prefers-reduced-motion: reduce)").matches ? { ...was, leaving: true } : null));
+      const text = el.getAttribute("data-tip");
+      // Its words may have gone while the tip waited.
+      if (!text) return tip.hide();
       const side = el.getAttribute("data-tip-side");
       const keys = keyChips(el.getAttribute("data-tip-keys") ?? "").filter(Boolean);
-      setShown({ text: el.getAttribute("data-tip")!, side: side === "top" || side === "bottom" || side === "right" ? side : "left", keys, el, rect: el.getBoundingClientRect(), cold });
+      setShown({ text, side: side === "top" || side === "bottom" || side === "right" ? side : "left", keys, el, rect: el.getBoundingClientRect(), cold });
     });
     // None while a button is held: a press hides it, and a drag's captured pointer stays over the row it lifted.
     const onTip = (event: Event) => (event.target as Element | null)?.closest?.(".tip") != null;

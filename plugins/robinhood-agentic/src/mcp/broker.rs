@@ -1366,6 +1366,11 @@ fn terminal_word(
     }
 }
 
+/// `Asked.fixed` of a listed stock order: its row's price, stop and time in force are not read here, so Taji could not
+/// say what a move would replace.
+const FOREIGN_FIXED: &str =
+    "Taji can't move a stock order it didn't place at Robinhood: change it in Robinhood's app";
+
 /// One equity order row -> the neutral snapshot. `state` is the venue's own word,
 /// passed through but for [`book_word`]'s `failed` and [`terminal_word`]'s partial: `stadium::reconcile` is the
 /// one legal parse site for it. The fill is the row's `cumulative_quantity` at
@@ -1412,7 +1417,7 @@ fn snapshot(row: &RawOrder) -> Result<OrderSnapshot, BrokerageError> {
             effect: None,
             legs: Vec::new(),
             net: None,
-            fixed: None,
+            fixed: Some(FOREIGN_FIXED.into()),
         }),
         cancelable: WORKING_STATES.contains(&row.state.as_str()),
         state,
@@ -2136,6 +2141,11 @@ mod tests {
         for working in WORKING_STATES {
             let snap = snapshot(&raw_order(working)).expect("decodes");
             assert!(snap.cancelable, "{working}");
+            assert_eq!(
+                snap.asked.and_then(|asked| asked.fixed).as_deref(),
+                Some(FOREIGN_FIXED),
+                "{working}: its price is not read here, so a move is refused for that and not as a market order"
+            );
         }
         for done in ["filled", "cancelled", "rejected", "something_new"] {
             let snap = snapshot(&raw_order(done)).expect("decodes");

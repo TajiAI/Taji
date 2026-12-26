@@ -3,7 +3,7 @@ import { Color, InstancedBufferAttribute, Line2NodeMaterial, InstancedInterleave
 import { uniform } from "three/tsl";
 // @ts-expect-error -- @types/three types no renderer internals
 import WebGLAttributeUtils from "three/src/renderers/webgl-fallback/utils/WebGLAttributeUtils.js";
-import { attachShadeAttributes, buildShadeMaterial, emptyLine, circleInstances, sphereShade, planLayerPasses, rasterColumns, rasterEntry, rasterInstances, passMs, rectMesh, sendPart, sendWhole, runShaderPass } from "./render";
+import { attachShadeAttributes, buildShadeMaterial, emptyLine, mostTraded, circleInstances, sphereShade, planLayerPasses, rasterColumns, rasterEntry, rasterInstances, passMs, rectMesh, sendPart, sendWhole, runShaderPass } from "./render";
 import type { LayerDraw, LayerShader } from "./draw";
 import { NOT_RECORDED, OUT_OF_BOOK, type ShaderModule } from "@taji/plugin/layer";
 import { entry } from "@taji/plugin/layer/stock";
@@ -233,6 +233,12 @@ test("a main layer's pass follows every behind pass and precedes the docks and a
     expect(plan[1]!.items[0]!.layer).toBe(1);
   }
   expect(planLayerPasses(layers, "webgpu")[2]).toMatchObject({ slot: "main", shaderId: "m2" });
+});
+
+test("the largest volume of 1,000,000 bars is read, and none traded is still above 0", () => {
+  const bars = Array.from({ length: 1_000_000 }, (_, i) => ({ v: i % 977 }));
+  expect(mostTraded(bars)).toBe(976);
+  expect(mostTraded([{ v: 0 }])).toBe(1e-9);
 });
 
 test("circleInstances packs each circle's centre less origin, radius in CSS px, share and both straight-alpha colours", () => {

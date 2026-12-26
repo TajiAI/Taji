@@ -2,6 +2,21 @@
 
 Every release of Taji, newest first, in the [Common Changelog](https://common-changelog.org) format with a Security group, and a Known limits group where a release ships with any. From 0.5.1, each release is a signed tag, and its GitHub release carries the same text; the versions before it predate this repository and have no public tag. While the version is 0.x any release may break a client: each entry names the wire and plugin-contract versions it ships, and `docs/reference/compatibility.md` says what a change in those breaks.
 
+## [0.5.8] - 2026-12-26
+
+Four small fixes since 0.5.7. What Taji sends to a broker is unchanged. The wire stays at 0.12.0 and the plugin contract at 0.4.0.
+
+### Fixed
+
+- Resting the pointer on a button whose tooltip goes away within half a second no longer stops the whole window. Sell Mkt on the ladder did it when the first live price arrived just then.
+- A credit spread's button says Sell, on its underlying's chart and in the order ticket. It said Buy; what Taji sent was right.
+- A chart holding more than about 120,000 bars no longer stops with an error.
+- Moving a stock order placed in Robinhood's own app is refused for the true reason: Taji can't move one it didn't place there. It said a market order has no price to move.
+
+### Known limits
+
+- [0.5.7's known limits](https://github.com/TajiAI/Taji/releases/tag/v0.5.7) still hold.
+
 ## [0.5.7] - 2026-12-25
 
 Two order fixes, two study fixes and one for Coinbase since 0.5.6. The wire stays at 0.12.0 and the plugin contract at 0.4.0.
@@ -18,6 +33,7 @@ Two order fixes, two study fixes and one for Coinbase since 0.5.6. The wire stay
 
 - [0.5.6's known limits](https://github.com/TajiAI/Taji/releases/tag/v0.5.6) still hold, but for the two about studies, fixed above, and what it says of an order whose answer is lost: Taji now says that order isn't confirmed.
 - An entry with no answer has no stop or target you can count on: Taji draws them if it finds the entry filled, and arms none. Where Taji does not find the order within about a minute, it stops looking and the ticket can be sent again: check the order and its exits with your broker before you do. At Schwab, Robinhood and TradeStation Taji cannot find one by reference.
+- Quitting Taji forgets that a ticket was already sent. If you restart while an order has no answer, a bracket's ticket that comes back can be sent again even when the first order is working: check your broker first.
 
 ## [0.5.6] - 2026-12-25
 
@@ -723,6 +739,7 @@ _Initial release: a signed macOS installer, a signed Windows installer, and Linu
 - On Ubuntu 24.04 CI runs the workspace tests, but no installed build has been walked there, and the Windows installer has not been run on a Windows machine.
 - A source build needs six toolchains and about 10 GB, with no preflight check.
 
+[0.5.8]: https://github.com/TajiAI/Taji/releases/tag/v0.5.8
 [0.5.7]: https://github.com/TajiAI/Taji/releases/tag/v0.5.7
 [0.5.6]: https://github.com/TajiAI/Taji/releases/tag/v0.5.6
 [0.5.5]: https://github.com/TajiAI/Taji/releases/tag/v0.5.5
