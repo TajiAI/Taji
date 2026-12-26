@@ -723,6 +723,7 @@ _Initial release: a signed macOS installer, a signed Windows installer, and Linu
 - On Ubuntu 24.04 CI runs the workspace tests, but no installed build has been walked there, and the Windows installer has not been run on a Windows machine.
 - A source build needs six toolchains and about 10 GB, with no preflight check.
 
+[0.5.7]: https://github.com/TajiAI/Taji/releases/tag/v0.5.7
 [0.5.6]: https://github.com/TajiAI/Taji/releases/tag/v0.5.6
 [0.5.5]: https://github.com/TajiAI/Taji/releases/tag/v0.5.5
 [0.5.4]: https://github.com/TajiAI/Taji/releases/tag/v0.5.4
