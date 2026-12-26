@@ -175,6 +175,25 @@ test("a staged bracket the kernel would hold the pair of asks again with its rea
   await done();
 });
 
+test("a spread staged on its underlying's chart is sent as what its net makes it, not as its draft's buy", async () => {
+  const rev = "01a1d1b3-aa55-76d7-a9a4-000000000002";
+  const legs = [{ instrument: "option:AAPL261218P00180000", side: "Sell", ratio: 1 }, { instrument: "option:AAPL261218P00175000", side: "Buy", ratio: 1 }];
+  const said = async (net: object | string) => {
+    const draft = { rev, symbol: "equity:AAPL", price: "0", spot: "185.22", qty: "3", side: "Buy", order_type: "limit", trail: null, pairs: [], legs, net, exits: [], risk_budget: null, notional: null, tif: "DAY", session: "regular" };
+    const ticket = { staged: true, rev, header: "AAPL · SPREAD", class: "Option", prices: { entry: "0.50", pairs: [], next_pair_qty: "3", defaults: null, funds_pct: null }, order_type: "limit", trail: null, route: { account: ACCOUNT, alias: "Alpaca paper", live: false, rule: "auto", why: "", fee: null }, stats: [], disposition: { chip: "ADVISORY · CLEAR", tone: "ok", note: "" }, drops: null, notice: null, send: "Send — 3 combos AAPL 0.50", can_send: true };
+    const done = await charted(draft, ticket);
+    const button = at("ch.side")!;
+    const words = [button.textContent, button.className, button.getAttribute("aria-label")];
+    await act(async () => button.click());
+    words.push(at("ch.confirm.send.send")!.textContent);
+    await done();
+    return words;
+  };
+  expect(await said({ Credit: "0.50" })).toEqual(["Sell", "ol-side sell", "Send sell order", "Sell"]);
+  expect(await said({ Debit: "0.50" })).toEqual(["Buy", "ol-side buy", "Send buy order", "Buy"]);
+  expect(await said("Even")).toEqual(["Buy", "ol-side buy", "Send buy order", "Buy"]);
+});
+
 test("Reverse and Close say which orders they cancel: the account's own on the symbol, one Taji holds for a rule among them, and its plan's at the venue", async () => {
   const own = (intent_id: string, symbol: string, side: string, entry: object, price_now: string | null) => ({ intent_id, line_state: "WORKING", filled_qty: "0", resting_qty: "10", price_now, intent: { kind: { Order: { instrument: { Equity: { symbol } }, side, qty: "10", entry, tif: "Day" } } } });
   const theirs = { venue_held: true, order_id: "v1", symbol: "AAPL", side: "BUY", exec: "LMT", price: "150", limit: "150", stop: null, qty: "7", state: "accepted", cancelable: true };

@@ -44,7 +44,7 @@ import ResumeTrading from "./ResumeTrading";
 import { shownKind } from "../shell/layout";
 import { showTab } from "../shell/tab";
 import "./trade.css";
-import { type ExitBy, type TicketNode, type TicketRead, faced, type SpreadLeg, type DraftNode } from "@taji/kit/trade/ticket";
+import { type ExitBy, type TicketNode, type TicketRead, draftSide, faced, type SpreadLeg, type DraftNode } from "@taji/kit/trade/ticket";
 import Act from "@taji/kit/ui/Act";
 
 type Capability = {
@@ -550,7 +550,7 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
     set: (eid, on) => setOpen((now) => (now.includes(eid) === on ? now : on ? [...now, eid] : now.filter((one) => one !== eid))),
   };
 
-  const side = draft.side.toLowerCase() === "sell" ? "sell" : "buy";
+  const side = draftSide(draft);
   const market = ["market", "moo", "moc"].includes(ticket.order_type);
   const equity = cls === "equity";
   const crypto = cls === "crypto";
@@ -561,7 +561,7 @@ export function TicketBody({ chart, paneId, sheet = false }: { chart: string | n
       symbol: draft.symbol,
       ...(spread ? { legs: draft.legs } : { price: draft.price }),
       spot: draft.spot,
-      side,
+      side: draft.side.toLowerCase(),
       ...(spread
         ? { exits: (draft.exits ?? []).map((p) => (p.take === null ? { stop: p.stop } : { take: p.take, stop: p.stop })) }
         : { pairs: draft.pairs.map((p) => (p.take === null ? { stop: p.stop } : { take: p.take, stop: p.stop })) }),

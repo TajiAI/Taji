@@ -578,6 +578,9 @@ export const HDR = 2.5;
 
 type Sent = Pick<BufferAttribute, "array" | "updateRanges" | "addUpdateRange" | "clearUpdateRanges" | "needsUpdate">;
 
+/** The largest volume of `candles`, above 0; not spread into `Math.max`, whose arguments overflow the stack past some 120,000. */
+export const mostTraded = (candles: { v: number }[]): number => candles.reduce((most, { v }) => (v > most ? v : most), 1e-9);
+
 /** `n` values from `start` sent on the next frame. A mesh no frame draws keeps its ranges, so the one a tick repeats is not added again. */
 export function sendPart(data: Sent, start: number, n: number): void {
   const last = data.updateRanges.at(-1);
@@ -2567,7 +2570,7 @@ export async function createRenderer(
   /** Every candle's instances, and each mesh's count. */
   function writeCandles(): void {
     grow(candles.length);
-    most = Math.max(1e-9, ...candles.map((c) => c.v));
+    most = mostTraded(candles);
     candles.forEach((c, at) => write(c, at));
     // A recolour draws again: three 0.186.1 synced instanceColor once per nodeFrame.frameId, which advances only in its
     // animation loop. 0.187 binds the attribute by version (`Instance.js`), so this may be dead; dropping it needs a pixel check.

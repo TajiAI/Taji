@@ -87,6 +87,18 @@ const LEGS = [
   { instrument: "option:AMD261218C00160000", side: "Sell", ratio: 1 },
 ];
 
+test("a spread's button says what its net makes it: a credit sells, a debit buys, whatever its draft's side", () => {
+  try {
+    chooseBook(SCHWAB, "live");
+    const place = (net: object, legs = LEGS, side = "Buy") => rendered(drafted(SCHWAB, { side, legs, net, exits: [] })).match(/class="tk-place (\w+)".*?<span class="w">(\w+)</)?.slice(1);
+    expect([place({ Credit: "0.50" }), place({ Debit: "0.50" })]).toEqual([["sell", "Sell"], ["buy", "Buy"]]);
+    // Off a spread the kernel keeps a net it is sent and orders by the draft's side.
+    expect([place({ Credit: "0.50" }, []), place({ Debit: "0.50" }, [], "Sell")]).toEqual([["buy", "Buy"], ["sell", "Sell"]]);
+  } finally {
+    chooseBook(null, "live");
+  }
+});
+
 test("under all, a draft the router has not placed names the account it sits on: the router not yet answered, or refused", () => {
   try {
     chooseBook("all", "live");

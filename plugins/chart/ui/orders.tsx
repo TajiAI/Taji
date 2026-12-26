@@ -39,7 +39,7 @@ import { Updown } from "@taji/kit/ui/Select";
 import OrderConfirm, { HeldConfirm } from "@taji/kit/trade/Confirm";
 import { refusalLine, said as sentenceOf } from "@taji/kit/trade/refusal";
 import { editAfter } from "@taji/kit/trade/rules";
-import { faced, type DraftNode, type TicketRead } from "@taji/kit/trade/ticket";
+import { draftSide, faced, type DraftNode, type TicketRead } from "@taji/kit/trade/ticket";
 import { fmtPrice, orderTick, orderedItem, units, type Spec } from "@taji/kit/chart/instrument";
 import { useCamera, type Signal } from "./frames";
 import type { Box } from "./layers";
@@ -508,7 +508,7 @@ export default function Orders({
   const awaiting = awaitingLines(parked, item, stagedHere ? ticket.rev : null, last());
   /** The staged draft is what an approval holds. */
   const stagedAwaits = stagedHere && parked.some((row) => row.draft_rev === ticket.rev);
-  const long = stagedHere ? draft.side.toLowerCase() === "buy" : (plan?.side ?? "Buy").toLowerCase() === "buy";
+  const long = stagedHere ? draftSide(draft) === "buy" : (plan?.side ?? "Buy").toLowerCase() === "buy";
   const mine = orders.filter((row) => orderRow(row).symbol === symbol);
   const drawn = unseated(mine, plan?.legs ?? []);
   const working = workingLines(drawn, last());

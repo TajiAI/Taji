@@ -206,7 +206,11 @@ impl Group {
             let leg_filled = filled_of(raw)?.unwrap_or_default();
             filled += leg_filled;
             if let Some(leg_asked) = one.asked {
-                let asked = asked.get_or_insert(leg_asked);
+                // A pair's prices are read just above, so it isn't `FOREIGN_FIXED`.
+                let asked = asked.get_or_insert(Asked {
+                    fixed: None,
+                    ..leg_asked
+                });
                 match stop {
                     Some(px) => asked.stop = Some(px),
                     None => asked.limit = limit,
@@ -713,6 +717,7 @@ pub(super) mod tests {
             assert_eq!(snap.state, "confirmed", "{case}");
             assert!(snap.cancelable, "{case}");
             let asked = snap.asked.expect("asked");
+            assert_eq!(asked.fixed, None, "a pair states its own prices");
             assert_eq!(
                 (asked.qty, asked.limit, asked.stop),
                 (px("10"), Some(px("120")), Some(px("90"))),
