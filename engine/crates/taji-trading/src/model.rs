@@ -5065,14 +5065,18 @@ impl TradingModel {
         placed
     }
 
-    /// A ticket goes out once: refused while an order it already sent may be
-    /// working or has filled, as one whose answer was lost.
+    /// A ticket goes out once: refused while an order it already sent is
+    /// working or has filled, as one whose answer was lost. One that ended
+    /// `Unknown` is the person's to check, and refuses nothing.
     fn sent_once(&self, rev: Uuid) -> Result<(), TradingError> {
         let sent: Vec<Uuid> = (self.sent.lock().unwrap_or_else(|e| e.into_inner()).iter())
             .filter(|(_, sent)| sent.draft_rev == Some(rev))
             .filter_map(|(id, _)| id.parse().ok())
             .collect();
-        match (sent.into_iter()).find(|id| self.order_view(*id).is_some() && !self.dead(*id)) {
+        let known = |id: &Uuid| {
+            (self.order_view(*id)).is_some_and(|o| o.lifecycle.state != OrderState::Unknown)
+        };
+        match (sent.into_iter()).find(|id| known(id) && !self.dead(*id)) {
             Some(id) => Err(TradingError::Refused(format!(
                 "nothing sent: this ticket already went out as order {id}, which may be working or filled; check it with your broker, then change or discard the ticket to send another"
             ))),
@@ -9803,9 +9807,8 @@ impl TradingModel {
                     }
                 }
                 armed = placed.is_ok();
-                if let Err((Some(intent_id), detail)) = placed {
-                    unanswered = Some(TradingError::AmbiguousSubmit { intent_id, detail });
-                }
+                unanswered = (placed.err().map(|(_, err)| err))
+                    .filter(|err| matches!(err, TradingError::AmbiguousSubmit { .. }));
             }
         }
         {
@@ -9933,7 +9936,13 @@ impl TradingModel {
                 Ok(id) => {
                     accepted.insert(id, vec![tranche]);
                 }
-                Err((may_rest, why)) => return (accepted, Some((tranche, may_rest, why))),
+                Err((may_rest, err)) => {
+                    let why = match err {
+                        TradingError::Refused(why) => why,
+                        err => err.to_string(),
+                    };
+                    return (accepted, Some((tranche, may_rest, why)));
+                }
             }
         }
         (accepted, None)
@@ -9953,7 +9962,7 @@ impl TradingModel {
         what: &str,
         id: Uuid,
         cleared: &Clearance,
-    ) -> Result<Uuid, (Option<Uuid>, String)> {
+    ) -> Result<Uuid, (Option<Uuid>, TradingError)> {
         self.record_plan_sent(symbol, id);
         let intent = actor.compose(
             HumanOrder {
@@ -9973,21 +9982,17 @@ impl TradingModel {
             Ok(refused) => {
                 let why = refusal_of(&refused).unwrap_or_default();
                 self.failed(&format!("orders/{id}"), &format!("{what} · {why}"));
-                Err((None, why))
-            }
-            Err(e) if unplaced(&e) => {
-                self.failed(&format!("orders/{id}"), &format!("{what} · {e}"));
-                Err((None, e.to_string()))
+                Err((None, TradingError::Refused(why)))
             }
             Err(e) => {
-                let detail = match e {
-                    TradingError::AmbiguousSubmit { detail, .. } => detail,
-                    e => e.to_string(),
-                };
-                self.refold().await;
-                (self.write().answers).insert(id, format!("UNCONFIRMED · {detail}"));
-                self.say_unanswered(&format!("orders/{id}"), id, &detail);
-                Err((Some(id), detail))
+                if let TradingError::AmbiguousSubmit { detail, .. } = &e {
+                    self.refold().await;
+                    (self.write().answers).insert(id, format!("UNCONFIRMED · {detail}"));
+                    self.say_unanswered(&format!("orders/{id}"), id, detail);
+                } else {
+                    self.failed(&format!("orders/{id}"), &format!("{what} · {e}"));
+                }
+                Err(((!unplaced(&e)).then_some(id), e))
             }
         }
     }
@@ -13336,14 +13341,13 @@ impl TradingModel {
         outcomes.refused.insert(intent_id.to_string());
     }
 
-    /// The venue never answered for order `id`, framed on `tail`: said as
-    /// that, as a refusal would have the person send it again.
+    /// The venue may hold order `id`, framed on `tail`: said as that, as a refusal would have the person send it again.
     fn say_unanswered(&self, tail: &str, id: Uuid, detail: &str) {
         let words = format!(
-            "no answer ({detail}): the order and any exits it carries may be working; check them with your broker before sending another"
+            "not confirmed ({detail}): the order and any exits it carries may be working; check them with your broker before sending another"
         );
         self.framed(tail, &words);
-        self.say_refused(&format!("orders/{id}"), &words, "refused", "not answered");
+        self.say_refused(&format!("orders/{id}"), &words, "refused", "not confirmed");
     }
 
     fn refusal(&self, tail: &str, err: &str, kind: &str) {
@@ -24835,6 +24839,7 @@ mod tests {
             "a plain order",
             "a venue taking no order",
             "a venue holding no group",
+            "a venue refusing the sign-in",
         ] {
             let bracket = case != "a plain order";
             let dir = tempfile::tempdir().unwrap();
@@ -24846,7 +24851,15 @@ mod tests {
             let model = if case == "a venue holding no group" {
                 stopped_draft(dir.path(), 1, pairs).await
             } else {
-                let model = refusing_place_model(dir.path()).await;
+                let model = if case == "a venue refusing the sign-in" {
+                    let (_, gate, ops) =
+                        crate::arms::Refusing::gated_over(crate::arms::Refuses::Nothing);
+                    let auth = taji_brokerage::error::BrokerageError::Auth("sign in again".into());
+                    *gate.next_place.lock().unwrap() = Some((false, auth));
+                    launch(dir.path(), &ops).await
+                } else {
+                    refusing_place_model(dir.path()).await
+                };
                 let mut draft = draft();
                 draft.session = Some(EquitySession::Regular);
                 draft.pairs = pairs;
@@ -24872,7 +24885,11 @@ mod tests {
                     .starts_with(&format!("trading/{ACCOUNT}/orders/")),
                 "{case}: {frames:?}"
             );
-            if bracket {
+            assert!(
+                !frames[0].1.contains("may be working"),
+                "{case}: {frames:?}"
+            );
+            if bracket && case != "a venue refusing the sign-in" {
                 let again = model.place(false).await.expect_err(case).to_string();
                 assert!(!again.contains("already went out"), "{case}: {again}");
             }
@@ -24881,11 +24898,16 @@ mod tests {
 
     /// An entry the venue took and never answered is said to be unanswered, not
     /// refused, and its ticket sends no second one once the venue lists the
-    /// first. A changed ticket is a new one.
+    /// first. A changed ticket is a new one, and a ticket whose order Taji gave
+    /// up looking for goes unchanged, its exits with it.
     #[tokio::test]
     async fn a_ticket_whose_entry_got_no_answer_goes_out_once() {
-        for case in ["a bracket", "a plan armed over a ticket"] {
-            let bracket = case == "a bracket";
+        for (case, bracket, listed_after) in [
+            ("a bracket", true, true),
+            ("a plan armed over a ticket", false, true),
+            ("a bracket given up on", true, false),
+            ("a plan whose entry was given up on", false, false),
+        ] {
             let dir = tempfile::tempdir().unwrap();
             let (sim, gate, ops) = crate::arms::Refusing::gated_over(crate::arms::Refuses::Nothing);
             let mut model = launch(dir.path(), &ops).await;
@@ -24920,7 +24942,7 @@ mod tests {
                     .len()
             };
             let timed_out = taji_brokerage::error::BrokerageError::Network("timed out".into());
-            *gate.next_place.lock().unwrap() = Some((true, timed_out));
+            *gate.next_place.lock().unwrap() = Some((listed_after, timed_out));
 
             let lost = send().await.expect_err(case);
 
@@ -24932,9 +24954,26 @@ mod tests {
                 .filter(|row| row["kind"] == "refused")
                 .map(|row| picked(row, &["title", "order"]))
                 .collect();
-            let want = json!({"title": "Limit order not answered on AMD",
+            let want = json!({"title": "Limit order not confirmed on AMD",
                 "order": intent_id.to_string()});
             assert_eq!(said, [want], "{case}: {rows:?}");
+            if !listed_after {
+                let ended = stadium::event::EventKind::OrderTerminated {
+                    intent_id,
+                    order_id: intent_id.to_string(),
+                    state: stadium::event::TerminalState::Unknown,
+                    terminal_source: stadium::event::TerminalSource::ReconcilerLostIntent,
+                    broker: "sim".into(),
+                    why: None,
+                };
+                journal_all(&model, model.root.journal(), vec![ended]).await;
+                model.settle().await;
+                send().await.expect(case);
+                assert_eq!(listed().await, 1, "{case}: sent again");
+                let last = gate.sent.lock().unwrap().last().map(|k| k.tranches().len());
+                assert_eq!(last, Some(1), "{case}: its exits go too");
+                continue;
+            }
             model.pass().await;
             assert_eq!(listed().await, 1, "{case}: the venue took it");
 

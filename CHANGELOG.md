@@ -2,15 +2,22 @@
 
 Every release of Taji, newest first, in the [Common Changelog](https://common-changelog.org) format with a Security group, and a Known limits group where a release ships with any. From 0.5.1, each release is a signed tag, and its GitHub release carries the same text; the versions before it predate this repository and have no public tag. While the version is 0.x any release may break a client: each entry names the wire and plugin-contract versions it ships, and `docs/reference/compatibility.md` says what a change in those breaks.
 
-## Unreleased
+## [0.5.7] - 2026-12-25
+
+Two order fixes, two study fixes and one for Coinbase since 0.5.6. The wire stays at 0.12.0 and the plugin contract at 0.4.0.
 
 ### Fixed
 
-- When your broker never answers for an order (a timeout, a dropped connection), Taji says so and names the order, where it said the order was rejected. A bracket's ticket, or a ticket with a plan armed over it, no longer sends a second entry while the first may be working: check it with your broker, and change the ticket to send another.
+- When your broker never answers for an order (a timeout, a dropped connection), Taji says the order isn't confirmed and may be working, where it said the order was rejected. A bracket's ticket, or a ticket with a plan armed over it, no longer sends a second entry once Taji finds the first working or filled.
 - A ticket keeps the size you typed when Taji restarts. It came back at the default size, so 3 shares could read 100.
 - Coinbase's trades reach a chart, the tape and a stop Taji holds oldest first. The socket lists a message's trades newest first, so for a moment the last price could be the oldest of them.
 - A study that asks whether price reaches a level (a prior close, a gamma wall, a fixed price), or moves more than a figure from each event's own row, works out "usual" from that event's own distance or figure. It compared each event with days when the level stood nowhere near, so ordinary results could read "more often than usual". Counts of what happened were right, and so were studies of plain up or down moves. Run those studies again; ones you kept correct themselves at their next update.
 - A study enters on a report from before the open that same morning, where the source states only its date and "before the open", as Yahoo does. It entered a day late, so a study of what follows earnings, gaps included, missed the morning the news moved. Run those studies again. Returns measured from the close before the report were right.
+
+### Known limits
+
+- [0.5.6's known limits](https://github.com/TajiAI/Taji/releases/tag/v0.5.6) still hold, but for what it says of an order whose answer is lost. Taji now says that order isn't confirmed.
+- An entry with no answer has no stop or target you can count on: Taji draws them if it finds the entry filled, and arms none. Where Taji does not find the order within about a minute, it stops looking and the ticket can be sent again: check the order and its exits with your broker before you do. At Schwab, Robinhood and TradeStation Taji cannot find one by reference.
 
 ## [0.5.6] - 2026-12-25
 
