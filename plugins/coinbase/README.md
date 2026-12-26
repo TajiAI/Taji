@@ -34,6 +34,10 @@ cargo test -p taji-coinbase --test live -- --ignored --test-threads=1 --nocaptur
 
 No print sat at the mid. `BUY` prints below the mid and `SELL` above it, so `side` is the maker's: a print's aggressor is the side opposite it (`BUY` is a taker sell). The minority in each row is, by inference and not measured, the book moving between the print and its message, which batches 250 ms of prints (P).
 
+### Trade order
+
+The socket's `market_trades` lists a message's trades newest first, as the REST prints are: on 2026-12-25, 49 of 49 BTC-USD messages with more than one trade did, and in 30 of them the last one listed was not at the newest price. The source sends a message's trades oldest first, by `trade_id`, so the last one sent is the last price.
+
 ### Trade history reach
 
 The source reads a pair's past `trades` over a span off these REST prints, oldest first: at most 10,000 prints a read, answered `clamped` past that so the hub asks the rest; at most 6 requests a second, a 429 waited out 1 s; and a span ending within 6 s of now waits until 6 s past its end, at most 7 s, since the answer is cached 5 s. What the prints give, measured 2026-12-15 about 02:45 UTC for BTC-USD, so 2 h 45 min after 00:00 UTC, where the `session` anchor of a spot coin starts:
