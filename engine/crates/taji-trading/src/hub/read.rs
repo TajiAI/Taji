@@ -489,15 +489,18 @@ impl Hub {
     }
 
     /// A store-only miss of `ask`: `fetch_first` over the span the store
-    /// lacks where the first provider [`Hub::source`] names keeps it as a
-    /// range, so a replay's round is a miss, never no rows; else `NotServed`.
+    /// lacks, off the first provider [`Hub::source`] names that keeps it as a
+    /// range (a now-only one ahead of it holds no past), so a replay's round
+    /// is a miss, never no rows; else `NotServed`.
     fn unheld(&self, g: &Get, ask: &Unit, policy: &Policy) -> ProductRefusal {
         let now = taji_types::clock::now().as_second();
         let gap = self
             .source(g, products::Span::History, ask.class, policy)
             .ok()
-            .and_then(|order| order.first().copied())
-            .filter(|provider| products::kept(ask, *provider) == products::Kept::Range)
+            .and_then(|order| {
+                (order.into_iter())
+                    .find(|provider| products::kept(ask, *provider) == products::Kept::Range)
+            })
             .and_then(|provider| {
                 Some((
                     provider,

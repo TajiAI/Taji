@@ -20998,6 +20998,45 @@ fn a_cursor_page_is_cut_at_its_first_pages_clock() {
     assert!(fresh_ids.contains(&Some("late".into())), "{fresh_ids:?}");
 }
 
+/// A past news span the store lacks, with Robinhood's window on, is a
+/// `fetch_first` off Alpaca, though Robinhood, whose feed is now-only, ranks
+/// first; pinned to Robinhood, nothing can fetch it.
+#[test]
+fn a_held_news_miss_passes_over_a_now_only_provider_for_one_with_history() {
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    let (_tmp, store) = store();
+    let hub = stored_hub(&runtime, &store);
+    let (alpaca, robinhood) = (taji_alpaca::provider(), taji_robinhood::provider());
+    *lock(&hub.wanted) = vec![robinhood, alpaca];
+    let news = (D0, D0 + DAY);
+    let g = span_get(DataProduct::News, InstrumentClass::Equity, &[SYMBOL], news);
+    let policy = Policy::default();
+    let order = (hub.source(
+        &g,
+        products::Span::History,
+        InstrumentClass::Equity,
+        &policy,
+    ))
+    .expect("both");
+    assert_eq!(order, [robinhood, alpaca]);
+    let miss = |provider| {
+        let held = Policy {
+            store_only: true,
+            provider,
+            ..Policy::default()
+        };
+        sole_part(hub.fetch_cut(&g, &held).block()).expect_err("an unheld span")
+    };
+    let refused = miss(None);
+    assert!(
+        matches!(&refused, ReadError::FetchFirst { provider, from, to, .. }
+            if (*provider, *from, *to) == (alpaca, news.0, news.1)),
+        "{refused:?}"
+    );
+    let pinned = miss(Some(robinhood));
+    assert!(matches!(pinned, ReadError::NotServed { .. }), "{pinned:?}");
+}
+
 /// A `store_only` 4m read to now over minutes held to 13:47: the 13:46 bucket
 /// is the forming bar while it runs, and no bar once now is past it (its
 /// held reach ends inside it).
