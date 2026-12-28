@@ -8,6 +8,8 @@ Every release of Taji, newest first, in the [Common Changelog](https://common-ch
 
 - On a phone, a short one too, the alert window fits the screen in every view, **Create**, **Apply** and **Remove** in reach, and what doesn't fit scrolls; it stood wider and higher than the screen, so no alert could be saved there, and one with a long message could not be removed.
 
+- The computer no longer falls asleep from idling while an order is working whose stop or take profit Taji sends itself once it fills, and quitting Taji names each one: `MSTR stop 138 on Paper, once its order fills`. Until the order filled, neither knew of it, so an order that filled on a sleeping computer had no stop until it woke. A closed lid still puts it to sleep.
+
 ## [0.5.8] - 2026-12-26
 
 Four small fixes since 0.5.7. What Taji sends to a broker is unchanged. The wire stays at 0.12.0 and the plugin contract at 0.4.0.

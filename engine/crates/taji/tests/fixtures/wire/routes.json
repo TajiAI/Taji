@@ -19149,7 +19149,7 @@
       "summary": "200 `EventLog`"
     },
     {
-      "doc": "200 `Running`, `{running, held}` — what Quit would stop: `running` each plugin's busy items (`Frame::Busy`), each `<id>: ` first, `held` one line per exit, held order and walking chase Taji works itself (`TradingRoot::holding`), each on its account's alias; each `[]` with none. Framed `changed busy` when a plugin's busy items move or it clears them, a Desk is deleted, or `trading/exits` or an account's `orders` frames",
+      "doc": "200 `Running`, `{running, held}` — what Quit would stop: `running` each plugin's busy items (`Frame::Busy`), each `<id>: ` first, `held` one line per exit, exit an order goes with that Taji sends once it fills, held order and walking chase Taji works itself (`TradingRoot::holding`), each on its account's alias; each `[]` with none. Framed `changed busy` when a plugin's busy items move or it clears them, a Desk is deleted, or `trading/exits` or an account's `orders` frames",
       "effect": "read",
       "method": "GET",
       "refusals": [],

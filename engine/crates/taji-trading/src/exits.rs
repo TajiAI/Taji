@@ -8,7 +8,8 @@
 //! journal and the FSM see it as any order), `<state dir>/exits.json` so a
 //! relaunch re-holds what is owed, and a frame on `trading/exits` for every
 //! outcome. Nothing here reads a desk, a pane or the window. While a level, an
-//! activation or a spread tranche is watched the kernel holds one assertion
+//! activation or a spread tranche is watched, or an entry can fill whose exits
+//! are to be held here ([`Exits::await_exits`]), the kernel holds one assertion
 //! against idle sleep ([`Awake`]), window or none.
 //!
 //! A level is judged on each update of its feed as it arrives ([`feed_of`]):
@@ -209,6 +210,9 @@ type Key = (String, String);
 /// `(account, symbol)`: the position one binding is held over.
 type Item = (String, String);
 
+/// [`Exits::awaited`].
+type Awaited = BTreeMap<Item, (u64, Vec<ExitLevel>)>;
+
 /// `(feed symbol, product)`: one live-only hub stream levels are judged on.
 pub(crate) type StreamKey = (Subject, DataProduct);
 
@@ -347,8 +351,14 @@ pub struct Exits {
     /// Wakes the one task that ends activations at their time in force
     /// ([`Self::spawn_wake`]).
     wake: Arc<tokio::sync::Notify>,
+    /// The exits each entry that can still fill goes with that Taji will send,
+    /// by account and item, beside the turn they were read in
+    /// ([`Self::await_exits`]); locked after `held` and `spreads`.
+    awaited: Mutex<Awaited>,
+    /// The turns given out ([`Self::turn`]).
+    turns: std::sync::atomic::AtomicU64,
     /// The assertion that keeps this computer from idle sleep while anything
-    /// is held ([`Self::keep_awake`]); locked last.
+    /// is held or awaited ([`Self::keep_awake`]); locked last.
     awake: Mutex<Awake>,
     /// A test's gate between an activation's pass and its place.
     #[cfg(test)]
@@ -838,6 +848,8 @@ impl Exits {
             screened: Mutex::default(),
             unchecked: Mutex::default(),
             streams: Mutex::default(),
+            awaited: Mutex::default(),
+            turns: std::sync::atomic::AtomicU64::default(),
             awake: Mutex::new(if cfg!(test) {
                 Awake::none(WHY, "-i")
             } else {
@@ -3779,21 +3791,61 @@ impl Exits {
 
     /// Holds the idle-sleep assertion while [`holding`] names anything, and
     /// drops it when it names nothing. Called with every save, so the set it
-    /// reads is the one just written.
+    /// reads is the one just written, and as what is awaited changes.
     fn keep_awake(&self, held: &BTreeMap<String, Held>, spreads: &HashMap<Uuid, Spread>) {
-        let watched = !holding(held, spreads, &str::to_string).is_empty();
-        self.awake.lock().expect("never poisoned").set(watched);
+        let awaited = self.awaited();
+        let watched = !holding(held, spreads, &awaited, &str::to_string).is_empty();
+        let mut awake = self.awake.lock().expect("never poisoned");
+        awake.set(watched && !self.quiet());
+    }
+
+    fn awaited(&self) -> std::sync::MutexGuard<'_, Awaited> {
+        self.awaited
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A turn, taken before reading what [`Self::await_exits`] is then told.
+    pub(crate) fn turn(&self) -> u64 {
+        (self.turns).fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// `levels` is what the entry on `account`'s `symbol` goes with that Taji
+    /// sends once it fills, as read in `turn`; empty once there is none. One
+    /// read in an earlier turn than the last told is dropped.
+    pub(crate) fn await_exits(
+        &self,
+        account: &str,
+        symbol: &str,
+        turn: u64,
+        levels: Vec<ExitLevel>,
+    ) {
+        {
+            let mut awaited = self.awaited();
+            let item = (account.to_string(), symbol.to_string());
+            let told = awaited.entry(item).or_default();
+            if told.0 > turn {
+                return;
+            }
+            let same = told.1 == levels;
+            *told = (turn, levels);
+            if same {
+                return;
+            }
+        }
+        self.keep_awake(&self.lock(), &self.spreads());
+        self.changed();
     }
 
     /// What Taji watches itself and stops watching while it is closed,
     /// [`holding`]'s lines, `alias` naming each account.
     pub fn holding(&self, alias: &dyn Fn(&str) -> String) -> Vec<String> {
         let held = self.lock();
-        holding(&held, &self.spreads(), alias)
+        holding(&held, &self.spreads(), &self.awaited(), alias)
     }
 
     #[cfg(all(test, unix))]
-    fn keep_awake_with(&self, program: &Path) {
+    pub(crate) fn keep_awake_with(&self, program: &Path) {
         (self.awake.lock().expect("never poisoned")).set_program(program);
     }
 
@@ -4931,21 +4983,24 @@ fn unconditioned(mut kind: OrderKind) -> OrderKind {
 /// One line per thing Taji watches itself, `alias` naming its account: each
 /// level not suspended, `<symbol> <leg> [<on> ]<level> on <account>`; each
 /// activation not suspended, `<symbol> held order on <account>`; each spread
-/// tranche supervised, `<root> stop <stop> on <account>`.
+/// tranche supervised, `<root> stop <stop> on <account>`; each exit awaited, a
+/// level's line and `, once its order fills`.
 fn holding(
     held: &BTreeMap<String, Held>,
     spreads: &HashMap<Uuid, Spread>,
+    awaited: &Awaited,
     alias: &dyn Fn(&str) -> String,
 ) -> Vec<String> {
+    let said = |symbol: &str, exit: &ExitLevel, account: &str| {
+        let on = (exit.on.as_ref()).map_or(String::new(), |on| format!("{} ", on.symbol));
+        let (leg, level) = (exit.leg.word(), exit.level);
+        format!("{symbol} {leg} {on}{level} on {}", alias(account))
+    };
     let mut lines = Vec::new();
     for (symbol, entry) in held {
         for ((account, _), (_, levels, _)) in &entry.owners {
             for h in levels.iter().filter(|h| h.suspended.is_none()) {
-                let on =
-                    (h.level.on.as_ref()).map_or(String::new(), |on| format!("{} ", on.symbol));
-                let leg = ExitLevel::from(&h.level).leg.word();
-                let level = h.level.level;
-                lines.push(format!("{symbol} {leg} {on}{level} on {}", alias(account)));
+                lines.push(said(symbol, &(&h.level).into(), account));
             }
         }
         for a in entry.activations.values().filter(|a| a.suspended.is_none()) {
@@ -4966,6 +5021,14 @@ fn holding(
                 "{root} stop {} on {}",
                 row.stop,
                 alias(&spread.account)
+            ));
+        }
+    }
+    for ((account, symbol), (_, exits)) in awaited {
+        for exit in exits {
+            lines.push(format!(
+                "{}, once its order fills",
+                said(symbol, exit, account)
             ));
         }
     }
@@ -5091,7 +5154,7 @@ pub struct ExitOwner {
 }
 
 /// A price level Taji watches and the order it sends when reached.
-#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+#[derive(Debug, PartialEq, serde::Serialize, schemars::JsonSchema)]
 pub struct ExitLevel {
     /// The id of the exit pair the level belongs to.
     pub tranche: String,
@@ -10444,77 +10507,9 @@ mod tests {
         assert_eq!(exits_sent(&root, "SIM").len(), 1, "never short");
     }
 
-    /// A stand-in for `caffeinate` or `systemd-inhibit` that records its
-    /// arguments and pid, then waits.
-    #[cfg(unix)]
-    fn fake_caffeinate(dir: &Path) -> PathBuf {
-        let program = dir.join("caffeinate");
-        let script = format!(
-            "#!/bin/sh\necho \"$@\" > {0}/args\necho $$ > {0}/pid\nexec sleep 60\n",
-            dir.display()
-        );
-        taji_plugin::script::write_script(&program, &script);
-        program
-    }
-
-    #[cfg(unix)]
-    fn alive(pid: &str) -> bool {
-        std::process::Command::new("kill")
-            .args(["-0", pid])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .unwrap()
-            .success()
-    }
-
-    /// The kernel keeps the computer from idle sleep while it holds a level,
-    /// with no window: `-i` (Linux: idle and sleep), tied to this process,
-    /// taken on the first hold and dropped when the last is released.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_held_level_keeps_the_computer_awake_until_released() {
-        let dir = tempfile::tempdir().unwrap();
-        let scratch = tempfile::tempdir().unwrap();
-        let vendor = FakeStream::new();
-        let root = root(dir.path(), &["SIM"], &vendor).await;
-        let exits = root.exits();
-        exits.keep_awake_with(&fake_caffeinate(scratch.path()));
-        hold_shares(&root, "SIM", 1).await;
-        assert!(!scratch.path().join("args").exists(), "nothing held yet");
-
-        exits
-            .hold(
-                "SIM",
-                "AMD",
-                vec![stop(95)],
-                Bind::Fresh(OrderSource::Human),
-            )
-            .expect("the feed opens");
-        settle("the assertion is taken", || {
-            std::fs::read_to_string(scratch.path().join("pid")).is_ok_and(|pid| !pid.is_empty())
-        })
-        .await;
-        let args = std::fs::read_to_string(scratch.path().join("args")).unwrap();
-        let me = std::process::id();
-        #[cfg(target_os = "linux")]
-        let want = format!(
-            "--what=idle:sleep --who=Taji --why={WHY} --mode=block tail --pid={me} -f /dev/null"
-        );
-        #[cfg(not(target_os = "linux"))]
-        let want = format!("-i -w {me}");
-        assert_eq!(args.trim(), want);
-        let pid = std::fs::read_to_string(scratch.path().join("pid"))
-            .unwrap()
-            .trim()
-            .to_string();
-        assert!(alive(&pid), "held while the level is");
-
-        exits.release("SIM", &OrderSource::Human, "AMD");
-        assert!(!alive(&pid), "dropped with the last level");
-    }
-
-    /// What Quit names as stopping with Taji: each level held, on its
-    /// account's alias; nothing once released.
+    /// What Quit names as stopping with Taji: each level held and each exit an
+    /// order still to fill goes with, on its account's alias; nothing once
+    /// released.
     #[tokio::test]
     async fn holding_names_each_level_on_its_alias() {
         let dir = tempfile::tempdir().unwrap();
@@ -10535,6 +10530,20 @@ mod tests {
             ["AMD stop 95 on SIM-main", "AMD take 120 on SIM-main"]
         );
 
+        // One read before it is told late, and says nothing.
+        let (late, turn) = (exits.turn(), exits.turn());
+        exits.await_exits("SIM", "MSTR", turn, vec![(&stop(138)).into()]);
+        exits.await_exits("SIM", "MSTR", late, vec![]);
+        assert_eq!(
+            root.holding(&alias),
+            [
+                "AMD stop 95 on SIM-main",
+                "AMD take 120 on SIM-main",
+                "MSTR stop 138 on SIM-main, once its order fills"
+            ]
+        );
+
+        exits.await_exits("SIM", "MSTR", exits.turn(), vec![]);
         exits.release("SIM", &OrderSource::Human, "AMD");
         assert!(root.holding(&alias).is_empty());
     }

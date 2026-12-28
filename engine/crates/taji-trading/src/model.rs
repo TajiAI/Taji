@@ -4211,6 +4211,7 @@ impl TradingModel {
         model.resume_sent();
         model.drop_orphaned_plans();
         model.name_unwatched();
+        model.await_every_exit();
         root.marks().sync();
         model.fold_outcomes(false);
         model
@@ -11993,6 +11994,7 @@ impl TradingModel {
         self.hold_filled_entries();
         self.drop_orphaned_plans();
         self.open_seeded_plans();
+        self.await_every_exit();
         self.say_lost_legs();
         self.land_cancelling();
         self.fold_outcomes(true);
@@ -13320,7 +13322,56 @@ impl TradingModel {
             }
         }
         self.save_plan(&item.key());
+        self.await_exits(&item.key());
         self.changed(&Plan::tail(item));
+    }
+
+    /// Tells the exits what `symbol`'s entry goes with that Taji sends once it
+    /// fills: what keeps the computer awake meanwhile, and what Quit names.
+    fn await_exits(&self, symbol: &str) {
+        let exits = self.root.exits();
+        let turn = exits.turn();
+        exits.await_exits(&self.account, symbol, turn, self.awaited_exits(symbol));
+    }
+
+    /// [`Self::await_exits`] of every plan: an entry's end or its last fill
+    /// moves no plan.
+    fn await_every_exit(&self) {
+        let symbols: Vec<String> = self.read_state().plans.keys().cloned().collect();
+        for symbol in symbols {
+            self.await_exits(&symbol);
+        }
+    }
+
+    /// The levels of `symbol`'s armed plan no venue holds, while its entry can
+    /// still fill.
+    fn awaited_exits(&self, symbol: &str) -> Vec<crate::exits::ExitLevel> {
+        let Some(plan) = (self.plan(symbol))
+            .filter(|plan| plan.armed && matches!(plan.plan.anchor, PlanAnchor::Order { .. }))
+        else {
+            return Vec::new();
+        };
+        let entries: Vec<Uuid> = (self.read_state().plans.get(symbol))
+            .map(|managed| managed.orders.keys().copied().collect())
+            .unwrap_or_default();
+        let fills = entries.into_iter().any(|id| {
+            (self.order_view(id)).is_some_and(|view| line_state(&view.lifecycle).is_some())
+        });
+        if !fills {
+            return Vec::new();
+        }
+        let legs = self.legs_of(&plan);
+        let ours = |level: &SupervisedLevel| {
+            legs.iter().any(|leg| {
+                leg.state == LineState::Supervised
+                    && leg.tranche == level.tranche_id
+                    && leg.leg == level.leg
+            })
+        };
+        let levels = supervisor::levels(&plan.plan, &plan.split);
+        (levels.iter().filter(|level| ours(level)))
+            .map(Into::into)
+            .collect()
     }
 
     /// An act refused, framed `failed` and said `refused` on `outcomes`.
@@ -21799,24 +21850,34 @@ mod tests {
         Arc<dyn ExecutionOps>,
     ) {
         let (sim, ops) = crate::arms::Refusing::arm(refuses);
+        let journal = Arc::new(crate::journal::NotifyingJournal::in_memory());
+        let root = fed_root(dir, &ops, &journal).await;
+        let model = TradingModel::boot(&root, ACCOUNT);
+        model.mark("AMD", SPOT, taji_types::clock::now());
+        (model, sim, ops)
+    }
+
+    /// [`fed_sim`]'s root, over `ops` and what `journal` holds.
+    async fn fed_root(
+        dir: &std::path::Path,
+        ops: &Arc<dyn ExecutionOps>,
+        journal: &Arc<crate::journal::NotifyingJournal>,
+    ) -> Arc<TradingRoot> {
         let config = TradingConfig {
             carry: Some(crate::config::Carry::hub(crate::hub::tests::hub_over(
                 crate::hub::tests::FakeStream::new(),
             ))),
             ..config(dir)
         };
-        let root = TradingRoot::boot_with(
+        TradingRoot::boot_with(
             &config,
             BTreeMap::from([(ACCOUNT.to_string(), ops.clone())]),
             BTreeMap::new(),
             BTreeMap::new(),
-            Arc::new(crate::journal::NotifyingJournal::in_memory()),
+            journal.clone(),
         )
         .await
-        .expect("the double boots");
-        let model = TradingModel::boot(&root, ACCOUNT);
-        model.mark("AMD", SPOT, taji_types::clock::now());
-        (model, sim, ops)
+        .expect("the double boots")
     }
 
     /// A plan of `pairs` over a staged GTC limit for `qty` AMD shares on
@@ -22032,6 +22093,183 @@ mod tests {
         })
     }
 
+    /// A stand-in for `caffeinate` or `systemd-inhibit` that records its
+    /// arguments and pid, then waits.
+    #[cfg(unix)]
+    fn fake_caffeinate(dir: &std::path::Path) -> std::path::PathBuf {
+        let program = dir.join("caffeinate");
+        let script = format!(
+            "#!/bin/sh\necho \"$@\" > {0}/args\necho $$ > {0}/pid\nexec sleep 60\n",
+            dir.display()
+        );
+        taji_plugin::script::write_script(&program, &script);
+        program
+    }
+
+    #[cfg(unix)]
+    fn alive(pid: &str) -> bool {
+        std::process::Command::new("kill")
+            .args(["-0", pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    /// The kernel keeps the computer from idle sleep, with no window, while it
+    /// watches a level or an entry can fill whose stop it will send: `-i`
+    /// (Linux: idle and sleep), tied to this process, taken with the first and
+    /// dropped with the last, however each ends, and taken again at a launch.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_watch_keeps_the_computer_awake_until_it_ends() {
+        use stadium::event::{EventKind, TerminalSource, TerminalState};
+        enum End {
+            /// No order: a level held, then released.
+            Released,
+            Cancelled,
+            /// The venue ends it.
+            Ended(TerminalState),
+            Disarmed,
+            /// One of its two pairs goes, its shares the other's; then disarmed.
+            Dropped,
+            /// It fills whole, its levels held from then; then disarmed.
+            Filled,
+            /// Taji starts again under it; then cancelled.
+            Relaunched,
+        }
+        const ONCE: &str = ", once its order fills";
+        let scratch = tempfile::tempdir().unwrap();
+        let program = fake_caffeinate(scratch.path());
+        let read = |name: &str| {
+            let said = std::fs::read_to_string(scratch.path().join(name)).unwrap_or_default();
+            said.trim().to_string()
+        };
+        let awake = || !read("pid").is_empty() && alive(&read("pid"));
+        let taken = async |case: &str| {
+            until_async(&format!("{case}: the assertion is taken"), awake).await;
+        };
+        let mut wrong: Vec<String> = Vec::new();
+        for (case, end) in [
+            ("a level released", End::Released),
+            ("its order cancelled", End::Cancelled),
+            (
+                "its order cancelled by the venue",
+                End::Ended(TerminalState::Canceled),
+            ),
+            ("its order rejected", End::Ended(TerminalState::Rejected)),
+            ("its order expired", End::Ended(TerminalState::Expired)),
+            ("its plan disarmed", End::Disarmed),
+            ("a pair taken off", End::Dropped),
+            ("its order filled", End::Filled),
+            ("a launch under it", End::Relaunched),
+        ] {
+            let _ = std::fs::remove_file(scratch.path().join("pid"));
+            let dir = tempfile::tempdir().unwrap();
+            let (sim, ops) = crate::arms::Refusing::arm(crate::arms::Refuses::NoPairs);
+            let journal = Arc::new(crate::journal::NotifyingJournal::in_memory());
+            let boot = async || {
+                let root = fed_root(dir.path(), &ops, &journal).await;
+                root.exits().keep_awake_with(&program);
+                let model = TradingModel::boot(&root, ACCOUNT);
+                model.mark("AMD", SPOT, taji_types::clock::now());
+                model
+            };
+            let mut model = boot().await;
+            let named = |model: &TradingModel| {
+                let lines = model.root.holding(&str::to_string);
+                let once = lines.iter().filter(|line| line.ends_with(ONCE)).count();
+                (lines.len() - once, once)
+            };
+            if matches!(end, End::Released) {
+                let level = SupervisedLevel {
+                    tranche_id: "run".into(),
+                    leg: Leg::Stop,
+                    side: Side::Sell,
+                    qty: Decimal::ONE,
+                    level: d(95, 0),
+                    direction: taji_brokerage::supervisor::TriggerDirection::AtOrBelow,
+                    on: None,
+                };
+                (model.root.exits())
+                    .hold(ACCOUNT, "AMD", vec![level], Bind::Fresh(OrderSource::Human))
+                    .expect("the feed opens");
+                taken(case).await;
+                let me = std::process::id();
+                #[cfg(target_os = "linux")]
+                let want = format!(
+                    "--what=idle:sleep --who=Taji --why=Taji holds an exit --mode=block tail --pid={me} -f /dev/null"
+                );
+                #[cfg(not(target_os = "linux"))]
+                let want = format!("-i -w {me}");
+                assert_eq!(read("args"), want);
+                model
+                    .root
+                    .exits()
+                    .release(ACCOUNT, &OrderSource::Human, "AMD");
+            } else {
+                let takes: &[Decimal] = match end {
+                    End::Dropped => &[d(22000, 2), d(23000, 2)],
+                    _ => &[d(22000, 2)],
+                };
+                let pairs = ladder(d(20000, 2), takes, false);
+                let entry = arm_entry(&model, 10, &pairs).await;
+                let all = 2 * takes.len();
+                if named(&model) != (0, all) {
+                    wrong.push(format!("{case}, resting: {:?}", named(&model)));
+                    continue;
+                }
+                taken(case).await;
+                match end {
+                    End::Released => unreachable!(),
+                    End::Cancelled => model.cancel(entry).await.expect("cancelled"),
+                    End::Ended(state) => {
+                        let ended = EventKind::OrderTerminated {
+                            intent_id: entry,
+                            order_id: venue_id(&model, entry),
+                            state,
+                            terminal_source: TerminalSource::BrokerWire,
+                            broker: "first".to_string(),
+                            why: None,
+                        };
+                        journal_all(&model, &journal, vec![ended]).await;
+                        model.settle().await;
+                    }
+                    End::Disarmed => model.disarm_plan("AMD").await.expect("disarmed"),
+                    End::Dropped => {
+                        assert!(model.drop_plan_leg("AMD", "tp2", Leg::Stop).await, "{case}");
+                        if named(&model) != (0, 2) || !awake() {
+                            wrong.push(format!("{case}, one left: {:?}", named(&model)));
+                        }
+                        model.disarm_plan("AMD").await.expect("disarmed");
+                    }
+                    End::Filled => {
+                        fill_entry(&model, &sim, &ops, entry).await;
+                        if named(&model) != (2, 0) || !awake() {
+                            wrong.push(format!("{case}, held: {:?}", named(&model)));
+                        }
+                        model.disarm_plan("AMD").await.expect("disarmed");
+                    }
+                    End::Relaunched => {
+                        drop(model);
+                        let _ = std::fs::remove_file(scratch.path().join("pid"));
+                        model = boot().await;
+                        if named(&model) != (0, 2) {
+                            wrong.push(format!("{case}, back: {:?}", named(&model)));
+                            continue;
+                        }
+                        taken(case).await;
+                        model.cancel(entry).await.expect("cancelled");
+                    }
+                }
+            }
+            if named(&model) != (0, 0) || awake() {
+                wrong.push(format!("{case}, ended: {:?}", named(&model)));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
     /// A venue that rests no pair leaves every leg Taji's, over the shares each
     /// fill brings and never more: one that holds no pair at all, and one with
     /// the pair construct but no cancel-on-fill, which rests only a standalone
@@ -22077,6 +22315,13 @@ mod tests {
                 plan.split
             );
             let at_venue = venue_id(&model, entry);
+            // Over the whole order until all of it has filled, whatever has.
+            let once = |when: &str, want: usize| {
+                let named = model.root.holding(&str::to_string);
+                let once = (named.iter()).filter(|line| line.ends_with(", once its order fills"));
+                assert_eq!(once.count(), want, "{case}, {when}: {named:?}");
+            };
+            once("before the fill", 2);
             let check = async |filled: i64| {
                 assert_eq!(
                     taji_legs(&model),
@@ -22111,11 +22356,13 @@ mod tests {
                     view.lifecycle.state
                 );
                 check(4).await;
+                once("after 4 of 10", 2);
             }
 
             fill_entry(&model, &sim, &ops, entry).await;
 
             check(10).await;
+            once("after all 10", 0);
         }
     }
 
