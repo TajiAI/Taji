@@ -21,6 +21,7 @@ Four small changes since 0.5.8. What Taji sends to a broker is unchanged. The wi
 - [0.5.8's known limits](https://github.com/TajiAI/Taji/releases/tag/v0.5.8) still hold.
 - An order whose stop or take profit Taji sends itself is taken even when no linked source streams live trades of that stock. Once it fills, the shares have no stop, and Taji says so only then. Before you rely on such a stop, link a source with live trades, and check the position's stop after the fill.
 - In the order ticket, a price Taji refuses can leave the digits before it in the order: a stop typed as 66.93 and refused can stay at 66.00. Buy is held while the refusal shows, but a ticket closed then opens again on that price with Buy ready. Read each price before you send a ticket you opened again.
+- A backtest that names no provider for its news, and asks for the start and count of an earlier live read, gets the news that read saved, and doesn't say that later news is missing.
 
 ## [0.5.8] - 2026-12-26
 
