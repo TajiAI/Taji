@@ -62,7 +62,7 @@ Each chat starts in an empty directory, without your settings, MCP servers or pl
   - connecting or disconnecting an agent app (`agent/{detect,connect,disconnect}`) and an account's `approve`;
   - a `ui/settings/set` of `taji.trading`, `taji.plugins.registry`, `taji.keys`, `taji.open_at_login`, `taji.agent.wakes`, `update_url` or `report_url`;
   - an alert that starts your agent.
-- **It cannot** seal, unlock or erase the vault, start a conversation, search your chats, set the data budget, install or remove a plugin, or switch an account's approvals.
+- **It cannot** seal, unlock or erase the vault, start a conversation, list or search your chats, set the data budget, install or remove a plugin, or switch an account's approvals.
 - **It never sees a key you hold.** You type keys into the link sheet, and no read returns one ([0005](../decisions/0005-no-key-reaches-a-client.md)).
 
 Given a shell, your agent runs as you and can read `wire-token`, which reaches the vault and plugin installs ([Security](../architecture/security.md)). Only your hand in Taji's window approves its acts or turns approvals off.

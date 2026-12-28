@@ -136,7 +136,7 @@ A keyless Taji placed a paper limit order on `taji_sim`, then read what the run 
 []
 ```
 
-The `agent` routes that need no model: `GET /read/agent/adapters` is every agent the Agent panel offers, `GET /read/agent/chats/<desk>` a desk's chats, `GET /read/agent/clients/<desk>` the outside MCP clients that acted on it (none here), `GET /read/agent` the bridge and each platform it is registered with, and `GET /read/agent/search?q=` the chats holding `q` (refused to your agent's token: a transcript may hold a key).
+The `agent` routes that need no model: `GET /read/agent/adapters` is every agent the Agent panel offers, `GET /read/agent/chats/<desk>` a desk's chats (refused to your agent's token), `GET /read/agent/clients/<desk>` the outside MCP clients that acted on it (none here), `GET /read/agent` the bridge and each platform it is registered with, and `GET /read/agent/search?q=` the chats holding `q` (refused to it too: a transcript may hold a key).
 
 ```json file="examples/wire-and-agent/chats.json" title="chats.json"
 []

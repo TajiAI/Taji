@@ -22,7 +22,7 @@ The token in `x-taji-token` names the caller: 32 random bytes in hex, new each l
 - `page`: the window's page; bought once with a nonce at `POST /app/token`, kept in memory. A `ui/open` nonce with the window key buys the by-hand token.
 - `sheet`: the sheet (keys, vault, installs); bought the same way, from `ui/sheet`'s nonce.
 
-Reads answer every scope, except `GET /read/plugins/index` and `GET /read/agent/search` (not `agent`), `GET /read/ui/capture` (not `sheet`), and `/ws/agent` and `/ws/voice` (`local` and `page` only); `POST /fetch` refuses `sheet`. Each refusal is 403 `scope`, and `GETS` in `engine/crates/taji/src/wire/routes.rs` is the list. Every `POST` is admitted by its route's scopes in the same file before any handler (403 `scope`; 404 `unknown_route`). `schema/wire.json` names each route's scopes. Gates may hold every send but the by-hand token's, which alone approves (`approvals/<id>/approve`).
+Reads answer every scope, except `GET /read/plugins/index`, `GET /read/agent/chats/<desk>` and `GET /read/agent/search` (not `agent`), `GET /read/ui/capture` (not `sheet`), and `/ws/agent` and `/ws/voice` (`local` and `page` only); `POST /fetch` refuses `sheet`. Each refusal is 403 `scope`, and `GETS` in `engine/crates/taji/src/wire/routes.rs` is the list. Every `POST` is admitted by its route's scopes in the same file before any handler (403 `scope`; 404 `unknown_route`). `schema/wire.json` names each route's scopes. Gates may hold every send but the by-hand token's, which alone approves (`approvals/<id>/approve`).
 
 ## Requests and answers
 

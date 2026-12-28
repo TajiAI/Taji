@@ -1083,7 +1083,7 @@ const COVERS: &[(&str, &str, &str, &str, &str)] = &[
         "Agent",
         "docs/guide/agent.md#if-it-fails",
         "docs/api/examples/wire-and-agent",
-        "references/takeaway.md#your-chats-and-what-acted-on-a-desk",
+        "references/takeaway.md#what-acted-on-a-desk",
     ),
     (
         "tag",
@@ -1104,7 +1104,7 @@ const COVERS: &[(&str, &str, &str, &str, &str)] = &[
         "Voice",
         "docs/guide/agent.md#talk-to-it",
         "docs/guide/examples/agent",
-        "references/takeaway.md#your-chats-and-what-acted-on-a-desk",
+        "references/takeaway.md#what-acted-on-a-desk",
     ),
     (
         "tag",

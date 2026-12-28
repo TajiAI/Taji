@@ -1,6 +1,6 @@
 # Compatibility
 
-Source of truth: `schema/wire.json` and `schema/taji.json`, classified change by change by hand: a change's CHANGELOG line names its class, and its `git diff schema/` is reported with it. `the_wire_fixture_is_the_kernels` (`engine/crates/taji/src/wire/fixture.rs`) holds `wire.json`, and `taji.json`'s `Strategy*` `$defs`, to the kernel, and `wire.json`'s `info.version` is `routes::API`; `api_moves_with_the_schema` (`engine/crates/taji-plugin/tests/schema.rs`) holds `taji.json` to its version. Taji's API is those two files; this page says which changes to them break a client and how the versions move. The wire is at `0.12.0` and the plugin contract at `0.4.0`.
+Source of truth: `schema/wire.json` and `schema/taji.json`, classified change by change by hand: a change's CHANGELOG line names its class, and its `git diff schema/` is reported with it. `the_wire_fixture_is_the_kernels` (`engine/crates/taji/src/wire/fixture.rs`) holds `wire.json`, and `taji.json`'s `Strategy*` `$defs`, to the kernel, and `wire.json`'s `info.version` is `routes::API`; `api_moves_with_the_schema` (`engine/crates/taji-plugin/tests/schema.rs`) holds `taji.json` to its version. Taji's API is those two files; this page says which changes to them break a client and how the versions move. The wire is at `0.13.0` and the plugin contract at `0.4.0`.
 
 ## The two files
 

@@ -2,13 +2,25 @@
 
 Every release of Taji, newest first, in the [Common Changelog](https://common-changelog.org) format with a Security group, and a Known limits group where a release ships with any. From 0.5.1, each release is a signed tag, and its GitHub release carries the same text; the versions before it predate this repository and have no public tag. While the version is 0.x any release may break a client: each entry names the wire and plugin-contract versions it ships, and `docs/reference/compatibility.md` says what a change in those breaks.
 
-## Unreleased
+## [0.5.9] - 2026-12-28
+
+Four small changes since 0.5.8. What Taji sends to a broker is unchanged. The wire is at 0.13.0, breaking; the plugin contract stays at 0.4.0.
+
+### Security
+
+- An agent can no longer list your chats in the Agent panel. It could read their titles, though never what they said. Breaking: `GET /read/agent/chats/<desk>` answers the `agent` token 403 `scope`.
 
 ### Fixed
 
-- On a phone, a short one too, the alert window fits the screen in every view, **Create**, **Apply** and **Remove** in reach, and what doesn't fit scrolls; it stood wider and higher than the screen, so no alert could be saved there, and one with a long message could not be removed.
-
 - The computer no longer falls asleep from idling while an order is working whose stop or take profit Taji sends itself once it fills, and quitting Taji names each one: `MSTR stop 138 on Paper, once its order fills`. Until the order filled, neither knew of it, so an order that filled on a sleeping computer had no stop until it woke. A closed lid still puts it to sleep.
+- On a phone, a short one too, the alert window fits the screen in every view, **Create**, **Apply** and **Remove** in reach, and what doesn't fit scrolls; it stood wider and higher than the screen, so no alert could be saved there, and one with a long message could not be removed.
+- With Robinhood's Legend window on, a backtest that reads past news Taji hasn't saved says it must be fetched, and from whom. It ran without the news and didn't say so.
+
+### Known limits
+
+- [0.5.8's known limits](https://github.com/TajiAI/Taji/releases/tag/v0.5.8) still hold.
+- An order whose stop or take profit Taji sends itself is taken even when no linked source streams live trades of that stock. Once it fills, the shares have no stop, and Taji says so only then. Before you rely on such a stop, link a source with live trades, and check the position's stop after the fill.
+- In the order ticket, a price Taji refuses can leave the digits before it in the order: a stop typed as 66.93 and refused can stay at 66.00. Buy is held while the refusal shows, but a ticket closed then opens again on that price with Buy ready. Read each price before you send a ticket you opened again.
 
 ## [0.5.8] - 2026-12-26
 
@@ -748,6 +760,7 @@ _Initial release: a signed macOS installer, a signed Windows installer, and Linu
 - On Ubuntu 24.04 CI runs the workspace tests, but no installed build has been walked there, and the Windows installer has not been run on a Windows machine.
 - A source build needs six toolchains and about 10 GB, with no preflight check.
 
+[0.5.9]: https://github.com/TajiAI/Taji/releases/tag/v0.5.9
 [0.5.8]: https://github.com/TajiAI/Taji/releases/tag/v0.5.8
 [0.5.7]: https://github.com/TajiAI/Taji/releases/tag/v0.5.7
 [0.5.6]: https://github.com/TajiAI/Taji/releases/tag/v0.5.6

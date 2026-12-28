@@ -18,7 +18,7 @@ use taji_plugin::Scope::{self, Agent, Local, Page, Sheet};
 use super::Code;
 
 /// The wire's version, served as `api` by `GET /read/routes` and `x-taji-api` on every answer.
-pub const API: &str = "0.12.0";
+pub const API: &str = "0.13.0";
 
 pub struct Row {
     pub route: &'static str,
@@ -203,11 +203,14 @@ const ARMS: &[Scope] = &[Local, Agent, Sheet];
 /// What a `GET` takes unless [`GETS`] names it: every token.
 const ANY: &[Scope] = &[Local, Agent, Page, Sheet];
 
-/// Each `GET` some token is refused, by route; the wire (`mod.rs`) and
-/// `/ws/agent`'s and `/ws/voice`'s auth (`ws.rs`, `voice.rs`) read it.
+/// Each `GET` some token is refused, by route, one ending in `/` every route
+/// under it; the wire (`mod.rs`) and `/ws/agent`'s and `/ws/voice`'s auth
+/// (`ws.rs`, `voice.rs`) read it.
 pub const GETS: &[Row] = &[
     // Its lines hold skill text nobody has agreed to yet.
     get("read/plugins/index", &[Local, Page, Sheet]),
+    // Every chat's title, a summary of what the user asked in it.
+    get("read/agent/chats/", &[Local, Page, Sheet]),
     // Every chat's transcript, a key the user pasted in one included.
     get("read/agent/search", &[Local, Page, Sheet]),
     get("ws/agent", WINDOW),
@@ -219,7 +222,9 @@ pub const GETS: &[Row] = &[
 #[must_use]
 pub fn get_scopes(route: &str) -> &'static [Scope] {
     (GETS.iter())
-        .find(|row| row.route == route)
+        .find(|row| {
+            row.route == route || (row.route.ends_with('/') && route.starts_with(row.route))
+        })
         .map_or(ANY, |row| row.scopes)
 }
 
@@ -1842,7 +1847,7 @@ schema = { type = "object" }
     /// parks your agent's ask per key ([`super::strategies::parked`]).
     #[test]
     fn arm_and_resume_are_the_agents_commit_tool() {
-        assert_eq!(API, "0.12.0");
+        assert_eq!(API, "0.13.0");
         for route in [ARM, RESUME] {
             let row = (CORE.iter()).find(|r| r.route == route).expect(route);
             assert_eq!(row.scopes, [Local, Agent, Sheet], "{route}");
@@ -2041,15 +2046,16 @@ schema = { type = "object" }
 
     /// Whose token each of these admits, any other 403 `scope`. `data/register` reads
     /// any path the kernel can and answers its header: never a page's or the sheet's.
-    /// Every chat's transcript is the user's to search, never the agent's. A raw place
-    /// carries no draft: never the sheet's, nor the agent's, whose refusal names its
-    /// draft's stage and place.
+    /// A desk's chats are the user's to list and every transcript theirs to search, never
+    /// the agent's. A raw place carries no draft: never the sheet's, nor the agent's,
+    /// whose refusal names its draft's stage and place.
     #[test]
     fn a_register_a_chat_search_and_a_raw_place_refuse_the_tokens_they_are_not_for() {
         let (addr, _) = counted();
         for (path, refused, acct) in [
             ("/verb/data/register", &[Page, Sheet][..], None),
             ("/read/agent/search?q=key", &[Agent][..], None),
+            ("/read/agent/chats/d1", &[Agent][..], None),
             (
                 "/verb/trading/orders/equity/place",
                 &[Agent, Sheet][..],
