@@ -10174,6 +10174,20 @@ function alertsPanel(): Tree {
 }
 const PANEL_ROW = (id: string) => `[data-eid="alertspanel.row"][data-id="${id}"]`;
 const panelAt = (id: string, title: string, more: Partial<Scene> = {}): Scene => withPanes({ id, title, url: "?view=desk", get tree() { return alertsPanel(); }, book: PAPER, ...more }, ["alerts"]);
+/** One alert whose message is as long as a person's paragraph, 600 characters. */
+function alertLong(): Tree {
+  const tree = alertScene();
+  const message = "SPY is back at the level that held on Monday and on Tuesday, so look at the volume before you do anything. ".repeat(6).slice(0, 599) + ".";
+  return { ...tree, [ALERTS]: (tree[ALERTS] as Watch[]).slice(0, 1).map((row) => ({ ...row, message })) };
+}
+
+SCENES.push(
+  { id: "phone-alert-main", title: "The Create alert dialog on the phone: whole on the screen, its buttons in reach", url: "?view=desk", get tree() { return alertScene(); }, book: PAPER, width: 390, height: 844, touch: true, phone: { booted: true }, press: ["Not now", "Alert"] },
+  withPanes(
+    { id: "phone-alert-edit", title: "Edit alert on the phone of an alert whose message is 600 characters: Save in reach", url: "?view=desk", get tree() { return alertLong(); }, book: PAPER, width: 375, height: 667, touch: true, phone: { booted: true }, press: ["Not now", "Alerts"], click: { at: '[data-eid="alertspanel.row"]', button: "right" }, after: ["Edit…"] },
+    ["alerts"],
+  ),
+);
 
 SCENES.push(
   panelAt("alertspanel-list", "The Alerts pane: Alerts | Log with 99+ unread, + Search Sort More, ten alerts A to Z by symbol, each its state"),

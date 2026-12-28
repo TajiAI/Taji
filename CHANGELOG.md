@@ -2,6 +2,12 @@
 
 Every release of Taji, newest first, in the [Common Changelog](https://common-changelog.org) format with a Security group, and a Known limits group where a release ships with any. From 0.5.1, each release is a signed tag, and its GitHub release carries the same text; the versions before it predate this repository and have no public tag. While the version is 0.x any release may break a client: each entry names the wire and plugin-contract versions it ships, and `docs/reference/compatibility.md` says what a change in those breaks.
 
+## Unreleased
+
+### Fixed
+
+- On a phone, a short one too, the alert window fits the screen in every view, **Create**, **Apply** and **Remove** in reach, and what doesn't fit scrolls; it stood wider and higher than the screen, so no alert could be saved there, and one with a long message could not be removed.
+
 ## [0.5.8] - 2026-12-26
 
 Four small fixes since 0.5.7. What Taji sends to a broker is unchanged. The wire stays at 0.12.0 and the plugin contract at 0.4.0.
