@@ -152,3 +152,20 @@
 .al-ask{min-height:0;margin-top:14px;overflow-y:auto;overflow-wrap:break-word;font-size:var(--fs-title);line-height:24px;color:var(--ink)}
 .al-ask-foot{display:flex;flex:none;justify-content:flex-end;gap:var(--sp-12);margin-top:auto}
 .sh-btn.al-del{border-color:var(--down);color:var(--down)}
+
+/* on the phone (compact.ts's two queries) every act a 44px target, 8 from the next; a finger types the price, so its arrows go */
+@media (max-width:699.98px) and (pointer:coarse),(pointer:coarse) and (max-height:499.98px){
+  .al :is(.dlg-x,.al-bin,.al-rm),.al-custom .dlg-x{width:44px;height:44px}
+  .al :is(.select,.sh-btn,.al-v,.al-add),.al-set.sh-btn{min-width:44px;height:44px}
+  .al :is(.al-fixed,.al-num,.al-field:not(.al-area)),.al-custom .al-field{height:46px;padding-block:0}
+  .al :is(.al-num,.al-field:not(.al-area)) input,.al-custom .al-field input{height:44px}
+  .al-num input{width:100%}
+  .al-spin{display:none}
+  .al-add{margin-block:var(--sp-8)}
+  .al-v{margin-block:0}
+  .al-rows{row-gap:var(--sp-8)}
+  .al-menu :is(.al-row,.al-more.al-more){min-height:44px}
+  .al-chips{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+  .al-chip{height:44px}
+  .al-note .sh-check{align-items:center;height:44px;margin-block:-12px}
+}
