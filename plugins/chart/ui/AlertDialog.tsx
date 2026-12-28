@@ -12,7 +12,7 @@ import { Dialog } from "@base-ui/react/dialog";
 import { Menu } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
 import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clock1, History, Plus, Trash2, X } from "lucide-react";
-import { Fragment, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { type CSSProperties, Fragment, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { SECTIONS } from "./Intervals";
 import Said, { useSaid } from "@taji/kit/ui/Said";
 import { classOf, type Session, textOf } from "@taji/kit/state/item";
@@ -172,7 +172,7 @@ export default function AlertDialog() {
   const triggerPicked = useRef(false);
   const input = useRef<HTMLInputElement>(null);
   const popup = useRef<HTMLDivElement>(null);
-  // The drilled views keep the dialog's top, growing down; the delete confirm centres.
+  // The drilled views keep the dialog's top, growing down, but on a phone (`alert.css`); the delete confirm centres.
   const [top, setTop] = useState<number | null>(null);
   // Every view's head drags the dialog; a drilled view's top is the dragged dialog's, less the drag it keeps.
   const drag = useDrag();
@@ -498,7 +498,7 @@ export default function AlertDialog() {
             popup.current = element;
             drag.ref(element);
           }}
-          style={(view === "message" || view === "notifications") && top !== null ? { marginTop: `calc(${top}px - var(--frame-gap))`, marginBottom: "auto" } : undefined}
+          style={{ "--al-top": `${top ?? 0}px` } as CSSProperties}
           data-eid={view === "delete" ? "alert.delete" : "alert"}
           data-view={view}
           initialFocus={view === "main" ? input : undefined}

@@ -97,13 +97,13 @@ Every capability group, by `capabilities` in `engine/crates/taji-docs/tests/docs
 
 | Capability | Page | Example | Skill | Not covered |
 |---|---|---|---|---|
-| Agent | [agent.md](../guide/agent.md#if-it-fails) | [wire-and-agent](../api/examples/wire-and-agent) | [takeaway.md](../../agent/skills/taji/references/takeaway.md#your-chats-and-what-acted-on-a-desk) |  |
+| Agent | [agent.md](../guide/agent.md#if-it-fails) | [wire-and-agent](../api/examples/wire-and-agent) | [takeaway.md](../../agent/skills/taji/references/takeaway.md#what-acted-on-a-desk) |  |
 | Connections | [trading.md](../guide/trading.md#decide-what-your-agents-orders-do) | [provider](../plugins/examples/provider) | [SKILL.md](../../agent/skills/taji/SKILL.md#install-and-set-up) |  |
 | Desks and charts | [desks.md](../guide/desks.md#lay-out-a-desk-over-the-wire) | [desks](../guide/examples/desks) | [SKILL.md](../../agent/skills/taji/SKILL.md#the-desk) |  |
 | Market data | [market-data.md](../guide/market-data.md#1-your-first-read) | [market-data](../guide/examples/market-data) | [data.md](../../agent/skills/taji/references/data.md#what-which-when) |  |
 | Phone and channels | [channel.md](../plugins/channel.md#3-link-and-pair-it) | [channel](../plugins/examples/channel) | [channels.md](../../agent/skills/taji/references/channels.md) |  |
 | Plugins | [written.md](../plugins/written.md#what-does-a-write-look-like-at-work) | [written](../plugins/examples/written) | [written.md](../../agent/skills/taji/references/written.md#the-routes) |  |
 | Trading | [trading.md](../guide/trading.md#let-the-limit-price-follow-the-quote) | [trading](../guide/examples/trading) | [SKILL.md](../../agent/skills/taji/SKILL.md#orders) |  |
-| Voice | [agent.md](../guide/agent.md#talk-to-it) | [agent](../guide/examples/agent) | [takeaway.md](../../agent/skills/taji/references/takeaway.md#your-chats-and-what-acted-on-a-desk) |  |
+| Voice | [agent.md](../guide/agent.md#talk-to-it) | [agent](../guide/examples/agent) | [takeaway.md](../../agent/skills/taji/references/takeaway.md#what-acted-on-a-desk) |  |
 | Window | [README.md](../api/README.md#your-first-call) | [wire](../reference/examples/wire) | [SKILL.md](../../agent/skills/taji/SKILL.md#working-on-a-chart-with-the-user) |  |
 | Wire | [wire.md](../reference/wire.md#requests-and-answers) | [wire-and-agent](../api/examples/wire-and-agent) | [bugs.md](../../agent/skills/taji/references/bugs.md) |  |

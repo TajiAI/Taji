@@ -1,5 +1,5 @@
 {
-  "api": "0.12.0",
+  "api": "0.13.0",
   "refusals": [
     {
       "code": "bad_ask",
@@ -17765,19 +17765,22 @@
       "summary": "200 `AgentOffers`, each with its `sign_in` in the browser (Codex's) once a start was refused for want of one."
     },
     {
-      "doc": "200 `ChatSessions` — the desk's chats the kernel keeps in `<state dir>/agent-panel.json`, each running agent's own sessions of the desk's cwd (ACP's `session/list`) merged in first, pinned rows first in their rank order, then newest first; `pinned`; a chat passed here from another desk is listed here alone: `title` the one `agent/rename` gave, else the agent's as last listed, `at` its last update as last listed, else when the kernel opened it, a new chat once first asked, and only then listed (RFC 3339); listed with no agent running, a chat the agent no longer lists kept until deleted; none for a Desk deleted this run, whatever its cwd lists; 400 `bad_desk` for an id that is no plain name",
+      "doc": "200 `ChatSessions` — the desk's chats the kernel keeps in `<state dir>/agent-panel.json`, each running agent's own sessions of the desk's cwd (ACP's `session/list`) merged in first, pinned rows first in their rank order, then newest first; `pinned`; a chat passed here from another desk is listed here alone: `title` the one `agent/rename` gave, else the agent's as last listed, `at` its last update as last listed, else when the kernel opened it, a new chat once first asked, and only then listed (RFC 3339); listed with no agent running, a chat the agent no longer lists kept until deleted; none for a Desk deleted this run, whatever its cwd lists; 400 `bad_desk` for an id that is no plain name. Not the `agent` token's (403 `scope`): a title sums up what the user asked",
       "effect": "read",
       "method": "GET",
       "refusals": [
         {
           "code": "bad_desk",
           "status": 400
+        },
+        {
+          "code": "scope",
+          "status": 403
         }
       ],
       "route": "/read/agent/chats/<desk>",
       "scopes": [
         "local",
-        "agent",
         "page",
         "sheet"
       ],
@@ -19149,7 +19152,7 @@
       "summary": "200 `EventLog`"
     },
     {
-      "doc": "200 `Running`, `{running, held}` — what Quit would stop: `running` each plugin's busy items (`Frame::Busy`), each `<id>: ` first, `held` one line per exit, held order and walking chase Taji works itself (`TradingRoot::holding`), each on its account's alias; each `[]` with none. Framed `changed busy` when a plugin's busy items move or it clears them, a Desk is deleted, or `trading/exits` or an account's `orders` frames",
+      "doc": "200 `Running`, `{running, held}` — what Quit would stop: `running` each plugin's busy items (`Frame::Busy`), each `<id>: ` first, `held` one line per exit, exit an order goes with that Taji sends once it fills, held order and walking chase Taji works itself (`TradingRoot::holding`), each on its account's alias; each `[]` with none. Framed `changed busy` when a plugin's busy items move or it clears them, a Desk is deleted, or `trading/exits` or an account's `orders` frames",
       "effect": "read",
       "method": "GET",
       "refusals": [],

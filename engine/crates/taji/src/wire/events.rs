@@ -1975,10 +1975,6 @@ mod tests {
         let (_, d1) = get("/read/agent/clients/d1", TOKEN);
         assert_eq!(d1[0]["acts"][1]["undo"], Value::Null, "a later undo frame");
 
-        assert_eq!(
-            get("/read/agent/clients/d1", AGENT).0,
-            get("/read/agent/chats/d1", AGENT).0,
-            "admitted as agent/chats is"
-        );
+        assert_eq!(get("/read/agent/clients/d1", AGENT).0, 200);
     }
 }

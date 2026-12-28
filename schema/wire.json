@@ -50766,7 +50766,7 @@
   "info": {
     "description": "The kernel's one interface: HTTP and WebSockets on `127.0.0.1`, used by the window, the MCP bridge, `taji ui` and scripts. Send `x-taji-token` on every request, read from `wire-token` in the state directory, where `wire-port` holds the port. Conventions, scopes, refusals and feeds: [Wire](https://docs.taji.is/reference/wire/).",
     "title": "Taji wire",
-    "version": "0.12.0"
+    "version": "0.13.0"
   },
   "openapi": "3.1.1",
   "paths": {
@@ -62685,7 +62685,7 @@
     },
     "/read/agent/chats/{desk}": {
       "get": {
-        "description": "200 `ChatSessions` — the desk's chats the kernel keeps in `<state dir>/agent-panel.json`, each running agent's own sessions of the desk's cwd (ACP's `session/list`) merged in first, pinned rows first in their rank order, then newest first; `pinned`; a chat passed here from another desk is listed here alone: `title` the one `agent/rename` gave, else the agent's as last listed, `at` its last update as last listed, else when the kernel opened it, a new chat once first asked, and only then listed (RFC 3339); listed with no agent running, a chat the agent no longer lists kept until deleted; none for a Desk deleted this run, whatever its cwd lists; 400 `bad_desk` for an id that is no plain name",
+        "description": "200 `ChatSessions` — the desk's chats the kernel keeps in `<state dir>/agent-panel.json`, each running agent's own sessions of the desk's cwd (ACP's `session/list`) merged in first, pinned rows first in their rank order, then newest first; `pinned`; a chat passed here from another desk is listed here alone: `title` the one `agent/rename` gave, else the agent's as last listed, `at` its last update as last listed, else when the kernel opened it, a new chat once first asked, and only then listed (RFC 3339); listed with no agent running, a chat the agent no longer lists kept until deleted; none for a Desk deleted this run, whatever its cwd lists; 400 `bad_desk` for an id that is no plain name. Not the `agent` token's (403 `scope`): a title sums up what the user asked",
         "operationId": "read.agent.chats.by_desk",
         "parameters": [
           {
@@ -62718,6 +62718,16 @@
             },
             "description": "`bad_desk`"
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "`scope`"
+          },
           "default": {
             "$ref": "#/components/responses/Refusal"
           }
@@ -62729,7 +62739,6 @@
         "x-taji": {
           "effect": "read",
           "scopes": [
-            "agent",
             "local",
             "page",
             "sheet"
@@ -63034,7 +63043,7 @@
     },
     "/read/busy": {
       "get": {
-        "description": "200 `Running`, `{running, held}` — what Quit would stop: `running` each plugin's busy items (`Frame::Busy`), each `<id>: ` first, `held` one line per exit, held order and walking chase Taji works itself (`TradingRoot::holding`), each on its account's alias; each `[]` with none. Framed `changed busy` when a plugin's busy items move or it clears them, a Desk is deleted, or `trading/exits` or an account's `orders` frames",
+        "description": "200 `Running`, `{running, held}` — what Quit would stop: `running` each plugin's busy items (`Frame::Busy`), each `<id>: ` first, `held` one line per exit, exit an order goes with that Taji sends once it fills, held order and walking chase Taji works itself (`TradingRoot::holding`), each on its account's alias; each `[]` with none. Framed `changed busy` when a plugin's busy items move or it clears them, a Desk is deleted, or `trading/exits` or an account's `orders` frames",
         "operationId": "read.busy",
         "parameters": [],
         "responses": {

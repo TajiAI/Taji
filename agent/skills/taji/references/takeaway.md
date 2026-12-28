@@ -31,8 +31,8 @@ call {route: "verb/ui/takeaway", body: {
 - **Values restate served figures,** each as its read answered it, never one you computed.
 - **Clearing:** `call {route: "verb/ui/takeaway", body: {}}` takes it down; deleting its desk does too. The user may dismiss it: `wait {path: "ui/takeaway"}` hears that. `read read/ui/takeaway` is the newest held across desks, with its `at_utc`.
 
-## Your chats and what acted on a desk
+## What acted on a desk
 
-`read read/agent/chats/<desk>` is the desk's chats in the Agent panel, pinned first, then newest, each with its `title` and `at`. `read read/agent/clients/<desk>` is each outside MCP client session that wrote to the desk, newest first, its `acts` each with the `undo` that reverts it while that is still the desk's newest. `read read/agent/adapters` is the agents the panel offers, `installed` or `why` not. Searching chats' text (`read/agent/search`) is refused to your token: a transcript may hold a key.
+`read read/agent/clients/<desk>` is each outside MCP client session that wrote to the desk, newest first, its `acts` each with the `undo` that reverts it while that is still the desk's newest. `read read/agent/adapters` is the agents the panel offers, `installed` or `why` not. Listing the user's chats (`read/agent/chats/<desk>`) and searching their text (`read/agent/search`) are refused to your token.
 
 `read read/voice` is each voice provider this build holds, its `state` (`unlinked`, `locked`, `linked`) and its voices, the recommended one first. Linking one and starting a call are the user's, in Taji's window (Voice or ⌘⇧V): your token can do neither, and a call's voice hands its requests to the desk's agent.
