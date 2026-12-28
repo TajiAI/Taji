@@ -204,7 +204,7 @@ taji-indicators-host = { path = "../taji-indicators-host", features = ["test-sup
 # sign-in, off 127.0.0.1, never the vendor.
 wiremock.workspace = true
 # `wire::answers::conforms`: the wire suite's answers against the document's schemas.
-jsonschema = { version = "0.66", default-features = false }
+jsonschema = { version = "0.67", default-features = false }
 # `wire::remote`'s ceremonies, made by a software authenticator.
 webauthn-authenticator-rs = { version = "0.6.2", features = ["softpasskey"] }
 # `tests/hello_bindings.rs` writes `entitlements/hello.rs`.

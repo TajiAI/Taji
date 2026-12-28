@@ -20,7 +20,7 @@ schemars = { workspace = true }
 # per-tool `schemars` schema into a reusable `jsonschema::Validator`. Pinned to
 # the SAME version the indicator-host param path uses (default-features = false)
 # so the dependency tree resolves a single `jsonschema`.
-jsonschema = { version = "0.66", default-features = false }
+jsonschema = { version = "0.67", default-features = false }
 taji-types = { workspace = true }
 # `parse_item`: a nav command names one typed item.
 taji-brokerage = { workspace = true }
