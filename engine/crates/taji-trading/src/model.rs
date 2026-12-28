@@ -13355,7 +13355,11 @@ impl TradingModel {
             .map(|managed| managed.orders.keys().copied().collect())
             .unwrap_or_default();
         let fills = entries.into_iter().any(|id| {
-            (self.order_view(id)).is_some_and(|view| line_state(&view.lifecycle).is_some())
+            (self.order_view(id)).is_some_and(|view| {
+                // One whose answer was lost may yet fill: its plan stays armed.
+                let lost = view.lifecycle.state == OrderState::Unknown;
+                line_state(&view.lifecycle).is_some() || (lost && !view.lifecycle.entry_full())
+            })
         });
         if !fills {
             return Vec::new();
@@ -22135,6 +22139,8 @@ mod tests {
             Dropped,
             /// It fills whole, its levels held from then; then disarmed.
             Filled,
+            /// The same, after Taji gave up on the venue's answer to it.
+            Lost,
             /// Taji starts again under it; then cancelled.
             Relaunched,
         }
@@ -22162,6 +22168,7 @@ mod tests {
             ("its plan disarmed", End::Disarmed),
             ("a pair taken off", End::Dropped),
             ("its order filled", End::Filled),
+            ("its order's answer lost, then filled", End::Lost),
             ("a launch under it", End::Relaunched),
         ] {
             let _ = std::fs::remove_file(scratch.path().join("pid"));
@@ -22220,19 +22227,19 @@ mod tests {
                     continue;
                 }
                 taken(case).await;
+                let terminated = |model: &TradingModel, state| EventKind::OrderTerminated {
+                    intent_id: entry,
+                    order_id: venue_id(model, entry),
+                    state,
+                    terminal_source: TerminalSource::BrokerWire,
+                    broker: "first".to_string(),
+                    why: None,
+                };
                 match end {
                     End::Released => unreachable!(),
                     End::Cancelled => model.cancel(entry).await.expect("cancelled"),
                     End::Ended(state) => {
-                        let ended = EventKind::OrderTerminated {
-                            intent_id: entry,
-                            order_id: venue_id(&model, entry),
-                            state,
-                            terminal_source: TerminalSource::BrokerWire,
-                            broker: "first".to_string(),
-                            why: None,
-                        };
-                        journal_all(&model, &journal, vec![ended]).await;
+                        journal_all(&model, &journal, vec![terminated(&model, state)]).await;
                         model.settle().await;
                     }
                     End::Disarmed => model.disarm_plan("AMD").await.expect("disarmed"),
@@ -22243,7 +22250,15 @@ mod tests {
                         }
                         model.disarm_plan("AMD").await.expect("disarmed");
                     }
-                    End::Filled => {
+                    End::Filled | End::Lost => {
+                        if matches!(end, End::Lost) {
+                            let lost = terminated(&model, TerminalState::Unknown);
+                            journal_all(&model, &journal, vec![lost]).await;
+                            model.settle().await;
+                            if named(&model) != (0, 2) || !awake() {
+                                wrong.push(format!("{case}, lost: {:?}", named(&model)));
+                            }
+                        }
                         fill_entry(&model, &sim, &ops, entry).await;
                         if named(&model) != (2, 0) || !awake() {
                             wrong.push(format!("{case}, held: {:?}", named(&model)));
