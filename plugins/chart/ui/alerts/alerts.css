@@ -90,3 +90,16 @@
 .ap-radio{border-radius:50%}
 .ap-radio[data-on]{border-width:5px;background:var(--ground)}
 .ctxmenu .ic .ap-box svg{width:14px;height:14px;padding:0}
+
+/* on the phone (compact.ts's two queries) the tabs and the buttons are 44px targets, 8 apart */
+@media (max-width:699.98px) and (pointer:coarse),(pointer:coarse) and (max-height:499.98px){
+  .ot-head{height:auto;padding:var(--sp-8) var(--sp-8) 0}
+  .ot-switch{gap:var(--sp-8);height:50px}
+  .ot-tab{height:44px}
+  .ap-sub{gap:var(--sp-8);height:61px}
+  .ap-btn{width:44px;height:44px}
+  .ap-find{height:49px}
+  .ap-field{height:44px}
+  .ap-field input{height:44px}
+  .ap-reset{width:44px;height:44px;margin:0}
+}
