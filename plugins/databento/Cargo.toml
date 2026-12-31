@@ -19,7 +19,7 @@ tokio.workspace = true
 # The vendor's own client, history and live. `dbn` is NOT a second dependency:
 # the vendor re-exports the version it was built against as `databento::dbn`.
 # `chrono` lets a range be the `chrono` time this crate already uses.
-databento = { version = "0.65.0", default-features = false, features = ["historical", "live", "chrono"] }
+databento = { version = "0.66.0", default-features = false, features = ["historical", "live", "chrono"] }
 # The vendor's reqwest ships no TLS with its default features off; the
 # workspace's entry gives it rustls on aws-lc-rs, the provider every other crate builds.
 reqwest.workspace = true
